@@ -83,6 +83,9 @@ function collectDomTelemetry(safeZoneOpts = {}) {
   let topHeaderTextCount = 0;
   let cardLikeContainers = 0;
   const visibleTextSnippets = [];
+  const textBoxes = [];
+  let overlapCount = 0, minFontPx = Infinity, minContrast = Infinity;
+  let textCount = 0, unknownContrast = false, rasterContent = false;
 
   const candidates = document.querySelectorAll('body *');
   for (const el of candidates) {
@@ -99,6 +102,7 @@ function collectDomTelemetry(safeZoneOpts = {}) {
       .trim();
     const isMediaOrCanvas = el.tagName === 'CANVAS' || el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'VIDEO';
     if (directText || isMediaOrCanvas) visibleElementCount += 1;
+    if (['CANVAS', 'IMG', 'VIDEO', 'IFRAME'].includes(el.tagName) || style.backgroundImage.includes('url(')) rasterContent = true;
 
     // 1. Viewport & clipping overflow check (only check leaf text or meaningful containers, ignore full-bleed decorative backdrops)
     const isBackdrop = el.dataset.cvBackdrop === 'true' || el.classList.contains('cv-backdrop') || el.classList.contains('bg-layer');
@@ -157,6 +161,32 @@ function collectDomTelemetry(safeZoneOpts = {}) {
       // 3. Mobile legibility font-size check (normalized to 1920 reference)
       const fontSizePx = parseFloat(style.fontSize) || 0;
       const normalized1080 = fontSizePx * (1920 / Math.max(320, vw));
+      textCount++;
+      minFontPx = Math.min(minFontPx, normalized1080);
+      // Measure rendered text fragments, not their often full-width containers.
+      for (const node of el.childNodes) {
+        if (node.nodeType !== 3 || !node.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const box of range.getClientRects()) {
+          if (textBoxes.length >= 1000) { rasterContent = true; break; }
+          for (const other of textBoxes) {
+            if (Math.min(other.right, box.right) - Math.max(other.left, box.left) > 2 &&
+                Math.min(other.bottom, box.bottom) - Math.max(other.top, box.top) > 2) overlapCount++;
+          }
+          textBoxes.push(box);
+        }
+      }
+      const color = parseRgb(style.color);
+      let background;
+      for (let parent = el; parent; parent = parent.parentElement) {
+        const css = getComputedStyle(parent);
+        const bg = parseRgb(css.backgroundColor);
+        if (css.backgroundImage !== 'none' || !bg || (bg.a > 0 && bg.a < 1)) break;
+        if (bg.a === 1) { background = bg; break; }
+      }
+      if (color?.a === 1 && background && effectiveOpacity(el) === 1) minContrast = Math.min(minContrast, contrastRatio(color, background));
+      else unknownContrast = true;
       if (normalized1080 > 0 && normalized1080 < 16) {
         smallText.push({
           text: directText.slice(0, 60),
@@ -183,6 +213,11 @@ function collectDomTelemetry(safeZoneOpts = {}) {
   return {
     viewport: { width: vw, height: vh },
     visibleElementCount,
+    textCoverage: !rasterContent && ![...document.body.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()),
+    textCount, overlapCount,
+    minFontPx: Number.isFinite(minFontPx) ? minFontPx : null,
+    unknownContrast,
+    minContrast: Number.isFinite(minContrast) ? minContrast : null,
     totalVisibleChars,
     longestParagraphChars,
     hasSlideHeaderStructure: topHeaderTextCount >= 2 && cardLikeContainers >= 2,

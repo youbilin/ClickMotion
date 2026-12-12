@@ -59,9 +59,28 @@ export function checkWorkflow(brief) {
   return issues;
 }
 
-export function planRequest({ request, requirements = {}, purposes, interpretation }) {
+function compareDirections(proposal, materials, research) {
+  const { topic, audience, keyQuestion, outcome, visualMode, durationTargetSec } = proposal;
+  const recorded = materials.some(m => captureKinds.includes(m.kind));
+  const base = { topic, audience, keyQuestion, outcome, visualMode, durationTargetSec };
+  const evidence = research.map(({ claim, source }) => ({ claim, source }));
+  const gaps = materials.map(({ kind, goal, status }) => ({ kind, goal, status }));
+  return [
+    { ...base, id: 'outcome', focus: `从「${outcome}」切入，先呈现结果，再解释适用条件。`,
+      benefit: '观众可以先判断是否适合自己。', limitation: '压缩背景和实现细节。', evidence, gaps,
+      needs: recorded ? '能辨认结果的真实画面及适用条件' : '可核对的结论来源和实例' },
+    { ...base, id: 'process', focus: recorded ? `围绕「${keyQuestion}」按真实操作顺序逐步验证。` : `围绕「${keyQuestion}」逐层解释因果关系。`,
+      benefit: recorded ? '观众能跟做并检查关键步骤。' : '观众能复述机制并解释例外。',
+      limitation: recorded ? '步骤会占用比较其他方案的时间。' : '需要更多时间交代前提。', evidence, gaps,
+      needs: recorded ? '步骤前后帧、操作授权和结果证据' : '每个因果环节的来源与示意素材' },
+  ];
+}
+
+export function planRequest({ request, requirements = {}, purposes, interpretation, research = [] }) {
   if (!request?.trim()) throw new Error('Provide a non-empty request.');
-  const subject = requirements.topic || request.trim();
+  if (!Array.isArray(research) || !research.every(r => [r?.claim, r?.source].every(s => typeof s === 'string' && s.trim()))) throw new Error('Research needs claim and source.');
+  const pricing = /免费|定价|收费|价格|费用|权益|\bfree\b|pricing|cost/i;
+  const subject = requirements.topic || (pricing.test(request) ? '价格与适用条件待核实' : request.trim());
   const workflow = interpretation?.workflow;
   const sourcePlan = purposes ?? (workflow ? [...new Set(workflow.map(s => s.kind))] : undefined);
   const sources = sourcePlan ?? signals.filter(([, pattern]) => pattern.test(request)).map(([kind]) => kind);
@@ -88,7 +107,7 @@ export function planRequest({ request, requirements = {}, purposes, interpretati
   const materials = planSources(proposal, web && !sourcePlan && !desktop && !continuous ? [...sources, 'browser'] : sources);
   for (const item of materials) if (['desktop','continuous'].includes(item.kind)) {
     item.suggestedScope = interpretation?.scope ?? (display ? 'display' : /局部|区域|region/i.test(request) ? 'region' : 'window');
-    questions.push('确认录制范围（显示器、窗口或区域），检查通知、敏感内容和系统音频。');
+    if (!interpretation?.scope) questions.push('确认录制范围（显示器、窗口或区域），检查通知、敏感内容和系统音频。');
   }
   proposal.purposes = [...new Set(materials.map(m => m.kind))];
   questions.unshift(...checkWorkflow(proposal));
@@ -102,7 +121,14 @@ export function planRequest({ request, requirements = {}, purposes, interpretati
   for (const m of materials) {
     if (m.status === 'mode-conflict') questions.push(`${m.kind}: 素材与 ${visualMode} 冲突，请确认范围或模式。`);
   }
-  return { schema: 'clickvideo.plan/1', explicit: { request, requirements, purposes }, interpretation, proposal,
+  const unverified = [...blocked, ...unknown];
+  if (pricing.test([request, subject, ...proposal.mustInclude].join(' '))) {
+    unverified.push('核对价格、适用对象、额度和有效期。未核实前不得承诺免费。');
+  }
+  const stages = { research: research.length ? 'sources-provided' : 'unverified',
+    exploration: demo ? 'not-started' : 'not-requested', recording: demo ? 'permission-required' : 'not-requested',
+    result: 'unverified' };
+  return { schema: 'clickvideo.plan/1', research, unverified, stages, directions: compareDirections(proposal, materials, research), explicit: { request, requirements, purposes }, interpretation, proposal,
     nextQuestion: questions[0] ?? null,
     materials, questions: [...new Set(questions)], next: 'Review proposal with user before plan_story_brief(previewOnly=true).' };
 }

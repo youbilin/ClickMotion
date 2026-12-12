@@ -4,6 +4,8 @@
 
 ![ClickVideo 演示预览](docs/assets/demo.gif)
 
+[V8 实施方案与完成度审计](docs/FINAL_V8_PLAN.md) · [制片指南](docs/PRODUCTION.md) · [MCP 工具表](docs/MCP.md)
+
 ## 从一句需求开始
 
 > 给第一次用这个工具的同事讲讲，怎么把表格导出成 PDF？
@@ -69,7 +71,7 @@ node packages/engine/bridge/serve.mjs
 
 优先解决 `nextQuestion`，核对 `proposal` 和 `materials`。用户确认后，G0 保留 `workflow` 中的动作、来源和结果，把结果原文按顺序写进 `captureGoals`。权限状态只用于规划。缺少结构化输入时引擎会用关键词给出初步建议。
 
-新项目用 `init_production` 指定目录和题材。已有项目用 `plan_production` 传 `projectPath` 查询下一关。G2 批准后按真实帧填写 `bindings`，例如 `[{"blockId":"b1","captureId":"实际步骤ID","captureGoal":"G0目标原文"}]`。编辑返回的 `storyboard` 后单独传回同一工具复核，检查 `review.issues`、`warnings`、`manual`，再把分镜交给 G3。未绑定的真实目标不会生成替代动画。详见[实施计划](docs/v6/DIRECTOR_IMPLEMENTATION_PLAN.md)。
+新项目用 `init_production` 指定目录和题材。已有项目用 `plan_production` 传 `projectPath` 查询下一关。G2 批准后按真实帧填写 `bindings`，例如 `[{"blockId":"b1","captureId":"实际步骤ID","captureGoal":"G0目标原文"}]`。编辑返回的 `storyboard` 后单独传回同一工具复核，检查 `review.issues`、`warnings`、`manual`，再把分镜交给 G3。未绑定的真实目标不会生成替代动画。详见[制片指南](docs/PRODUCTION.md)。
 
 下面是 `plan_story_brief` 的参数示例：
 
@@ -111,7 +113,7 @@ node packages/engine/bridge/serve.mjs
 
 用 `list_project_assets` 查项目文件、引用、摘要和缺失状态。按 `nextOffset` 翻页。核实来源和许可后，将清单的 `src`、`digest`、`revision` 分别传给 `document_project_asset` 的 `src`、`digest`、`expectedRevision`，另填 `projectPath`、`source` 和 `license`。文件内容变化时，旧记录会标为 `changed`。许可记录由填写人提供，工具不判定使用权。
 
-完整分镜字段、核验和发布流程见 [v6 制片指南](docs/v6/IMPLEMENTATION.md)。新项目默认 `strict`。`draft` 跳过样式帧和动态样片两关，有水印且不能发布。`legacy` 工程不会自动升级。
+分镜字段、核验和发布流程见[制片指南](docs/PRODUCTION.md)。新项目默认 `strict`。`draft` 跳过样式帧和动态样片两关，有水印且不能发布。`legacy` 工程不会自动升级。
 
 ## 数据与隐私
 
@@ -129,10 +131,13 @@ node packages/engine/bridge/serve.mjs
 | [制片引擎](packages/engine/production.mjs) | 持久化产物、追踪变更和审批状态 |
 | [浏览器采集](packages/engine/auto-recorder) | 操作前后帧和目标信息 |
 | [数据模型](packages/core/model.js) | 步骤、场景和多轨时间轴 |
+| [扩展后台](apps/extension/src/background/service-worker.js) 和 [页面录制](apps/extension/src/content/recorder.js) | 在 `chrome://extensions` 加载构建目录后，由后台协调采集，页面脚本记录交互 |
+| [共享内核](packages/core/) | `motion-engine.js` 运镜、`pii-redactor.js` 脱敏、`storage.js` 存储 |
+| [Studio](packages/studio/) 和 [导出模块](packages/core/) | 编辑预览、`html-exporter.js` 交互页面、`gif-encoder.js` 动图编码、`mp4-muxer.js` 视频封装 |
 
 ```sh
 node --test tests/v6-production.test.mjs tests/mcp-v2.test.mjs
-npm test
+npm test  # 等价于 node scripts/test.mjs
 npm run check
 ```
 

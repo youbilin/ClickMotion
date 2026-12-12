@@ -1,6 +1,6 @@
 # ClickVideo MCP Server v2 (Codex / Claude / Gemini / Cursor)
 
-`mcp/server.mjs` provides 43 local **Model Context Protocol (MCP)** tools: the original 18 recording/editor tools and 25 v2 tools for script-first video production. It reads Schema v4 workspaces, legacy `session.json` folders and portable bundles. v4 writes use optimistic revisions, atomic replacement and immutable history/media.
+`mcp/server.mjs` provides local **Model Context Protocol (MCP)** tools. Use `tools/list` on the running server for exact schemas. The catalog below covers the [server](../mcp/server.mjs) and its [production tools](../mcp/v2-tools.mjs). It reads Schema v4 workspaces, legacy `session.json` folders and portable bundles. v4 writes use optimistic revisions, atomic replacement and immutable history/media.
 
 ## Quick Setup
 
@@ -53,7 +53,7 @@ claude mcp add clickdemo -- node /ABSOLUTE/PATH/TO/click-demo-ext/mcp/server.mjs
    > *"Inspect `my-demo.clickdemo.json`, look at the screenshots of each step so nothing overlaps, switch to `snappy-saas` motion at `1.2x` speed, use the `neon-cyan` cursor, place bold 18px captions at top-center, write punchy launch callouts + intro/outro title cards, and export `launch-demo.html` (plus unpack Remotion assets into `./remotion-assets`)."*
 4. Open `launch-demo.html` immediately — or re-import the updated `my-demo.clickdemo.json` back into Studio to export GIF/MP4!
 
-## Original tools (18, compatible with v4)
+## Recording and editing tools
 
 | Tool | What it does |
 |------|--------------|
@@ -76,7 +76,7 @@ claude mcp add clickdemo -- node /ABSOLUTE/PATH/TO/click-demo-ext/mcp/server.mjs
 | `export_html` | Render a self-contained zero-backend interactive HTML file (including optional `guided: true` click-to-advance Guided Tour mode) |
 | `export_remotion_assets` | Unpack `frames/step-XX.webp` + `timeline.json` for Remotion / FFmpeg custom video workflows |
 
-## v2 tools (25)
+## Workspace, media and production tools
 
 | Tools | Purpose |
 | --- | --- |
@@ -89,10 +89,19 @@ claude mcp add clickdemo -- node /ABSOLUTE/PATH/TO/click-demo-ext/mcp/server.mjs
 | `render_video` | Deterministic mixed-track MP4 with verified frame count and real audio |
 | `open_auth_browser`, `auto_record_web_flow`, `record_browser_step` | Encrypted login-state reuse, batch recording and interactive browser exploration |
 | `set_teleprompter_script`, `launch_teleprompter_dubbing`, `get_dubbing_status` | Scene-bound human narration and authenticated desktop recording-room events |
+| `list_bgm_tracks`, `configure_score` | Browse music and configure the score and transition sounds |
+| `list_style_skills`, `get_style_guide`, `apply_style_preset` | Discover, inspect and apply a project style |
+| `audit_scene_motion`, `render_transition_strip`, `audit_project_audio`, `cold_read_audit` | Inspect motion, cuts, audio and stills; these are not G7 or G8 approval |
+| `generate_scene_art`, `list_art_assets`, `list_3d_assets`, `import_3d_asset`, `render_blender_shot` | Prepare artwork, models and optional Blender shots |
+| `plan_production`, `plan_story_brief` | Read-only request and storyboard planning; preview or submit a brief |
+| `audit_production` | After G6, run scene and audio probes and return a build-bound report for separate G7 submission. Optionally supply `external` with `file` and `sha256` for missing readings. |
+| `update_creative_decision` | For new projects initialized with `creative: "creative/1"`, propose, select or withdraw duration, direction, content or style. Read decisions through `gate_status`. |
+| `init_production`, `gate_status`, `submit_gate_artifact`, `approve_gate` | Initialize policy, check dependencies, submit evidence and record explicit decisions |
+| `desktop_recording`, `desktop_flow` | Coordinate a running desktop recorder and operator observations |
+| `render_capture_preview`, `review_production_shot`, `render_rough_cut`, `rework_production_shot` | Review footage and drafts, compare revisions or request recapture |
+| `list_project_assets`, `document_project_asset`, `search_project_assets`, `reuse_project_asset` | Inventory files, record credits and reuse verified assets across selected projects |
 
-The v2 design document says “24 new tools” but enumerates 25. All listed capabilities are retained, giving 43 total. `plan_cover_assets` with `action: "attach"` imports a delegated image; no extra alias tool is needed.
-
-For an empty project, call `create_project`, inspect `list_visual_skills`, add scenes, then bind their IDs with `set_script_blocks`. Call `synthesize_voiceover`, inspect `render_scene_keyframes`, compose covers and `render_video` with integer `fps: 60`. For existing recordings, `inspect_project` returns the complete tracks, script blocks and voice coverage alongside the legacy compact script. `set_caption_style` additionally accepts the five word-caption `template` values, `wordFontSize`, `fontFamily` and `avoidUiTargets`.
+New workspaces default to strict production. Start with `plan_production`, create or initialize a workspace, then follow `gate_status.next` in the [production guide](PRODUCTION.md). A preview is not a release. Existing legacy projects keep their editing workflow. For delegated cover images use `plan_cover_assets` with the attach action.
 
 Use `expectedRevision` for edits based on previously inspected data. A conflicting update fails without replacing the project. Scene validation failures leave `project.json` unchanged. Replacing scenes or deleting capture steps retains old media for checkpoints. Asset export v2 includes before/after/micro frames, all tracks, scene files, voice/BGM/webcam assets and source-time cuts.
 

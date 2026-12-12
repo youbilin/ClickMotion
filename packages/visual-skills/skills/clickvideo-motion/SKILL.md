@@ -5,6 +5,14 @@ description: ClickVideo v4.5 Hybrid 2D+3D Motion Engineering — when to use 2.5
 
 # ClickVideo v4.5 Hybrid 2D + Selective 3D Motion Engineering
 
+## Anti-Textbook Law: ACT OUT THE MECHANISM — NEVER Bob Static Stickers!
+- **Multi-Scene Pacing (8–16s per scene)**: A 60–80s explainer MUST be cut into **5–7 distinct animated scenes** (with ground rotation `light ↔ dark` and shape-continuity transitions). NEVER stretch 1 single pan/stage across 60+ seconds!
+- **Every 2 Seconds = A Visible Cause-and-Effect Change**: Static PNGs bobbing `±6px` while a sprite glides past is **FORBIDDEN** (it feels like reading a textbook). Every voiceover claim MUST visibly transform on screen:
+  - *Encryption* → zoom inside the bubble, watch text flip character-by-character into gibberish, watch a cafe Wi-Fi eavesdropper copy it and fail to decode!
+  - *Persistent Connection* → split-screen live race (stop-and-go red-light handshakes vs heartbeat-propped express lane blasting past at 4× speed)!
+  - *Incremental Sync* → real subway train plunging into a dark tunnel (`0 格无服务`), messages piling into numbered cloud cubbies `#103/#104/#105`, train exiting tunnel, bookmark `#102 vs #105` flashing and cascading all 3 missed messages in exact order!
+  - *Offline Push* → OS cross-section where a hand swipes the app away (`ZZZ 进程休眠`), while the OS system push rail stays glowing and lights up the lockscreen banner!
+
 ## Medium Selection Matrix (Pick the Right Medium for Every Shot!)
 
 | Visual Subject | Best Medium (DO THIS) | Anti-Pattern (NEVER DO THIS) |

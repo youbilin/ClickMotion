@@ -126,22 +126,7 @@ export function checkSceneSource(source, genre) {
   return issues;
 }
 
-// Until the pixel probes land, only accept complete, build-bound external QA reports.
-export const requiredMetrics = [
-  'M-TXT-01','M-TXT-02','M-TXT-03','M-TXT-04','M-TXT-06','M-TXT-07','M-PAL-01','M-PAL-02',
-  'M-MOT-01','M-MOT-02','M-MOT-03','M-MOT-05','M-MOT-07','M-AUD-01','M-AUD-02','M-AUD-03',
-];
-export function checkReport(report, buildHash, project) {
-  const metrics = list(report.metrics), issues = [];
-  if (report.schema !== 'clickvideo.qa.report/1' || report.projectId !== project.projectId || report.genreId !== project.production.genreId || report.buildHash !== buildHash) issues.push('QA report does not match this project and G6 build.');
-  if (report.passed !== true || report.summary?.blockers !== 0) issues.push('QA report is not passing.');
-  for (const id of requiredMetrics) if (!metrics.some(m => m?.id === id && m.level === 'blocker' && m.passed === true)) issues.push('Missing passing blocker: ' + id);
-  for (const m of metrics) {
-    const explained = m?.level === 'warn' && !requiredMetrics.includes(m.id) && text(m.reason);
-    if (!text(m?.id) || (m.passed !== true && !explained)) issues.push('Unresolved metric: ' + m?.id);
-  }
-  return issues;
-}
+export { requiredMetrics, checkReport } from './production-qa.mjs';
 
 export function checkColdRead(report, qaHash) {
   const weights = [10, 15, 15, 15, 10, 10, 10, 5, 5, 5];

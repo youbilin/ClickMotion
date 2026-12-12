@@ -297,8 +297,18 @@ test('real strict render: checked shots, PNGs, animatic, QA binding, cold-read, 
   const rough = async () => JSON.parse((await handleToolCall('render_rough_cut',{ projectPath: dir, configDir: dir })).content[0].text);
   await assert.rejects(rough(), /Every shot needs exactly one scene/);
   const canvas = createCanvas(1920,1080);
+  const moving = `<body style="background:#fff"><div style="position:absolute;top:25%;width:25%;height:40%;font:48px sans-serif;color:#fff;background:#234"></div>
+    <script>const tile = document.querySelector('div'); window.__CLICKVIDEO_SCENE__={
+      init(props){tile.textContent=props.shot.id},seek(ms){tile.style.left=(10+ms/20)+'%'},destroy(){}
+    }</script></body>`;
+  const project = readProject(dir).project;
+  const tone = 'audio/test-tone.wav';
+  await runMediaCommand(binaries.ffmpeg.path, ['-v','error','-f','lavfi','-i','sine=frequency=1000:duration=3',
+    '-af','volume=1.6,pan=stereo|c0=c0|c1=c0','-ar','48000',join(dir,tone)]);
+  project.tracks.audio.bgm = [{ id: 'tone', src: tone, baseVolume: 1, fadeInMs: 0, fadeOutMs: 0 }];
+  writeProject(dir, project, { expectedRevision: project.revision });
   for (const shot of shots) {
-    await addCodeSceneChecked(dir, { props: { shotId: shot.id }, source,
+    await addCodeSceneChecked(dir, { props: { shotId: shot.id }, source: moving,
       assets: [{ name: 'icons/marker.png', dataUrl: canvas.toDataURL('image/png') }] });
     atomicWrite(join(dir,'production/styleframes',shot.shotSize+'.png'), canvas.toBuffer('image/png'));
   }
@@ -329,8 +339,20 @@ test('real strict render: checked shots, PNGs, animatic, QA binding, cold-read, 
   const qa = { schema: 'clickvideo.qa.report/1', projectId: build.projectId, genreId: build.genreId, buildHash: build.gates.G6.artifactHash,
     summary: { blockers: 0 }, passed: true, metrics: build.next.requiredMetrics.map(id => ({ id, level: 'blocker', passed: true })) };
   assert.equal((await submit(dir,'G7',{ ...qa, metrics: [] })).ok,false);
-  const report = await submit(dir,'G7',qa);
-  assert.ok(report.ok);
+  assert.equal((await submit(dir,'G7',qa)).ok,false);
+  const audit = JSON.parse((await handleToolCall('audit_production', { projectPath: dir, configDir: dir })).content[0].text);
+  assert.deepEqual(audit.errors, []);
+  assert.equal(audit.contactSheets.length, 3);
+  const artifact = audit.report;
+  assert.deepEqual(artifact.metrics.filter(m => !m.passed || m.source !== 'engine'), []);
+  assert.equal((await submit(dir, 'G7', { ...artifact, engine: undefined })).ok, false);
+  const evidencePath = join(dir, 'production', artifact.engine.file);
+  const data = readFileSync(evidencePath,'utf8');
+  const report = await submit(dir,'G7',artifact);
+  assert.ok(report.ok, report.issues.join('; '));
+  atomicWrite(evidencePath, data + ' ');
+  assert.equal(gateStatus(dir).next.gate, 'G7');
+  atomicWrite(evidencePath, data);
   const cold = { reviewer: 'test reviewer', qaHash: report.gates.G7.artifactHash, scores: Array(10).fill(8) };
   assert.equal((await submit(dir,'G8',{ ...cold, scores: [5,...Array(9).fill(10)] })).ok,false);
   assert.equal((await submit(dir,'G8',{ ...cold, scores: Array(10).fill(7) })).ok,false);

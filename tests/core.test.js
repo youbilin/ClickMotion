@@ -1456,7 +1456,14 @@ test('MCP server (mcp/server.mjs) handles stdio JSON-RPC 2.0, multimodal vision,
     assert.equal(init.result.serverInfo.name, 'clickdemo-mcp');
 
     const listed = await rpc('tools/list');
-    assert.equal(listed.result.tools.length, 62);
+    // The first column of each MCP catalog row lists one or more tool names.
+    const catalog = readFileSync(resolve(ROOT, 'docs/MCP.md'), 'utf8');
+    const documented = catalog.split(/\r?\n/)
+      .filter(line => line.startsWith('| `'))
+      .flatMap(line => [...line.split('|')[1].matchAll(/`([a-z0-9_]+)`/g)].map(match => match[1]));
+    const registered = listed.result.tools.map(tool => tool.name);
+    assert.equal(new Set(registered).size, registered.length, 'Duplicate MCP tool name');
+    assert.deepEqual(registered.sort(), documented.sort(), 'MCP catalog differs from docs/MCP.md');
 
     const projects = await rpc('tools/call', { name: 'list_projects', arguments: {} });
     const parsedProjects = JSON.parse(projects.result.content[0].text);

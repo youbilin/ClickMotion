@@ -8,7 +8,7 @@ import { setScriptBlocks, setTeleprompterScript, planCameraClusters, updateInput
 import { listVisualSkills, addCodeSceneChecked, addPresetSceneChecked } from '../packages/engine/scenes.mjs';
 import { listAllStyleSkills, listBgmTracks, resolveStyleSkill } from '../packages/engine/assets-library.mjs';
 import { applyStylePresetToProject } from '../packages/engine/style-resolver.mjs';
-import { initProduction, gateStatus, submitGateArtifact, approveGate, planningInputs, renderRoughCut, renderCapturePreview, GATES } from '../packages/engine/production.mjs';
+import { initProduction, gateStatus, auditProduction, updateCreativeDecision, submitGateArtifact, approveGate, planningInputs, renderRoughCut, renderCapturePreview, GATES } from '../packages/engine/production.mjs';
 import { planStoryboard } from '../packages/engine/storyboard-planner.mjs';
 import { inventory, documentAsset, searchAssets, reuseAsset } from '../packages/engine/project-assets.mjs';
 import { desktopFlow } from '../packages/engine/desktop-flow.mjs';
@@ -34,7 +34,7 @@ function tool(name, description, properties = {}, required = ['projectPath'], re
     annotations: { readOnlyHint: readOnly, destructiveHint: name === 'restore_checkpoint', idempotentHint: readOnly,
       openWorldHint: ['synthesize_voiceover', 'transcribe_audio_track', 'plan_cover_assets', 'open_auth_browser', 'auto_record_web_flow', 'record_browser_step'].includes(name) } };
 }
-const production = { genreId: enumeration(GENRES), mode: enumeration(['strict', 'draft']) };
+const production = { creative: enumeration(['creative/1']), genreId: enumeration(GENRES), mode: enumeration(['strict', 'draft']) };
 const phrases = { type: 'array', maxItems: 100, items: { ...string, minLength: 1, maxLength: 1000 } };
 const purposes = { type: 'array', items: enumeration(sourceKinds), maxItems: sourceKinds.length };
 const workflow = { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
@@ -76,6 +76,7 @@ export const V2_TOOLS = [
       properties: { blockId: string, kind: enumeration(sourceKinds), captureId: string, captureGoal: string, purpose: string } } },
     storyboard: { type: 'object', required: ['shots'], properties: { shots: { type: 'array', maxItems: 400, items: object } } },
     request: { ...string, maxLength: 16000 }, purposes,
+    research: { type: 'array', maxItems: 100, items: { type: 'object', required: ['claim','source'], properties: { claim: string, source: string } } },
     interpretation: { type: 'object', additionalProperties: false, description: 'Agent hypotheses, separate from explicit requirements. Supply ordered actions and visible results. Resolve nextQuestion and replan.',
       properties: { workflow, audience: enumeration(AUDIENCE_PROFILES), outcome: phrases.items, scope: enumeration(['window','region','display']) } },
     requirements: { type: 'object', additionalProperties: false, properties: { topic: string, genreId: production.genreId,
@@ -83,6 +84,13 @@ export const V2_TOOLS = [
       visualMode: enumeration(visualModes), captureGoals: phrases, mustInclude: phrases, mustAvoid: phrases } },
   }, [], true),
   tool('init_production', 'Create or upgrade a workspace to a v6 production. Default: strict. Draft skips G4/G5 and watermarks renders.', { ...production, title: string, canvas: object }, ['projectPath','genreId']),
+  tool('update_creative_decision', 'On a new creative/1 project, propose candidates or explicitly select/withdraw one decision. No gate approval. Content candidates bind beats to factRefs, blockIds, minMs and maxMs.', {
+    kind: enumeration(['duration','direction','content','style']), action: enumeration(['propose','select','withdraw']),
+    candidates: { type: 'array', minItems: 1, items: object }, selectedId: string, note: string, confirmed: boolean,
+  }, ['projectPath','kind','action','note','expectedRevision']),
+  tool('audit_production', 'After G6, measure every scene and the project mix. Optional external evidence fills missing metrics. Returns report/2 for separate G7 submission.', {
+    external: { type: 'object', required: ['file','sha256'], properties: { file: string, sha256: string } },
+  }),
   tool('gate_status', 'Check gates and captures by kind: desktop or browser steps (including hold), continuous native recordings (timeline duration). Bind captureId=sceneId and G0 captureGoal. Review steps via get_step_screenshot and recordings in Studio.', {}, ['projectPath'], true),
   tool('submit_gate_artifact', 'Submit v6 gate JSON. G2 reads script blocks, G4/G5 read production media, G6 checks actual scenes. Submit {} for these gates.', { gate: enumeration(GATES), artifact: object }, ['projectPath','gate','artifact']),
   tool('approve_gate', 'Only after explicit user review: approve or reject a gate with a note. For G8 release supply renderHash from render_video.production.renderHash.', { gate: enumeration(GATES), confirmed: boolean, reject: boolean, note: string, renderHash: string }, ['projectPath','gate','confirmed','note','expectedRevision']),
@@ -226,9 +234,11 @@ export async function handleV2Tool(name, args, context) {
   switch (name) {
     case 'get_user_presets': return textResult(getUserPresets(configDir));
     case 'init_production': {
-      const saved = initProduction(path, { genreId: args.genreId, mode: args.mode, title: args.title, canvas: args.canvas, expectedRevision: args.expectedRevision });
+      const saved = initProduction(path, { creative: args.creative, genreId: args.genreId, mode: args.mode, title: args.title, canvas: args.canvas, expectedRevision: args.expectedRevision });
       return textResult({ ...gateStatus(path), projectPath: path, revision: saved.revision });
     }
+    case 'update_creative_decision': return textResult(updateCreativeDecision(path, options));
+    case 'audit_production': return textResult(await auditProduction(path, options));
     case 'gate_status': return textResult(gateStatus(path, options));
     case 'desktop_flow': return textResult(await desktopFlow(options));
     case 'rework_production_shot': {
@@ -248,7 +258,7 @@ export async function handleV2Tool(name, args, context) {
     case 'desktop_recording': return textResult(await bridgeRequest('/v1/desktop/recording', { configDir, method: 'POST', timeoutMs: 50000,
       body: { action: args.action, scope: args.scope, sessionId: args.sessionId } }));
     case 'plan_production': {
-      if (path && (args.request != null || args.requirements || args.purposes || args.interpretation)) throw new Error('Use projectPath or request separately.');
+      if (path && (args.request != null || args.requirements || args.purposes || args.interpretation || args.research)) throw new Error('Use projectPath or request separately.');
       if (!path && (args.bindings || args.storyboard)) throw new Error('Review requires projectPath.');
       return textResult(path ? planStoryboard(planningInputs(path, options), args) : planRequest(args));
     }
@@ -259,7 +269,7 @@ export async function handleV2Tool(name, args, context) {
         canvas: { aspectRatio: args.aspectRatio || config.stylePresets.defaultAspectRatio, theme: args.theme || config.stylePresets.defaultTheme, ...args.canvas } });
       const dir = path || join(resolvePath(args.workspaceDir || config.workspaceDir), project.projectId);
       if (existsSync(join(dir, 'project.json')) || existsSync(join(dir, 'session.json'))) throw new Error('Choose a new project directory.');
-      const saved = initProduction(dir, { project, mode: args.mode, genreId: args.genreId, expectedRevision: 0 });
+      const saved = initProduction(dir, { project, creative: args.creative, mode: args.mode, genreId: args.genreId, expectedRevision: 0 });
       return textResult({ projectId: saved.projectId, projectPath: dir, revision: saved.revision, schemaVersion: 4, production: saved.production });
     }
     case 'create_checkpoint': return textResult(createCheckpoint(path, args.label));

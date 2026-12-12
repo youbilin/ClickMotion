@@ -202,14 +202,16 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
       ? timeline.scenes.find((item) => item.id === sceneId)
       : timeline.scenes.find((item) => item.type === 'code-scene') || timeline.scenes[0];
     if (!scene) throw new Error('Scene not found.');
-    const spanMs = Math.max(1, scene.durationMs + scene.holdMs);
+    const startMs = outputTimeForSource(scene.startMs, timeline.cuts);
+    const spanMs = outputTimeForSource(scene.endMs, timeline.cuts) - startMs;
+    if (spanMs <= 0) throw new Error('Scene removed by timeline cuts.');
 
     // Gather resolved cues for this scene so audit explicitly samples cue trigger moments
     const cueEntries = [];
     for (const block of stage.project.script?.blocks || []) {
       if (block.sceneId !== scene.id) continue;
       for (const c of block.resolvedCues || []) {
-        if (c?.id && Number.isFinite(Number(c.atMs))) cueEntries.push({ id: c.id, atMs: Number(c.atMs) });
+        if (c?.id && Number.isFinite(Number(c.atMs))) cueEntries.push({ id: c.id, atMs: outputTimeForSource(scene.startMs + Number(c.atMs), timeline.cuts) - startMs });
       }
     }
 
@@ -243,14 +245,18 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
     let prevPixels = null;
     for (let i = 0; i < selected.length; i += 1) {
       const pt = selected[i];
-      const sourceTime = scene.startMs + pt.localMs;
-      const outTime = Math.min(stage.durationMs - 0.001, outputTimeForSource(sourceTime, timeline.cuts));
+      const outTime = startMs + Math.max(0, Math.min(spanMs - 0.001, pt.localMs));
       await stage.seek(outTime);
       const bytes = await stage.screenshot();
       const telemetry = scene.type === 'code-scene' ? await stage.telemetry(scene.id, safeOpts) : null;
       const decoded = await sampleImagePixels(bytes, 160, Math.max(45, Math.round((160 * dims.height) / dims.width)));
       const contentRatio = nonBackgroundRatio(decoded.data, decoded.width, decoded.height);
       const deltaMae = prevPixels ? frameMae(prevPixels, decoded.data) : null;
+      let vivid = 0;
+      for (let j = 0; j < decoded.data.length; j += 4) {
+        const r = decoded.data[j], g = decoded.data[j+1], b = decoded.data[j+2];
+        if (Math.max(r,g,b) - Math.min(r,g,b) >= 240) vivid++;
+      }
       prevPixels = decoded.data;
       samples.push({
         index: i,
@@ -262,6 +268,7 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
         contentRatio: Math.round(contentRatio * 10000) / 10000,
         deltaMae: deltaMae === null ? null : Math.round(deltaMae * 100000) / 100000,
         telemetry,
+        vividRatio: vivid / (decoded.width * decoded.height),
         bytes,
         img: decoded.img,
       });
@@ -389,6 +396,13 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
         message: `Visual action stalls for ~${(maxStagnantMs / 1000).toFixed(1)}s (>= 4s with MAE < 0.8%). Introduce a visible physical/camera beat every 2-3 seconds.`,
       });
     }
+    if (spanMs > 22000 && (stage.project.tracks?.visual?.length || 1) <= 2) {
+      issues.push({
+        severity: 'warn',
+        code: 'monolithic-scene-pacing',
+        message: `Single scene spans ${(spanMs / 1000).toFixed(1)}s (> 22s). Long monolithic shots feel like reading a textbook over static props; break into 5-7 distinct 8-15s mechanism scenes (cutaway, split-screen race, stress-test simulation, OS cross-section).`,
+      });
+    }
 
     // Audience jargon overload check (when brief specifies general-public)
     if (brief?.audience === 'general-public') {
@@ -508,6 +522,7 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
       sceneId: scene.id,
       durationMs: Math.round(spanMs),
       deterministic,
+      reverseSeekMs: detTarget.timeMs,
       blockedRequests: stage.blockedRequests,
       issues,
       metrics: {
@@ -656,6 +671,7 @@ export async function coldReadAudit(projectPath, { sceneId, heroProgress = 0.52,
       '3. Audience clarity: Can the target audience understand every visible word without looking up technical acronyms?',
       '4. Palette & exposure: Is the palette restrained to 1 signature accent with zero blown-out white screens or bloom blobs?',
       '5. Action cadence: Does a meaningful visual beat occur every 2-3 seconds across the Contact Sheet?',
+      '6. Mechanism depth (anti-textbook): Does the visual actually ACT OUT the cause-and-effect mechanism (scrambling, split-screen racing, tunnel blackout recovery, OS wake-up) rather than sliding a sprite past static illustrations?',
     ],
   };
 }
@@ -723,6 +739,8 @@ async function concatSegments(segmentFiles, audioPath, outputPath, { ffmpeg = 'f
 export async function renderVideo(projectPath, options = {}) {
   const start = Date.now();
   const original = typeof projectPath === 'string' ? readProject(projectPath) : projectPath;
+  const production = checkRender(original, 'video', options);
+  const ffmpeg = options.ffmpeg || defaultFfmpegBinary();
   const project = options.titleCards === false ? createProject(original.project) : renderProjectWithCards(original.project);
   const config = resolveRenderConfig(project, options);
   const { width, height, fps, preset, pipeline, maxWorkers } = config;
@@ -731,8 +749,6 @@ export async function renderVideo(projectPath, options = {}) {
     throw new Error('Invalid render dimensions.');
   }
   const timeline = buildTimeline(project);
-  const production = checkRender(original, 'video', options);
-  const ffmpeg = options.ffmpeg || defaultFfmpegBinary();
   const frameCount = Math.ceil((timeline.totalMs / 1000) * fps);
   const durationMs = (frameCount / fps) * 1000;
   if (![24, 25, 30, 50, 60].includes(fps) || !frameCount || durationMs > 30 * 60 * 1000 || width % 2 || height % 2) {
@@ -795,6 +811,7 @@ export async function renderVideo(projectPath, options = {}) {
             project: safe.session,
             timeline: safeTimeline,
             projectDir: original.projectDir,
+            watermark: production.watermark,
             safeFrames: safe.frames,
             startFrame: seg.startFrame,
             endFrame: seg.endFrame,
@@ -803,7 +820,6 @@ export async function renderVideo(projectPath, options = {}) {
             height,
             outputPath: temporary,
             audioPath: mix?.outputPath || null,
-            watermark: production.watermark,
             encoder: encoderName,
             preset,
             ffmpeg,
@@ -817,6 +833,7 @@ export async function renderVideo(projectPath, options = {}) {
             host,
             project: safe.session,
             timeline: safeTimeline,
+            watermark: production.watermark,
             safeFrames: safe.frames,
             startFrame: seg.startFrame,
             endFrame: seg.endFrame,
@@ -825,7 +842,6 @@ export async function renderVideo(projectPath, options = {}) {
             height,
             outputPath: temporary,
             audioPath: mix?.outputPath || null,
-            watermark: production.watermark,
             encoder: encoderName,
             preset,
             ffmpeg,
@@ -867,6 +883,7 @@ export async function renderVideo(projectPath, options = {}) {
               project: safe.session,
               timeline: safeTimeline,
               projectDir: original.projectDir,
+              watermark: production.watermark,
               safeFrames: safe.frames,
               startFrame: seg.startFrame,
               endFrame: seg.endFrame,
@@ -875,7 +892,6 @@ export async function renderVideo(projectPath, options = {}) {
               height,
               outputPath: segmentPaths[seg.index],
               audioPath: null,
-              watermark: production.watermark,
               encoder: encoderName,
               preset,
               ffmpeg,
@@ -895,6 +911,7 @@ export async function renderVideo(projectPath, options = {}) {
               host,
               project: safe.session,
               timeline: safeTimeline,
+              watermark: production.watermark,
               safeFrames: safe.frames,
               startFrame: seg.startFrame,
               endFrame: seg.endFrame,
@@ -903,7 +920,6 @@ export async function renderVideo(projectPath, options = {}) {
               height,
               outputPath: segmentPaths[seg.index],
               audioPath: null,
-              watermark: production.watermark,
               encoder: encoderName,
               preset,
               ffmpeg,
@@ -971,6 +987,8 @@ export async function renderVideo(projectPath, options = {}) {
       throw new Error(`Encoded video failed frame/track verification (expected ${frameCount}, got ${video?.nb_frames}).`);
     }
     renameSync(temporary, outputPath);
+    const renderHash = recordRender(original, production, outputPath);
+    if (renderHash) production.renderHash = renderHash;
     return {
       outputPath, production,
       durationMs: measured.durationMs,
@@ -979,8 +997,6 @@ export async function renderVideo(projectPath, options = {}) {
       width,
       height,
       elapsedMs: Date.now() - start,
-    const renderHash = recordRender(original, production, outputPath);
-    if (renderHash) production.renderHash = renderHash;
       hasAudio: Boolean(mix),
       audio: mix ? { normalizedVoices: mix.normalizedVoices, sfxEvents: mix.sfxEvents, limiterGain: mix.limiterGain } : null,
       blockedRequests,

@@ -8,6 +8,8 @@ import { resolveGenre } from './genre-resolver.mjs';
 import { checkBrief, checkColdRead, checkFacts, checkReport, checkSceneSource, checkScript, checkStoryboard, requiredMetrics, sizes } from './production-checks.mjs';
 import { defaultFfmpegBinary, probeMedia, runMediaCommand } from './render/media.mjs';
 import { captureInventory, captureKind, checkVisualPlan, frameInputs, planVisuals } from './visual-plan.mjs';
+import { creativeBriefIssues, narrativeIssues, newCreative, reviseCreative, selected, validateCreative } from './creative.mjs';
+import { createQaReport, qaPolicy, sceneReadings } from './production-qa.mjs';
 import { checkWorkflow, planSources, sourceKinds } from './production-planner.mjs';
 
 const paths = {
@@ -107,11 +109,19 @@ function inspect(info) {
   if (mode === 'legacy') return { mode, warning: 'Legacy project: production gates not enforced.' };
   const state = load(projectDir, 'gates.json');
   if (hash(state) !== stateHash || state.projectId !== project.projectId || state.genreId !== genreId || state.mode !== mode) throw new Error('Production state mismatch. Restore the matching gates.json and project.json.');
+  validateCreative(state);
   for (const id of active(mode)) {
     const g = state.gates[id];
     if (g.artifactHash && g.status !== 'stale' && g.artifactHash !== fingerprint(info, id)) {
       invalidate(state, id);
       break;
+    }
+  }
+  if (state.gates.G7.status === 'approved') {
+    const issues = checkReport(load(projectDir, 'qa/report.json'), state.gates.G6.artifactHash, project, projectDir);
+    if (issues.length) {
+      invalidate(state, 'G7');
+      state.gates.G7.issues = issues;
     }
   }
   if (state.gates.G8.status === 'released' && !matchesRender(projectDir, state.released)) invalidate(state, 'G8');
@@ -131,7 +141,12 @@ function describe(project, state) {
   const gate = firstMissing(state);
   let action = gate && state.gates[gate].status === 'machine-passed' ? 'approve_gate' : 'submit_gate_artifact';
   if (gate === 'G8' && action === 'approve_gate') action = state.mode === 'draft' ? 'render_video' : 'render_video then approve_gate';
-  result.next = gate ? { gate, action, files: paths[gate], ...(gate === 'G7' ? { requiredMetrics } : {}) } : null;
+  result.next = gate ? { gate, action, files: paths[gate], ...(gate === 'G7' ? { requiredMetrics, thresholds: qaPolicy(project), audit: 'audit_production' } : {}) } : null;
+  if (state.creative && gate) {
+    const needed = gate === 'G0' ? ['duration','direction'] : gate === 'G2' ? ['content'] : [];
+    const pending = needed.filter(kind => !selected(state.creative, kind));
+    if (pending.length) Object.assign(result.next, { action: 'update_creative_decision', pending });
+  }
   result.canRender = !gate || (gate === 'G8' && state.gates.G8.status === 'machine-passed');
   return result;
 }
@@ -183,15 +198,32 @@ export function initProduction(dir, options = {}) {
   checkRevision(p, options);
   const { genreId = 'product-demo', mode = 'strict' } = options;
   resolveGenre(genreId);
+  if (options.creative !== undefined && options.creative !== 'creative/1') throw new Error('Unknown creative schema.');
+  if (existing && options.creative && p.production.mode === 'legacy') throw new Error('Enable creative/1 only on a new project.');
   if (!['strict','draft'].includes(mode)) throw new Error('Choose strict or draft.');
   if (existing && p.production.mode !== 'legacy') {
     const state = inspect(info);
-    if (state.genreId === genreId && state.mode === mode) return p;
+    if (state.genreId === genreId && state.mode === mode && (!options.creative || state.creative?.schema === options.creative)) return p;
     throw new Error('Production is already initialized. Use a new workspace to change policy.');
   }
   const gates = Object.fromEntries(GATES.map(id => [id, { status: 'pending' }]));
   const state = { schema: 'clickvideo.production.gates/1', projectId: p.projectId, genreId, mode, gates };
+  if (options.creative) state.creative = newCreative();
   return save(info, state, { action: 'init', genreId, mode });
+}
+
+export function updateCreativeDecision(path, options = {}) {
+  if (!Number.isInteger(options.expectedRevision)) throw new Error('Provide expectedRevision from gate_status.');
+  const info = readProject(path);
+  checkRevision(info.project, options);
+  const state = inspect(info);
+  const { changed, invalidateFrom } = reviseCreative(state, options);
+  if (!changed) return describe(info.project, state);
+  if (invalidateFrom) invalidate(state, invalidateFrom);
+  validateCreative(state);
+  const saved = save(info, state, { action: 'creative', kind: options.kind, operation: options.action,
+    decision: state.creative.decisions[options.kind] });
+  return describe(saved, state);
 }
 
 function editable(path, options) {
@@ -213,12 +245,12 @@ function briefArtifact(raw, project, genre) {
     mustInclude, mustAvoid, sensitivity, deliverables, visualMode, captureGoals, outcome: raw.outcome, purposes: raw.purposes, workflow: raw.workflow };
 }
 
-export function previewBrief(project, raw) {
+export function previewBrief(project, raw, creative) {
   const genre = resolveGenre(project.production.genreId);
   const brief = briefArtifact(redactMetadata(raw), project, genre);
   const plan = planVisuals(brief, genre.id);
   const workflowIssues = checkWorkflow(brief);
-  const issues = [...checkBrief(brief, genre, project), ...plan.questions, ...workflowIssues];
+  const issues = [...checkBrief(brief, genre, project), ...plan.questions, ...workflowIssues, ...creativeBriefIssues(creative, brief)];
   if (brief.outcome != null && (typeof brief.outcome !== 'string' || !brief.outcome.trim())) issues.push('Expected a viewer outcome.');
   if (brief.purposes != null) {
     if (!Array.isArray(brief.purposes) || !brief.purposes.every(k => sourceKinds.includes(k))) issues.push('Unknown material purpose.');
@@ -345,6 +377,33 @@ async function checkAnimatic(info) {
   return [];
 }
 
+export async function auditProduction(path, { expectedRevision, signal, configDir, external } = {}) {
+  const { info, state } = editable(path, { gate: 'G7', expectedRevision });
+  const buildHash = state.gates.G6.artifactHash, revision = info.project.revision;
+  const { auditSceneMotion } = await import('./render/stage-composer.mjs');
+  const { auditProjectAudio } = await import('./render/audio-audit.mjs');
+  const scenes = [], contactSheets = [], errors = [];
+  for (const scene of info.project.tracks.visual) {
+    signal?.throwIfAborted();
+    try {
+      const result = await auditSceneMotion(info, { sceneId: scene.id, titleCards: false, maxEdge: 1920, signal, configDir });
+      scenes.push(sceneReadings(result));
+      contactSheets.push(result.contactSheetPath);
+    } catch (error) {
+      errors.push({ sceneId: scene.id, message: error.message });
+    }
+  }
+  signal?.throwIfAborted();
+  let audio;
+  try { audio = await auditProjectAudio(info, { signal, configDir, spectrogram: false }); }
+  catch (error) { errors.push({ track: 'audio', message: error.message }); }
+  signal?.throwIfAborted();
+  const current = editable(path, { gate: 'G7', expectedRevision: revision });
+  if (current.state.gates.G6.artifactHash !== buildHash) throw new Error('Build changed during QA.');
+  const report = createQaReport(info, buildHash, scenes, audio, external);
+  return { revision, report, contactSheets, errors: redactMetadata(errors) };
+}
+
 export async function submitGateArtifact(path, options = {}) {
   const { info, state, previous } = editable(path, options);
   const { project: p, projectDir: dir } = info, { gate } = options;
@@ -354,7 +413,7 @@ export async function submitGateArtifact(path, options = {}) {
   const brief = gate !== 'G0' && load(dir, 'brief.json');
   switch (gate) {
     case 'G0': {
-      const { brief: b, issues: briefIssues } = previewBrief(p, a);
+      const { brief: b, issues: briefIssues } = previewBrief(p, a, state.creative);
       files['brief.json'] = b;
       p.brief = normalizeBrief({ ...p.brief, ...a });
       issues = briefIssues;
@@ -373,12 +432,13 @@ export async function submitGateArtifact(path, options = {}) {
     }
     case 'G2':
       issues = checkScript(p, load(dir, 'facts.json'), load(dir, 'gazetteer.json'), brief);
+      issues.push(...narrativeIssues(state.creative, p));
       break;
     case 'G3': {
       const board = { schema: 'clickvideo.storyboard/1', fps: p.canvas.fps, ...a };
       files['storyboard.json'] = board;
       issues = checkStoryboard(board, p, genre, load(dir, 'facts.json'));
-      if (Array.isArray(board.shots)) issues.push(...checkVisualPlan(board, brief, p));
+      if (Array.isArray(board.shots)) issues.push(...checkVisualPlan(board, brief, p), ...narrativeIssues(state.creative, p, board));
       break;
     }
     case 'G4': case 'G5': {
@@ -395,7 +455,7 @@ export async function submitGateArtifact(path, options = {}) {
       break;
     }
     case 'G7':
-      issues = checkReport(a, state.gates.G6.artifactHash, p);
+      issues = checkReport(a, state.gates.G6.artifactHash, p, dir);
       files['qa/report.json'] = a;
       break;
     case 'G8':
@@ -436,7 +496,10 @@ export function approveGate(path, options = {}) {
     }
     state.released = receipt;
     g.status = 'released';
-  } else g.status = 'approved';
+  } else {
+    g.status = 'approved';
+    if (gate === 'G2' && state.creative) state.creative.rewriteBlockIds = [];
+  }
   Object.assign(g, { at: now(), note, ...(reject ? { rejectedBy: 'user' } : { approvedBy: 'user' }) });
   const saved = save(info, state, { action: reject ? 'reject' : 'approve', gate, status: g.status, note });
   return describe(saved, state);

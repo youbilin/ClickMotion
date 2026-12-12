@@ -1,4 +1,6 @@
-# ClickVideo production upgrade
+# ClickVideo 1.1.0 upgrade history
+
+> Historical validation record for the [1.1.0 release notes](RELEASE_NOTES_1.1.0.md). See the [V8 audit and plan](FINAL_V8_PLAN.md) for current status and open work.
 
 Requested scope: complete P0 and P1 fixes, push each verified step to GitHub, then improve onboarding, recording repair, project management, and the desktop/Studio interface.
 

@@ -240,6 +240,11 @@ export async function auditProjectAudio(projectPath, options = {}) {
     ok: errors.length === 0,
     durationMs: mix.durationMs,
     audioPath: mix.outputPath,
+    sampleCount: stereo.length,
+    measurement: {
+      integratedLufs: ffLoud ? 'ffmpeg-loudnorm' : 'estimated-rms',
+      truePeakDbtp: ffLoud?.truePeakDbtp != null ? 'ffmpeg-loudnorm' : 'estimated-sample-peak',
+    },
     integratedLufs,
     truePeakDbtp,
     nanSamples,

@@ -1,5 +1,6 @@
 import { parseNarrationMarkup } from '../core/captions.js';
 import { checkFacts, checkScript, checkStoryboard, sizes } from './production-checks.mjs';
+import { narrativeIssues, selected } from './creative.mjs';
 import { planSources } from './production-planner.mjs';
 import { captureKinds, checkVisualPlan } from './visual-plan.mjs';
 
@@ -50,7 +51,9 @@ function draft(inputs, bindings, materials, issues) {
     const op = capture?.kind === 'continuous' ? 'hold' : capture ? 'follow' : shotSize === 'close' ? 'pushIn' : 'pan';
     const camera = cues.map(c => ({ cue: c.id, at: Math.round(durationMs * c.charOffset / Math.max(1, plainText.length)), op }));
     const purpose = binding?.purpose || binding?.captureGoal || plainText.slice(0, 120);
+    const beat = selected(status.creative, 'content')?.beats.find(b => b.blockIds.includes(block.id));
     return { id: `s${index}`, blockId: block.id, purpose, shotSize, durationMs, camera,
+      ...(beat ? { beatId: beat.id } : {}),
       kind: capture?.kind ?? binding?.kind ?? illustrations[0],
       ...(capture ? { captureId: capture.sceneId, captureGoal: binding.captureGoal } : {}) };
   });
@@ -62,6 +65,10 @@ function review(inputs, board, materials, issues) {
   const shots = board?.shots ?? [];
   const warnings = [], manual = ['核对画面与旁白语义、证据来源及授权，检查可读性和脱敏。',
     `结果是否清晰可见：${brief.outcome || brief.keyQuestion || brief.topic}？`];
+  if (status.creative) {
+    issues.push(...narrativeIssues(status.creative, project, board));
+    manual.push('逐镜核对节拍标签、旁白和画面是否确实围绕约定主体。');
+  }
   if (board) {
     issues.push(...checkStoryboard(board, project, genre, ledger), ...checkVisualPlan(board, brief, project));
     const order = shots.filter(s => s.captureId).map(s => s.captureId);
@@ -102,7 +109,8 @@ function review(inputs, board, materials, issues) {
 
 export function planStoryboard(inputs, { bindings, storyboard }) {
   const { status, project, brief, ledger, gazetteer } = inputs;
-  const result = { schema: 'clickvideo.plan/1', revision: status.revision, next: status.next, captures: status.captures };
+  const result = { schema: 'clickvideo.plan/1', revision: status.revision, next: status.next, captures: status.captures,
+    ...(status.creative ? { creative: status.creative } : {}) };
   if (!brief) return { ...result, questions: ['Review and approve G0 first.'] };
   const materials = planSources(brief, brief.purposes ?? status.captures.map(c => c.kind)), issues = [];
   if (!ledger) issues.push('Complete G1 first.');

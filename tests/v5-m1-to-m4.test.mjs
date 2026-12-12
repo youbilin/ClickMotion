@@ -76,7 +76,7 @@ test('v5 M1 Checkpoint 0 story brief enforces audience jargon checks and coldRea
   assert.ok(codes.has('action-cadence-gap'), `Expected action-cadence-gap in ${[...codes]}`);
   assert.ok(codes.has('jargon-overload'), `Expected jargon-overload in ${[...codes]}`);
   assert.ok(audit.heroStillPath && existsSync(audit.heroStillPath));
-  assert.equal(audit.coldReadChecklist.length, 5);
+  assert.ok(audit.coldReadChecklist.length >= 6);
 });
 
 test('v5 M2 AI art pipeline flood-fill alpha matting + Style Lock + Stage25D panoramic parallax render cleanly', { skip: !hasBrowser }, async (t) => {

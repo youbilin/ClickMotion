@@ -128,10 +128,11 @@ export async function renderSkiaSegment({
   preset = 'master',
   ffmpeg = 'ffmpeg',
   segment = false,
+  configDir = null,
   signal,
   onFrame,
 }) {
-  ensureSkiaFonts();
+  ensureSkiaFonts({ projectDir, configDir });
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   let scratchCanvas = null;
@@ -257,7 +258,7 @@ export async function renderSkiaSegment({
       }
 
       if (project.tracks?.captions?.length) {
-        drawSkiaCaptions(ctx, project, timeline, sourceTime, state, width, height);
+        drawSkiaCaptions(ctx, project, timeline, sourceTime, state, width, height, { projectDir, configDir });
       }
 
       if (watermark) drawReviewMark({ label: watermark, width, height }, ctx);

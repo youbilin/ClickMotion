@@ -3,19 +3,22 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, GlobalFonts, ImageData } from '@napi-rs/canvas';
-import { balanceCaptionLines } from '../../core/captions.js';
+import { formatCaptionLines } from '../../core/captions.js';
+import { registerCustomFontsForSkia } from '../fonts-library.mjs';
 import { probeMedia } from './media.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const FONTS_DIR = join(ROOT, 'packages/scene-runtime/dist/fonts');
 let fontsLoaded = false;
 
-export function ensureSkiaFonts() {
-  if (fontsLoaded) return;
-  fontsLoaded = true;
-  if (existsSync(FONTS_DIR)) {
-    try { GlobalFonts.loadFontsFromDir(FONTS_DIR); } catch { /* Fall back to system fonts. */ }
+export function ensureSkiaFonts({ projectDir = null, configDir = null } = {}) {
+  if (!fontsLoaded) {
+    fontsLoaded = true;
+    if (existsSync(FONTS_DIR)) {
+      try { GlobalFonts.loadFontsFromDir(FONTS_DIR); } catch { /* Fall back to system fonts. */ }
+    }
   }
+  registerCustomFontsForSkia(GlobalFonts, { projectDir, configDir });
 }
 
 function smooth(x) {
@@ -303,54 +306,101 @@ export function createWebcamManager(project, projectDir, { width, height, fps, f
   return { hasTracks: tracks.length > 0, draw, close };
 }
 
+function resolveSkiaLightGround(style, project, state) {
+  if (style.colorScheme === 'light') return true;
+  if (style.colorScheme === 'dark') return false;
+  const activeScene = project?.tracks?.visual?.[state?.sceneIndex];
+  const skinLight = Boolean(project?.director?.styleSkin?.light);
+  const gv = activeScene?.groundVariant;
+  if (gv === 'contrast') return !skinLight;
+  if (gv === 'dark') return false;
+  if (gv === 'light') return true;
+  return skinLight;
+}
+
+function computeSkiaLineSweepX(tokens, lineStartX, sourceTimeMs) {
+  let cursor = lineStartX;
+  for (const tok of tokens) {
+    if (sourceTimeMs < tok.startMs) return cursor;
+    if (sourceTimeMs < tok.endMs) {
+      const frac = Math.max(0, Math.min(1, (sourceTimeMs - tok.startMs) / Math.max(1, tok.endMs - tok.startMs)));
+      return cursor + tok.width * frac;
+    }
+    cursor += tok.width;
+  }
+  return cursor;
+}
+
 /**
- * Draws word-level progressive karaoke / kinetic / dual-lang captions on Skia canvas,
- * matching packages/scene-runtime/stage.js + stage.css.
+ * Draws cinema-grade / editorial / broadcast captions on Skia canvas with 1:1 parity
+ * to packages/scene-runtime/stage.js + stage.css (rock-steady phrase-calm default,
+ * adaptive single-line-first layout, light/dark auto-adaptation, opt-in pixel-smooth sweep).
  */
-export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, width, height) {
+export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, width, height, { projectDir = null, configDir = null } = {}) {
   const cue = (project.tracks?.captions || []).find((item) => sourceTimeMs >= item.startMs && sourceTimeMs < item.endMs);
   if (!cue) return null;
 
-  ensureSkiaFonts();
+  ensureSkiaFonts({ projectDir, configDir });
   const style = timeline?.director?.captionStyle || {};
-  const template = style.template || 'apple-glass';
-  const fontSize = Math.max(12, (Number(style.fontSize) || 44) * width / 1920);
-  const fontFamily = style.fontFamily || "'Inter', 'Noto Sans SC', sans-serif";
-  const accent = style.accentColor || '#38bdf8';
+  const template = style.template || 'cinema-subtitle';
+  const syncMode = style.syncMode || 'phrase-calm';
+  const lightGround = resolveSkiaLightGround(style, project, state);
+  const isEditorial = template === 'editorial-serif' || template === 'editorial-kai';
+  const isBold = template === 'broadcast-bold' || template === 'kinetic-pop';
+  const isFrameless = template === 'cinema-subtitle' || isBold || template === 'minimal-outline';
+
+  const refWidth = Math.min(width, height * (16 / 9));
+  const fontSize = Math.max(15, (Number(style.fontSize) || 44) * (refWidth / 1920));
+  const fontFamily = style.fontFamily || (
+    template === 'editorial-kai'
+      ? "'LXGW WenKai', 'STKaiti', 'KaiTi', 'Kaiti SC', 'Noto Serif SC', serif"
+      : isBold
+        ? "'HYZhongHeiTi', 'Noto Sans SC', 'Inter', sans-serif"
+        : "'STZhongsong', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', Georgia, serif"
+  );
+  const baseWeight = Number(style.fontWeight) || (isBold ? 800 : isEditorial ? 500 : 600);
+  const emphasisWeight = Math.min(900, Math.max(700, baseWeight + 200));
+  const accent = style.accentColor || (lightGround ? '#B44728' : '#F5B841');
+  const baseInk = lightGround ? (isEditorial ? '#1C211D' : isBold ? '#141922' : '#1A1E24') : '#FAF7F0';
   const position = style.position || 'bottom-center';
   const autoAvoid = style.autoAvoidTarget !== false;
 
-  const inP = smooth((sourceTimeMs - cue.startMs) / 140);
-  const outP = smooth((cue.endMs - sourceTimeMs) / 120);
+  const inP = smooth((sourceTimeMs - cue.startMs) / 180);
+  const outP = smooth((cue.endMs - sourceTimeMs) / 150);
   const cueAlpha = inP * outP;
   if (cueAlpha <= 0.005) return null;
 
-  const slideY = (1 - inP) * 6 * (width / 1920);
-  const maxBoxWidth = width * 0.84;
-  const padX = fontSize * 0.82;
-  const padY = fontSize * 0.38;
-  const lineHeight = fontSize * 1.4;
-  const radius = fontSize * 0.65;
+  const slideY = (1 - inP) * 3 * (refWidth / 1920);
+  const maxBoxWidth = width * 0.90;
+  const padX = isFrameless ? fontSize * 0.42 : fontSize * 0.86;
+  const padY = isFrameless ? fontSize * 0.18 : fontSize * 0.36;
+  const lineHeight = fontSize * 1.42;
+  const radius = isEditorial ? fontSize * 0.24 : fontSize * 0.56;
 
   const words = Array.isArray(cue.words) && cue.words.length
     ? cue.words
     : [{ word: String(cue.text || ''), startMs: cue.startMs, endMs: cue.endMs, emphasis: false }];
 
   ctx.save();
-  ctx.font = `600 ${fontSize}px ${fontFamily}`;
+  ctx.font = `${baseWeight} ${fontSize}px ${fontFamily}`;
 
-  // Use shared balanced line layout, then wrap only if still exceeding max content width.
+  // Use shared single-line-first adaptive layout, wrapping only if still exceeding max canvas content width
   const maxContentW = Math.max(fontSize * 4, maxBoxWidth - padX * 2);
-  const balancedGroups = balanceCaptionLines(words, 16);
+  const formattedLines = formatCaptionLines(words, {
+    aspectRatio: project?.canvas?.aspectRatio,
+    width,
+    height,
+    maxUnits: style.lineBudget,
+    stripTrailingPunct: true,
+  });
+
   const lines = [];
-  for (const group of balancedGroups) {
+  for (const group of formattedLines) {
     let currentLine = [];
     let currentW = 0;
-    for (let index = 0; index < group.length; index += 1) {
-      const word = group[index];
-      const gap = index && !/\p{Script=Han}/u.test(String(word.word) + String(group[index - 1].word)) ? ' ' : '';
-      const rawText = `${gap}${word.word}`;
-      ctx.font = `${word.emphasis ? 800 : 600} ${fontSize}px ${fontFamily}`;
+    for (const word of group) {
+      const rawText = word.renderedText;
+      ctx.font = `${word.emphasis ? emphasisWeight : baseWeight} ${fontSize}px ${fontFamily}`;
       const rawW = ctx.measureText(rawText).width;
       if (currentLine.length && currentW + rawW > maxContentW) {
         lines.push({ tokens: currentLine, width: currentW });
@@ -366,7 +416,7 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
   }
 
   const translationText = template === 'dual-lang' && cue.translation ? String(cue.translation) : '';
-  const transFontSize = fontSize * 0.65;
+  const transFontSize = fontSize * 0.64;
   let transWidth = 0;
   if (translationText) {
     ctx.font = `500 ${transFontSize}px ${fontFamily}`;
@@ -375,121 +425,125 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
 
   const contentW = Math.max(...lines.map((l) => l.width), transWidth, fontSize * 2);
   const boxW = Math.min(maxBoxWidth, contentW + padX * 2);
-  const transExtraH = translationText ? transFontSize * 1.35 + fontSize * 0.35 : 0;
+  const transExtraH = translationText ? transFontSize * 1.35 + fontSize * 0.32 : 0;
   const boxH = lines.length * lineHeight + padY * 2 + transExtraH;
 
   const showTop = position.startsWith('top') || (autoAvoid && (state?.targetRectStage?.y || 0) > 0.68);
   const boxX = (width - boxW) / 2;
-  const boxY = (showTop ? height * 0.07 : height * 0.93 - boxH) + slideY;
+  const boxY = (showTop ? height * 0.062 : height * 0.94 - boxH) + slideY;
 
   ctx.globalAlpha = cueAlpha;
 
-  if (template !== 'minimal-outline') {
+  if (!isFrameless) {
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-    ctx.shadowBlur = 30 * (width / 1920);
-    ctx.shadowOffsetY = 10 * (width / 1920);
-    ctx.fillStyle = template === 'apple-glass' ? 'rgba(13, 18, 30, 0.78)' : 'rgba(11, 17, 35, 0.88)';
+    ctx.shadowColor = lightGround ? 'rgba(30, 26, 20, 0.14)' : 'rgba(0, 0, 0, 0.34)';
+    ctx.shadowBlur = (isEditorial ? 24 : 28) * (refWidth / 1920);
+    ctx.shadowOffsetY = 9 * (refWidth / 1920);
+    if (isEditorial) {
+      ctx.fillStyle = lightGround ? 'rgba(251, 248, 240, 0.90)' : 'rgba(13, 17, 25, 0.82)';
+    } else {
+      ctx.fillStyle = lightGround ? 'rgba(255, 255, 255, 0.86)' : 'rgba(14, 20, 34, 0.74)';
+    }
     drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, radius);
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
-    ctx.lineWidth = Math.max(1, width / 1920);
+    ctx.strokeStyle = lightGround ? 'rgba(28, 33, 29, 0.14)' : 'rgba(255, 255, 255, 0.15)';
+    ctx.lineWidth = Math.max(1, refWidth / 1920);
     ctx.stroke();
+
+    // Editorial bookmark left accent stripe
+    if (isEditorial) {
+      ctx.fillStyle = accent;
+      ctx.fillRect(boxX, boxY + radius * 0.35, Math.max(2.5, 3 * (refWidth / 1920)), Math.max(4, boxH - radius * 0.7));
+    }
     ctx.restore();
   }
 
-  ctx.font = `600 ${fontSize}px ${fontFamily}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
 
   let activeWord = null;
+  const strokeWidth = isBold ? fontSize * 0.13 : isFrameless ? fontSize * 0.075 : 0;
+  const strokeColor = lightGround
+    ? (isBold ? 'rgba(252, 249, 242, 0.96)' : 'rgba(250, 246, 238, 0.94)')
+    : (isBold ? 'rgba(8, 12, 22, 0.94)' : 'rgba(8, 12, 20, 0.88)');
+
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const line = lines[lineIdx];
-    let cursorX = boxX + (boxW - line.width) / 2;
+    const lineStartX = boxX + (boxW - line.width) / 2;
     const centerY = boxY + padY + lineHeight * (lineIdx + 0.5);
+    for (const tok of line.tokens) {
+      if (sourceTimeMs >= tok.startMs && sourceTimeMs < tok.endMs) activeWord = tok.word;
+    }
 
-    for (const token of line.tokens) {
-      const spanMs = Math.max(1, token.endMs - token.startMs);
-      const rawP = (sourceTimeMs - token.startMs) / spanMs;
-      const active = rawP >= 0 && rawP < 1;
-      const spoken = rawP >= 1;
-      const p = smooth(rawP);
-      if (active) activeWord = token.word;
+    if (syncMode === 'smooth-sweep') {
+      // Continuous pixel-smooth gradient glide across the entire line (ZERO 2-char stuttering!)
+      const lineText = line.tokens.map((t) => t.text).join('');
+      const sweepX = computeSkiaLineSweepX(line.tokens, lineStartX, sourceTimeMs);
+      const frac = Math.max(0, Math.min(1, (sweepX - lineStartX) / Math.max(1, line.width)));
+      const feather = Math.min(1, frac + 0.07);
+      const dimInk = lightGround ? 'rgba(26, 30, 36, 0.48)' : 'rgba(250, 247, 240, 0.52)';
+      const grad = ctx.createLinearGradient(lineStartX, 0, lineStartX + Math.max(1, line.width), 0);
+      grad.addColorStop(0, baseInk);
+      grad.addColorStop(frac, accent);
+      grad.addColorStop(feather, dimInk);
+      grad.addColorStop(1, dimInk);
 
       ctx.save();
-      ctx.font = `${token.emphasis ? 800 : 600} ${fontSize}px ${fontFamily}`;
-      if (template === 'minimal-outline') {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-        ctx.shadowBlur = Math.max(4, 10 * (width / 1920));
-        ctx.shadowOffsetY = Math.max(1, 2 * (width / 1920));
-      } else {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-        ctx.shadowBlur = Math.max(2, 6 * (width / 1920));
-        ctx.shadowOffsetY = Math.max(1, width / 1920);
+      ctx.font = `${baseWeight} ${fontSize}px ${fontFamily}`;
+      if (isFrameless) {
+        ctx.shadowColor = lightGround ? 'rgba(250, 246, 238, 0.92)' : 'rgba(4, 7, 15, 0.84)';
+        ctx.shadowBlur = Math.max(4, (isBold ? 16 : 13) * (refWidth / 1920));
+        ctx.shadowOffsetY = Math.max(1, (isBold ? 4 : 3) * (refWidth / 1920));
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = Math.max(1.5, strokeWidth);
+        ctx.strokeText(lineText, lineStartX, centerY);
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+      }
+      ctx.fillStyle = grad;
+      ctx.fillText(lineText, lineStartX, centerY);
+      ctx.restore();
+      continue;
+    }
+
+    // Default `phrase-calm` & `off`: rock-steady cinema typography, ZERO per-word jumping or flicker!
+    let cursorX = lineStartX;
+    for (const token of line.tokens) {
+      ctx.save();
+      ctx.font = `${token.emphasis ? emphasisWeight : baseWeight} ${fontSize}px ${fontFamily}`;
+      if (isFrameless) {
+        ctx.shadowColor = lightGround ? 'rgba(250, 246, 238, 0.92)' : 'rgba(4, 7, 15, 0.84)';
+        ctx.shadowBlur = Math.max(4, (isBold ? 16 : 13) * (refWidth / 1920));
+        ctx.shadowOffsetY = Math.max(1, (isBold ? 4 : 3) * (refWidth / 1920));
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = Math.max(1.5, strokeWidth);
+        ctx.strokeText(token.text, cursorX, centerY);
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+      } else if (!lightGround) {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+        ctx.shadowBlur = Math.max(2, 5 * (refWidth / 1920));
+        ctx.shadowOffsetY = Math.max(1, refWidth / 1920);
       }
 
-      if (template === 'kinetic-pop') {
-        if (active) {
-          const lift = Math.sin(Math.PI * p);
-          const scale = 1 + 0.055 * lift;
-          const dy = -2.2 * lift * (width / 1920);
-          ctx.translate(cursorX + token.width / 2, centerY + dy);
-          ctx.scale(scale, scale);
-          ctx.fillStyle = accent;
-          if (template === 'minimal-outline') {
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-            ctx.lineWidth = Math.max(2, fontSize * 0.09);
-            ctx.strokeText(token.text, -token.width / 2, 0);
-          }
-          ctx.fillText(token.text, -token.width / 2, 0);
-        } else {
-          ctx.fillStyle = token.emphasis ? accent : spoken ? '#ffffff' : 'rgba(255, 255, 255, 0.56)';
-          ctx.fillText(token.text, cursorX, centerY);
-        }
-      } else if (active) {
-        const dy = -1.0 * Math.sin(Math.PI * p) * (width / 1920);
-        const grad = ctx.createLinearGradient(cursorX, 0, cursorX + Math.max(1, token.width), 0);
-        const sweep = Math.max(0.01, Math.min(0.99, p));
-        const feather = Math.min(1, sweep + 0.3);
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(sweep, accent);
-        grad.addColorStop(feather, 'rgba(255, 255, 255, 0.58)');
-        grad.addColorStop(1, 'rgba(255, 255, 255, 0.58)');
-        ctx.fillStyle = grad;
-        if (template === 'minimal-outline') {
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-          ctx.lineWidth = Math.max(2, fontSize * 0.09);
-          ctx.strokeText(token.text, cursorX, centerY + dy);
-        }
-        ctx.fillText(token.text, cursorX, centerY + dy);
-      } else if (spoken) {
-        const trail = 1 - smooth((sourceTimeMs - token.endMs) / 220);
-        if (token.emphasis) {
-          ctx.fillStyle = accent;
-        } else if (trail > 0.02) {
-          ctx.fillStyle = mixRgb('#ffffff', accent, trail * 0.42);
-        } else {
-          ctx.fillStyle = '#ffffff';
-        }
-        if (template === 'minimal-outline') {
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-          ctx.lineWidth = Math.max(2, fontSize * 0.09);
-          ctx.strokeText(token.text, cursorX, centerY);
-        }
-        ctx.fillText(token.text, cursorX, centerY);
-      } else {
-        const pre = smooth((sourceTimeMs - (token.startMs - 110)) / 110);
-        ctx.fillStyle = token.emphasis ? accent : `rgba(255, 255, 255, ${(0.56 + 0.16 * pre).toFixed(3)})`;
-        if (template === 'minimal-outline') {
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-          ctx.lineWidth = Math.max(2, fontSize * 0.09);
-          ctx.strokeText(token.text, cursorX, centerY);
-        }
-        ctx.fillText(token.text, cursorX, centerY);
-      }
+      ctx.fillStyle = token.emphasis ? accent : baseInk;
+      ctx.fillText(token.text, cursorX, centerY);
 
+      if (token.emphasis) {
+        const ulY = centerY + fontSize * 0.54;
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = Math.max(1.6, fontSize * 0.065);
+        ctx.beginPath();
+        ctx.moveTo(cursorX + (token.text.startsWith(' ') ? fontSize * 0.22 : 0), ulY);
+        ctx.lineTo(cursorX + token.width, ulY);
+        ctx.stroke();
+      }
       ctx.restore();
       cursorX += token.width;
     }
@@ -500,8 +554,8 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
     ctx.font = `500 ${transFontSize}px ${fontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
-    const transY = boxY + padY + lines.length * lineHeight + fontSize * 0.35 + transFontSize * 0.5;
+    ctx.fillStyle = lightGround ? 'rgba(26, 30, 36, 0.78)' : 'rgba(250, 247, 240, 0.82)';
+    const transY = boxY + padY + lines.length * lineHeight + fontSize * 0.32 + transFontSize * 0.5;
     ctx.fillText(translationText, width / 2, transY, maxContentW);
     ctx.restore();
   }

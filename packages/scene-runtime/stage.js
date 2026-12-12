@@ -1,6 +1,6 @@
 import { buildTimeline, sampleTimelineState } from '../core/motion-engine.js';
 import { drawTimelineFrame } from '../core/mp4-muxer.js';
-import { balanceCaptionLines, parseNarrationMarkup } from '../core/captions.js';
+import { formatCaptionLines, parseNarrationMarkup } from '../core/captions.js';
 
 let project, timeline, frames, baseUrl, width, height, runtimeMeta = {};
 const visualRoot = document.getElementById('visual');
@@ -375,92 +375,134 @@ async function drawWebcam(timeMs, state) {
   }
 }
 
+function resolveCaptionLightGround(style, state) {
+  if (style.colorScheme === 'light') return true;
+  if (style.colorScheme === 'dark') return false;
+  const activeScene = project?.tracks?.visual?.[state?.sceneIndex];
+  const skinLight = Boolean(runtimeMeta?.style?.captureSkin?.light || project?.director?.styleSkin?.light);
+  const gv = activeScene?.groundVariant;
+  if (gv === 'contrast') return !skinLight;
+  if (gv === 'dark') return false;
+  if (gv === 'light') return true;
+  return skinLight;
+}
+
+function computeLineSweepFraction(lineTokens, timeMs) {
+  if (!lineTokens.length) return 1;
+  const weights = lineTokens.map((t) => Math.max(1, Array.from(t.renderedText || t.displayWord || '').length));
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  let consumed = 0;
+  for (let i = 0; i < lineTokens.length; i += 1) {
+    const tok = lineTokens[i];
+    const w = weights[i];
+    if (timeMs < tok.startMs) return consumed / total;
+    if (timeMs < tok.endMs) {
+      const frac = Math.max(0, Math.min(1, (timeMs - tok.startMs) / Math.max(1, tok.endMs - tok.startMs)));
+      return (consumed + w * frac) / total;
+    }
+    consumed += w;
+  }
+  return 1;
+}
+
 function drawCaptions(timeMs, state) {
   captions.replaceChildren();
   const cue = (project.tracks.captions || []).find((item) => timeMs >= item.startMs && timeMs < item.endMs);
   if (!cue) return null;
   const smooth = (x) => { const c = Math.max(0, Math.min(1, x)); return c * c * (3 - 2 * c); };
-  const style = timeline.director.captionStyle;
-  const tpl = style.template || 'apple-glass';
+  const style = timeline.director.captionStyle || {};
+  const tpl = style.template || 'cinema-subtitle';
+  const syncMode = style.syncMode || 'phrase-calm';
+  const lightGround = resolveCaptionLightGround(style, state);
   const isEditorial = tpl === 'editorial-serif' || tpl === 'editorial-kai';
+  const isFrameless = tpl === 'cinema-subtitle' || tpl === 'broadcast-bold' || tpl === 'kinetic-pop' || tpl === 'minimal-outline';
+  const accent = style.accentColor || runtimeMeta?.style?.caption?.accentColor || (lightGround ? '#B44728' : '#F5B841');
+  const baseInk = lightGround ? (isEditorial ? '#1C211D' : '#1A1E24') : '#FAF7F0';
+
   const block = document.createElement('div');
-  block.className = `caption-cue caption-${tpl}`;
-  block.style.fontSize = `${style.fontSize * width / 1920}px`;
-  if (tpl === 'editorial-kai') {
-    block.style.fontFamily = "'KaiTi', 'STKaiti', 'Kaiti SC', 'Noto Serif SC', serif";
-  } else if (tpl === 'editorial-serif') {
-    block.style.fontFamily = "'Noto Serif SC', 'STSong', 'SimSun', Georgia, serif";
-  } else {
-    block.style.fontFamily = style.fontFamily || "'Inter', 'Noto Sans SC', sans-serif";
-  }
-  const lightGround = runtimeMeta?.style?.captureSkin?.light && !['contrast'].includes(project.tracks.visual[state.sceneIndex]?.groundVariant);
-  if (tpl === 'minimal-outline') {
+  block.className = `caption-cue caption-${tpl}${lightGround ? ' caption-light' : ''}`;
+  const refWidth = Math.min(width, height * (16 / 9));
+  const baseSize = (Number(style.fontSize) || 44) * (refWidth / 1920);
+  block.style.fontSize = `${Math.max(15, baseSize).toFixed(2)}px`;
+  block.style.fontFamily = style.fontFamily || (
+    tpl === 'editorial-kai'
+      ? "'LXGW WenKai', 'STKaiti', 'KaiTi', 'Kaiti SC', 'Noto Serif SC', serif"
+      : (tpl === 'broadcast-bold' || tpl === 'kinetic-pop')
+        ? "'HYZhongHeiTi', 'Noto Sans SC', 'Inter', sans-serif"
+        : "'STZhongsong', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', Georgia, serif"
+  );
+  if (style.fontWeight) block.style.fontWeight = String(style.fontWeight);
+
+  if (isFrameless) {
     block.style.background = 'transparent';
+    block.style.color = baseInk;
   } else if (isEditorial) {
-    block.style.background = lightGround ? 'rgba(28, 33, 29, 0.86)' : 'rgba(12, 16, 24, 0.82)';
-  } else if (tpl === 'apple-glass') {
-    block.style.background = 'rgba(13, 18, 30, 0.78)';
+    block.style.background = lightGround ? 'rgba(251, 248, 240, 0.90)' : 'rgba(13, 17, 25, 0.82)';
+    block.style.borderLeftColor = accent;
+    block.style.color = baseInk;
   } else {
-    block.style.background = 'rgba(11, 17, 35, 0.86)';
+    block.style.background = lightGround ? 'rgba(255, 255, 255, 0.86)' : 'rgba(14, 20, 34, 0.74)';
+    block.style.color = baseInk;
   }
-  const showTop = style.position.startsWith('top') || (style.autoAvoidTarget && state.targetRectStage?.y > 0.68);
-  captions.style.top = showTop ? '6.5%' : '';
-  captions.style.bottom = showTop ? '' : '6.2%';
+
+  const showTop = (style.position || 'bottom-center').startsWith('top') || (style.autoAvoidTarget && state.targetRectStage?.y > 0.68);
+  captions.style.top = showTop ? '6.2%' : '';
+  captions.style.bottom = showTop ? '' : '6.0%';
+
   let activeWord = null;
-  const accent = style.accentColor || runtimeMeta?.style?.caption?.accentColor || '#f5b841';
-  const lines = balanceCaptionLines(cue.words || [], 22);
+  const lines = formatCaptionLines(cue.words || [], {
+    aspectRatio: project.canvas?.aspectRatio,
+    width,
+    height,
+    maxUnits: style.lineBudget,
+    stripTrailingPunct: true,
+  });
+
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const lineWords = lines[lineIdx];
     const lineEl = document.createElement('span');
     lineEl.className = 'caption-line';
-    for (let index = 0; index < lineWords.length; index += 1) {
-      const word = lineWords[index];
-      const span = document.createElement('span');
-      span.className = `caption-word${word.emphasis ? ' emphasis' : ''}`;
-      let displayWord = String(word.word || '');
-      // Strip dangling trailing comma/semicolon on the very last token of the cue for crisp broadcast look
-      if (lineIdx === lines.length - 1 && index === lineWords.length - 1) {
-        displayWord = displayWord.replace(/[，、；,;]+$/u, '');
-      }
-      const prevWord = index > 0 ? String(lineWords[index - 1]?.word || '') : '';
-      const needSpace = index > 0
-        && !/\p{Script=Han}/u.test(displayWord + prevWord)
-        && !/[-/(\[「『【]$/.test(prevWord)
-        && !/^[-/)\]」』】，。！？、；：,.!?;:]/.test(displayWord);
-      span.textContent = `${needSpace ? ' ' : ''}${displayWord}`;
-      const spanMs = Math.max(1, word.endMs - word.startMs);
-      const rawP = (timeMs - word.startMs) / spanMs;
-      const active = rawP >= 0 && rawP < 1;
+    for (const token of lineWords) {
+      if (timeMs >= token.startMs && timeMs < token.endMs) activeWord = token.word;
+    }
 
-      // Smooth, rock-steady cinema typography: ZERO robotic per-word bounce/scale jitter!
-      if (isEditorial || tpl === 'minimal-outline') {
-        span.style.color = word.emphasis ? accent : '#f8f6f0';
-      } else {
-        // Gentle progressive luminance glide (no jumping up/down!)
-        const progressEase = smooth((timeMs - (word.startMs - 80)) / (spanMs + 140));
+    if (syncMode === 'smooth-sweep') {
+      // Continuous pixel-smooth sweep across the entire line (ZERO 2-char chunk jumping!)
+      const sweepPct = (computeLineSweepFraction(lineWords, timeMs) * 100).toFixed(2);
+      const featherPct = Math.min(100, Number(sweepPct) + 7).toFixed(2);
+      const dimInk = lightGround ? 'rgba(26, 30, 36, 0.48)' : 'rgba(250, 247, 240, 0.52)';
+      lineEl.classList.add('caption-sweep');
+      lineEl.style.backgroundImage = `linear-gradient(90deg, ${baseInk} 0%, ${accent} ${sweepPct}%, ${dimInk} ${featherPct}%, ${dimInk} 100%)`;
+      lineEl.textContent = lineWords.map((t) => t.renderedText).join('');
+    } else {
+      // Default `phrase-calm` & `off`: rock-steady cinema typography, ZERO per-word flicker or bounce!
+      for (const word of lineWords) {
+        const span = document.createElement('span');
+        span.className = `caption-word${word.emphasis ? ' emphasis' : ''}`;
+        span.textContent = word.renderedText;
         if (word.emphasis) {
           span.style.color = accent;
-        } else {
-          const alpha = 0.74 + 0.26 * progressEase;
-          span.style.color = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+          span.style.textDecorationColor = accent;
         }
+        lineEl.append(span);
       }
-      if (active) activeWord = word.word;
-      lineEl.append(span);
     }
     block.append(lineEl);
   }
-  if (!cue.words?.length) block.textContent = cue.text;
+
+  if (!lines.length && cue.text) {
+    block.textContent = String(cue.text).replace(/[，、；：,;。]+$/u, '');
+  }
   if (tpl === 'dual-lang' && cue.translation) {
     const translation = document.createElement('span');
     translation.className = 'caption-translation';
     translation.textContent = cue.translation;
     block.append(translation);
   }
-  const inP = smooth((timeMs - cue.startMs) / 200);
-  const outP = smooth((cue.endMs - timeMs) / 180);
+  const inP = smooth((timeMs - cue.startMs) / 180);
+  const outP = smooth((cue.endMs - timeMs) / 150);
   block.style.opacity = (inP * outP).toFixed(4);
-  block.style.transform = `translateY(${((1 - inP) * 4).toFixed(2)}px)`;
+  block.style.transform = `translateY(${((1 - inP) * 3).toFixed(2)}px)`;
   captions.append(block);
   return activeWord;
 }

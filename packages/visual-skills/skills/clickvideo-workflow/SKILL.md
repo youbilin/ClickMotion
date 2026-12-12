@@ -60,8 +60,8 @@ For payloads and implementation limits see `docs/PRODUCTION.md` in the source re
    - ClickVideo ships zero bundled regional geo packs or hardcoded domain 3D models.
    - When a video needs real geography, clip verified GeoJSON into `<projectDir>/assets/geo/<id>/` via `scripts/geo/build-geo-pack.mjs` (or supply inline GeoJSON), load via `cv/carto`, and record attribution with `document_project_asset`.
    - When a video needs a sculpted `.glb` or photoreal raytracing, import into `<projectDir>/assets/models/` (`import_3d_asset`) or render via optional `render_blender_shot`.
-3. **Restrained Palette & Calm Subtitles**:
+3. **Restrained Palette & Cinema Subtitles**:
    - Ground + disciplined monochrome surfaces + **1 primary signature accent** (`maxAccents <= 2`).
-   - Synthesize voice first (`synthesize_voiceover`) so `[cue:id]` resolves via exact character offsets; keep subtitles calm and readable above a clear bottom-18% safe zone.
+   - Synthesize voice first (`synthesize_voiceover`) so `[cue:id]` resolves via exact character offsets and source punctuation restores cleanly for natural single-line-first phrase segmentation. Use `cinema-subtitle` / `editorial-serif` / `editorial-kai` / `broadcast-bold` with `syncMode: 'phrase-calm'` (rock-steady phrases, zero 2-char jumping, light/dark auto-adaptation) and `set_caption_style` (`fontPreset`, `colorScheme`, `lineBudget`) or custom fonts under `~/.clickvideo/fonts/` & `assets/fonts/`.
 4. **5-Dimension Look-Dev Visual QA (Mandatory)**:
    - Inspect 1080p stills BEFORE full video render as a stranger who doesn't know the code: Silhouette, Material Contrast, Lighting Depth, Contact Grounding, and Safe Zones. Fix defects via `rework_production_shot` until studio-grade.

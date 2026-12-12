@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import WebSocket from 'ws';
-import { alignKnownScript, captionsForVoiceover, parseNarrationMarkup, parseSubtitles, resolveCuesFromWords, silenceCuts, speechRegions } from '../../core/captions.js';
+import { alignKnownScript, captionsForVoiceover, parseNarrationMarkup, parseSubtitles, resolveCuesFromWords, restorePunctuationFromScript, silenceCuts, speechRegions } from '../../core/captions.js';
 import { createProject } from '../../core/model.js';
 import { normalizeTimeCuts, cutContains } from '../../core/time-edits.js';
 import { redactMetadata } from '../../core/privacy-metadata.js';
@@ -300,7 +300,8 @@ export async function transcribeAudioTrack(projectPath, options = {}) {
     const correction = cleanText && provider !== 'script-vad' && (options.scriptAwareCorrection ?? config.providers.asr.scriptAwareCorrection) !== false
       ? correctScriptWords(cleanText, result.words) : { words: result.words, corrections: [], confidence: provider === 'script-vad' ? null : 1 };
     const cuts = normalizeTimeCuts([...(options.removeSilence ? silenceCuts(samples, 16000) : []), ...(options.removeRetakes ? retakes : [])], limit);
-    const words = correction.words.filter((word) => !cutContains((word.startMs + word.endMs) / 2, cuts));
+    const rawWords = correction.words.filter((word) => !cutContains((word.startMs + word.endMs) / 2, cuts));
+    const words = cleanText && !['import', 'script-vad'].includes(provider) ? restorePunctuationFromScript(rawWords, cleanText) : rawWords;
     const cues = resolveCuesFromWords(parsedScript.cues, words, limit);
     const wordsSrc = writeAsset(projectDir, 'audio/voice', Buffer.from(JSON.stringify(redactMetadata({ words, cues, alignment: result.alignment, retakes, corrections: correction.corrections, confidence: correction.confidence }))), 'json', 'transcript');
     voice.wordsSrc = wordsSrc; voice.durationMs = Math.round(limit); voice.startMs ||= 0;
@@ -309,7 +310,13 @@ export async function transcribeAudioTrack(projectPath, options = {}) {
     let next = options.alignTimeline === false || !voice.sceneId ? createProject(project) : alignProjectVoiceovers(project, wordMap);
     if (options.alignTimeline === false || !voice.sceneId) {
       next.tracks.captions = next.tracks.captions.filter((cue) => cue.voiceoverId !== voice.id);
-      next.tracks.captions.push(...captionsForVoiceover(voice, words, { alignment: result.alignment }));
+      next.tracks.captions.push(...captionsForVoiceover(voice, words, {
+        alignment: result.alignment,
+        aspectRatio: next.canvas?.aspectRatio,
+        width: next.canvas?.width,
+        height: next.canvas?.height,
+        maxUnits: next.director?.captionStyle?.lineBudget,
+      }));
     }
     const boundVoice = next.tracks.audio.voiceovers.find((row) => row.id === voice.id), startMs = boundVoice.startMs || 0;
     if (cuts.length) next.director = { ...next.director, timelineCuts: normalizeTimeCuts([...(next.director?.timelineCuts || []), ...cuts.map((cut) => ({ ...cut, startMs: cut.startMs + startMs, endMs: cut.endMs + startMs }))]) };

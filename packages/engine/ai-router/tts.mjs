@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { createProject } from '../../core/model.js';
 import { buildTimeline } from '../../core/motion-engine.js';
-import { alignKnownScript, applyEmphasisToWords, captionsForVoiceover, parseNarrationMarkup, parseSubtitles, rejoinSubwordsWithScript, resolveCuesFromWords, stripCueMarkup, stripEmphasisMarkup } from '../../core/captions.js';
+import { alignKnownScript, applyEmphasisToWords, captionsForVoiceover, parseNarrationMarkup, parseSubtitles, rejoinSubwordsWithScript, resolveCuesFromWords, restorePunctuationFromScript, stripCueMarkup, stripEmphasisMarkup } from '../../core/captions.js';
 import { atomicWrite, readProject, resolveProjectAsset, writeAsset, writeProject } from '../workspace.mjs';
 import { createSecretStore, readUserConfig, resolveDashScopeProfile, validateProviderUrl } from '../config/index.mjs';
 import { decodeAudio, pcmToWav, probeMedia, runMediaCommand } from '../render/media.mjs';
@@ -103,7 +103,7 @@ export async function synthesizeText(projectDir, text, options = {}) {
   const parsedCues = parseNarrationMarkup(stripSpeechControlTags(normalized)).cues;
   const normalizedWithoutCues = stripCueMarkup(normalized);
   if (!normalizedWithoutCues) throw new Error('Narration text is empty.');
-  const cacheKey = hash(JSON.stringify(canonical({ ...profile, secretRef: undefined, text: normalized, cacheVersion: 4 })));
+  const cacheKey = hash(JSON.stringify(canonical({ ...profile, secretRef: undefined, text: normalized, cacheVersion: 5 })));
   const manifestSrc = `audio/voice/cache_${cacheKey}.json`, manifestFile = resolveProjectAsset(projectDir, manifestSrc);
   if (existsSync(manifestFile)) {
     try {
@@ -135,7 +135,7 @@ export async function synthesizeText(projectDir, text, options = {}) {
           .filter((word) => word.word && Number.isFinite(word.startMs) && word.endMs > word.startMs && word.startMs < measured.durationMs)
           .map((word) => ({ ...word, endMs: Math.min(measured.durationMs, word.endMs) }));
         const timing = validWords.length
-          ? { words: applyEmphasisToWords(rejoinSubwordsWithScript(validWords, cleanForSubtitles), cleanForSubtitles), alignment: result.alignment || 'provider' }
+          ? { words: applyEmphasisToWords(restorePunctuationFromScript(rejoinSubwordsWithScript(validWords, cleanForSubtitles), cleanForSubtitles), cleanForSubtitles), alignment: result.alignment || 'provider' }
           : alignKnownScript(cleanForSubtitles, decoded.samples, decoded.sampleRate);
         rendered.push({ ...result, ...timing, samples: decoded.samples, durationMs: decoded.durationMs });
       } finally { if (existsSync(temporary)) unlinkSync(temporary); }
@@ -191,7 +191,13 @@ export function alignProjectVoiceovers(input, wordMap = new Map()) {
     }
     const data = wordMap.get(voice.id);
     if (data) {
-      project.tracks.captions.push(...captionsForVoiceover(voice, data.words, { alignment: data.alignment }));
+      project.tracks.captions.push(...captionsForVoiceover(voice, data.words, {
+        alignment: data.alignment,
+        aspectRatio: project.canvas?.aspectRatio,
+        width: project.canvas?.width,
+        height: project.canvas?.height,
+        maxUnits: project.director?.captionStyle?.lineBudget,
+      }));
       const block = project.script.blocks.find((item) => item.voiceoverId === voice.id || (voice.blockId && item.id === voice.blockId));
       const clipCues = Array.isArray(data.cues)
         ? data.cues
@@ -238,7 +244,13 @@ export async function synthesizeVoiceover(projectPath, options = {}) {
   const aligned = options.alignTimeline === false ? project : alignProjectVoiceovers(project, wordMap);
   if (options.alignTimeline === false) for (const clip of aligned.tracks.audio.voiceovers) if (wordMap.has(clip.id)) {
     aligned.tracks.captions = aligned.tracks.captions.filter((cue) => cue.voiceoverId !== clip.id);
-    aligned.tracks.captions.push(...captionsForVoiceover(clip, wordMap.get(clip.id).words, { alignment: wordMap.get(clip.id).alignment }));
+    aligned.tracks.captions.push(...captionsForVoiceover(clip, wordMap.get(clip.id).words, {
+      alignment: wordMap.get(clip.id).alignment,
+      aspectRatio: aligned.canvas?.aspectRatio,
+      width: aligned.canvas?.width,
+      height: aligned.canvas?.height,
+      maxUnits: aligned.director?.captionStyle?.lineBudget,
+    }));
   }
   const saved = writeProject(projectDir, aligned, { expectedRevision: project.revision, updatedBy: options.updatedBy || 'tts' });
   return { projectId: saved.projectId, revision: saved.revision, synthesized: blocks.length, cacheHits: results.filter((result) => result.cacheHit).length,

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createProject, normalizeTransition, TRANSITION_TYPES } from '../packages/core/model.js';
 import { buildTimeline, sampleTimelineState } from '../packages/core/motion-engine.js';
-import { alignKnownScript, applyEmphasisToWords, balanceCaptionLines, parseEmphasisMarkup, stripEmphasisMarkup } from '../packages/core/captions.js';
+import { alignKnownScript, applyEmphasisToWords, balanceCaptionLines, captionLineBudget, captionsForVoiceover, formatCaptionLines, parseEmphasisMarkup, restorePunctuationFromScript, stripEmphasisMarkup } from '../packages/core/captions.js';
 import { ensureWorkspace, readProject, resolveProjectAsset, writeAsset, writeProject } from '../packages/engine/workspace.mjs';
 import { addPresetScene, listVisualSkills } from '../packages/engine/scenes.mjs';
 import { downloadAssetPack, importUserBgm, importUserSkill, listBgmTracks, resolveBgmFile, watchAssetsLibrary } from '../packages/engine/assets-library.mjs';
@@ -202,6 +202,43 @@ test('captions support **emphasis** markup stripping/alignment and balanced two-
   const lines = balanceCaptionLines(longWords, 16);
   assert.equal(lines.length, 2);
   assert.ok(lines[0].length >= 3 && lines[1].length >= 3, 'two lines should be balanced with no orphan tail');
+
+  // Edge-TTS strips Chinese punctuation -> restorePunctuationFromScript restores exact clauses & quotes
+  const edgeRaw = ['设计', '精度', '不够', '模糊', '提示词', '只能', '出', '粗糙', '产品', '怎么', '优化'].map((word, i) => ({ word, startMs: i * 180, endMs: (i + 1) * 180, emphasis: false }));
+  const restored = restorePunctuationFromScript(edgeRaw, '「设计精度」不够，模糊提示词只能出粗糙产品。怎么优化？');
+  assert.equal(restored[0].word, '「设计');
+  assert.equal(restored[2].word, '不够，');
+  assert.equal(restored[8].word, '产品。');
+  assert.equal(restored[10].word, '优化？');
+
+  // Natural sentence + clause + real silence pause segmentation (never glues across sentence periods!)
+  const cues16x9 = captionsForVoiceover({ id: 'v1', sceneId: 's1', startMs: 0 }, restored, { aspectRatio: '16:9' });
+  assert.equal(cues16x9.length, 3);
+  assert.equal(cues16x9[0].text, '「设计精度」不够，');
+  assert.equal(cues16x9[1].text, '模糊提示词只能出粗糙产品。');
+  assert.equal(cues16x9[2].text, '怎么优化？');
+
+  // Acoustic pause (>= 240ms) splits even when TTS has no comma
+  const pausedWords = [
+    { word: '先', startMs: 0, endMs: 140 }, { word: '确立', startMs: 140, endMs: 320 },
+    { word: '构图', startMs: 320, endMs: 520 }, { word: '焦点', startMs: 520, endMs: 700 },
+    // 320ms narrator breath pause!
+    { word: '再', startMs: 1020, endMs: 1180 }, { word: '拆解', startMs: 1180, endMs: 1380 },
+    { word: '材质', startMs: 1380, endMs: 1580 }, { word: '光影', startMs: 1580, endMs: 1780 },
+  ];
+  const pauseCues = captionsForVoiceover({ id: 'v2', sceneId: 's1', startMs: 0 }, pausedWords, { aspectRatio: '16:9' });
+  assert.equal(pauseCues.length, 2);
+  assert.equal(pauseCues[0].text, '先确立构图焦点');
+  assert.equal(pauseCues[1].text, '再拆解材质光影');
+
+  // Responsive portrait budget + clean broadcast trailing punctuation (strips `，。` while preserving `？！`)
+  assert.equal(captionLineBudget({ aspectRatio: '9:16' }).cueMaxUnits, 12);
+  assert.equal(captionLineBudget({ aspectRatio: '16:9' }).cueMaxUnits, 16);
+  const formattedPeriod = formatCaptionLines(cues16x9[1].words, { width: 1920, height: 1080 });
+  assert.equal(formattedPeriod.length, 1, '12-char clause stays single-line on 16:9');
+  assert.equal(formattedPeriod[0].at(-1).displayWord, '产品', 'Trailing period stripped for crisp cinema look');
+  const formattedQuestion = formatCaptionLines(cues16x9[2].words, { width: 1920, height: 1080 });
+  assert.equal(formattedQuestion[0].at(-1).displayWord, '优化？', 'Question mark preserved for tone');
 });
 
 test('new general-purpose visual skills render cleanly in Chromium across portrait aspect ratio', { skip: !hasBrowser }, async (t) => {

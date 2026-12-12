@@ -161,11 +161,124 @@ export function applyEmphasisToWords(words, sourceText) {
   });
 }
 
-const wordUnits = (word) => (/\p{Script=Han}/u.test(word) ? Array.from(word).length : Math.max(1.8, word.length * 0.55));
+const wordUnits = (word) => {
+  const s = String(word || '');
+  const han = (s.match(/[\p{Script=Han}]/gu) || []).length;
+  const nonHan = s.replace(/[\p{Script=Han}\s]/gu, '').length;
+  if (han > 0) return han + nonHan * 0.52;
+  return Math.max(1.4, nonHan * 0.54);
+};
+
+const CONJUNCTION_BEFORE_RE = /^(?:但是|不过|然而|因为|所以|因此|如果|只要|即使|虽然|而且|并且|以及|或者|还是|然后|接着|同时|其实|甚至|比如|例如|通过|利用|把|将|从|向|对|让|被|用|而|但|却|就|才|再|and|but|or|so|because|while|when|with|from|into|that|which|where|then)$/i;
+const OPEN_BRACKET_RE = /[「『《（(“‘\[]/;
+const CLOSE_BRACKET_RE = /[」』》）”’\]]/;
 
 /**
- * Splits a caption's words into visually balanced lines (preferring 2 balanced lines
- * over an unbalanced 1-word orphan tail).
+ * Computes responsive cue & line character-unit budgets from canvas aspect ratio or dimensions.
+ * Single source of truth shared by TTS/ASR segmentation, DOM stage.js, and Skia overlay-skia.mjs.
+ */
+export function captionLineBudget({ aspectRatio = '', width = 0, height = 0, lineBudget = null } = {}) {
+  const explicit = Number(lineBudget);
+  const ratio = width > 0 && height > 0 ? width / height
+    : aspectRatio === '9:16' ? 9 / 16
+      : aspectRatio === '3:4' ? 3 / 4
+        : aspectRatio === '1:1' ? 1
+          : aspectRatio === '4:3' ? 4 / 3
+            : 16 / 9;
+  const base = ratio < 0.85
+    ? { cueMaxUnits: 12, lineMaxUnits: 11, maxWords: 14, maxDurationMs: 3600 }
+    : ratio < 1.15
+      ? { cueMaxUnits: 14, lineMaxUnits: 13, maxWords: 16, maxDurationMs: 3900 }
+      : { cueMaxUnits: 16, lineMaxUnits: 16, maxWords: 20, maxDurationMs: 4200 };
+  if (Number.isFinite(explicit) && explicit >= 6 && explicit <= 30) {
+    return { ...base, cueMaxUnits: Math.round(explicit), lineMaxUnits: Math.round(explicit) };
+  }
+  return base;
+}
+
+/**
+ * Restores source-script punctuation (`，。！？；：、—…`) and brackets/quotes onto TTS/ASR
+ * word timing tokens when providers (notably Edge-TTS WordBoundary) strip Chinese punctuation.
+ * Preserves exact original word timestamps and never drops tokens if text drifts.
+ */
+export function restorePunctuationFromScript(words, sourceText = '') {
+  if (!Array.isArray(words) || !words.length || !sourceText) return words || [];
+  const clean = parseNarrationMarkup(sourceText).plainText;
+  if (!clean) return words;
+  const cleanLower = clean.toLowerCase();
+  const coreOf = (s) => String(s || '').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+  const leadPunctRe = /^[「『《（(“‘"'\[]+/u;
+  const trailPunctRe = /^([」』》）”’"'\]]+[，。！？、；：,.!?;:—…]*|[，。！？、；：,.!?;:—…]+)/u;
+
+  let cursor = 0;
+  return words.map((item) => {
+    const rawWord = String(item.word || '');
+    const core = coreOf(rawWord);
+    if (!core) return item;
+    // Search forward within a bounded lookahead window so distant duplicate words never hijack alignment
+    const windowEnd = Math.min(cleanLower.length, cursor + Math.max(24, core.length * 4));
+    let matchIdx = -1;
+    let matchEnd = -1;
+
+    // Fast exact substring match first
+    const direct = cleanLower.indexOf(core, cursor);
+    if (direct >= 0 && direct < windowEnd) {
+      matchIdx = direct;
+      matchEnd = direct + core.length;
+    } else {
+      // Character-by-character match skipping interleaved punctuation/spaces in source script
+      for (let start = cursor; start < windowEnd; start += 1) {
+        if (cleanLower[start] !== core[0]) continue;
+        let ci = 0;
+        let pos = start;
+        while (ci < core.length && pos < cleanLower.length && pos - start <= core.length + 6) {
+          if (cleanLower[pos] === core[ci]) ci += 1;
+          else if (/[\p{L}\p{N}]/u.test(cleanLower[pos])) break;
+          pos += 1;
+        }
+        if (ci === core.length) {
+          matchIdx = start;
+          matchEnd = pos;
+          break;
+        }
+      }
+    }
+
+    if (matchIdx < 0) return item;
+
+    // Capture any immediate opening quote/bracket between cursor and matchIdx
+    const between = clean.slice(cursor, matchIdx).trim();
+    const openMatch = between && leadPunctRe.exec(between) ? between.slice(between.search(leadPunctRe)) : '';
+    const after = clean.slice(matchEnd);
+    const trailMatch = trailPunctRe.exec(after);
+    const trail = trailMatch ? trailMatch[1] : '';
+
+    cursor = matchEnd + (trail ? trail.length : 0);
+    let nextWord = rawWord;
+    if (openMatch && !leadPunctRe.test(nextWord)) nextWord = `${openMatch}${nextWord}`;
+    if (trail && !/[，。！？、；：,.!?;:—…]+$/u.test(nextWord)) {
+      nextWord = `${nextWord.replace(/[」』》）”’"'\]]+$/u, '')}${trail}`;
+    }
+    return nextWord === rawWord ? item : { ...item, word: nextWord };
+  });
+}
+
+function splitBoundaryBonus(prevWord, nextWord, prevEndMs, nextStartMs, bracketDepth) {
+  let bonus = 0;
+  if (/[.!?。！？…]$/u.test(prevWord)) bonus -= 6;
+  else if (/[，；：,;:]$/u.test(prevWord)) bonus -= 4.2;
+  else if (/[、]$/u.test(prevWord)) bonus -= 2.4;
+  if (CONJUNCTION_BEFORE_RE.test(nextWord.replace(/[，。！？、；：,.!?;:]/gu, ''))) bonus -= 1.8;
+  if (CONJUNCTION_BEFORE_RE.test(prevWord.replace(/[，。！？、；：,.!?;:]/gu, ''))) bonus += 1.4;
+  const gapMs = Number.isFinite(nextStartMs) && Number.isFinite(prevEndMs) ? nextStartMs - prevEndMs : 0;
+  if (gapMs >= 220) bonus -= Math.min(3.5, gapMs / 120);
+  if (bracketDepth > 0) bonus += 2.6;
+  return bonus;
+}
+
+/**
+ * Splits a caption's words into visually balanced lines (single-line-first whenever
+ * total <= maxUnits; phrase-aware balanced two-line split otherwise with zero orphan tails).
  */
 export function balanceCaptionLines(words, maxUnits = 16) {
   if (!Array.isArray(words) || !words.length) return [];
@@ -176,12 +289,17 @@ export function balanceCaptionLines(words, maxUnits = 16) {
     let bestIndex = Math.floor(words.length / 2);
     let bestScore = Infinity;
     let running = 0;
+    let bracketDepth = 0;
     for (let i = 1; i < words.length; i += 1) {
-      running += wordUnits(String(words[i - 1].word || ''));
+      const prevStr = String(words[i - 1].word || '');
+      const nextStr = String(words[i].word || '');
+      if (OPEN_BRACKET_RE.test(prevStr)) bracketDepth += 1;
+      if (CLOSE_BRACKET_RE.test(prevStr)) bracketDepth = Math.max(0, bracketDepth - 1);
+      running += wordUnits(prevStr);
       const right = total - running;
-      const punctBonus = /[，、；：,;。.!?！？]$/u.test(String(words[i - 1].word || '')) ? -2.2 : 0;
-      const orphanPenalty = (i === 1 || i === words.length - 1) ? 4 : 0;
-      const score = Math.abs(running - target) + Math.max(0, running - maxUnits) * 3 + Math.max(0, right - maxUnits) * 3 + punctBonus + orphanPenalty;
+      const orphanPenalty = (i === 1 || i === words.length - 1 || running < 2.2 || right < 2.2) ? 4.5 : 0;
+      const natural = splitBoundaryBonus(prevStr, nextStr, words[i - 1].endMs, words[i].startMs, bracketDepth);
+      const score = Math.abs(running - target) + Math.max(0, running - maxUnits) * 3.5 + Math.max(0, right - maxUnits) * 3.5 + natural + orphanPenalty;
       if (score < bestScore) { bestScore = score; bestIndex = i; }
     }
     return [words.slice(0, bestIndex), words.slice(bestIndex)];
@@ -201,6 +319,43 @@ export function balanceCaptionLines(words, maxUnits = 16) {
   }
   if (line.length) lines.push(line);
   return lines;
+}
+
+/**
+ * Formats caption words into render-ready lines shared by BOTH DOM (stage.js) and Skia (overlay-skia.mjs).
+ * Strips dangling trailing soft punctuation (`, ; : ， 、 ； ： 。`) on the last token while preserving `? ! ？ ！ …`.
+ */
+export function formatCaptionLines(words, {
+  aspectRatio = '',
+  width = 0,
+  height = 0,
+  maxUnits = null,
+  stripTrailingPunct = true,
+} = {}) {
+  if (!Array.isArray(words) || !words.length) return [];
+  const budget = captionLineBudget({ aspectRatio, width, height, lineBudget: maxUnits });
+  const rawLines = balanceCaptionLines(words, budget.lineMaxUnits);
+  return rawLines.map((lineWords, lineIdx) => {
+    const isLastLine = lineIdx === rawLines.length - 1;
+    return lineWords.map((word, idx) => {
+      let displayWord = String(word.word || '');
+      const isFinalToken = isLastLine && idx === lineWords.length - 1;
+      if (stripTrailingPunct && isFinalToken) {
+        displayWord = displayWord.replace(/[，、；：,;。]+$/u, '');
+      }
+      const prevWord = idx > 0 ? String(lineWords[idx - 1]?.word || '') : '';
+      const needSpace = idx > 0
+        && !/\p{Script=Han}/u.test(displayWord + prevWord)
+        && !/[-/(\[「『【“‘]$/.test(prevWord)
+        && !/^[-/)\]」』】”’，。！？、；：,.!?;:]/.test(displayWord);
+      return {
+        ...word,
+        displayWord,
+        renderedText: `${needSpace ? ' ' : ''}${displayWord}`,
+        needSpace,
+      };
+    });
+  });
 }
 
 export function alignKnownScript(text, samples, sampleRate = 48000, options = {}) {
@@ -315,7 +470,8 @@ function joinCaptionText(group) {
 }
 
 /**
- * Splits a single long natural clause into balanced sub-segments without leaving tiny 1-3 char orphan tails.
+ * Splits a single long natural clause into balanced sub-segments at natural phrase/pause boundaries
+ * without leaving tiny 1-3 char orphan tails or slicing inside brackets/quotes.
  */
 function splitLongClause(clause, maxUnits, maxWords, maxDurationMs) {
   const totalU = flushWidth(clause);
@@ -323,7 +479,6 @@ function splitLongClause(clause, maxUnits, maxWords, maxDurationMs) {
   if (clause.length <= 3 || (totalU <= maxUnits && clause.length <= maxWords && totalDur <= maxDurationMs)) {
     return [clause];
   }
-  // Determine optimal balanced chunk count (2, 3, ...) so every piece has harmonious length
   const parts = Math.max(2, Math.ceil(Math.max(totalU / maxUnits, clause.length / maxWords, totalDur / maxDurationMs)));
   const targetU = totalU / parts;
   const chunks = [];
@@ -332,13 +487,18 @@ function splitLongClause(clause, maxUnits, maxWords, maxDurationMs) {
     let acc = 0;
     let bestIdx = Math.min(clause.length - 2, start + 1);
     let bestDiff = Infinity;
+    let bracketDepth = 0;
     const minEnd = start + 2;
     const maxEnd = clause.length - Math.max(2, (parts - 1 - p) * 2);
     for (let i = start; i < maxEnd; i += 1) {
+      const wStr = String(clause[i].word || '');
+      const nextStr = String(clause[i + 1]?.word || '');
+      if (OPEN_BRACKET_RE.test(wStr)) bracketDepth += 1;
+      if (CLOSE_BRACKET_RE.test(wStr)) bracketDepth = Math.max(0, bracketDepth - 1);
       acc += flushWidth([clause[i]]);
       if (i + 1 < minEnd) continue;
-      const punctBonus = /[，、；：,;:.!?。！？]$/.test(String(clause[i].word || '')) ? -4 : 0;
-      const diff = Math.abs(acc - targetU) + punctBonus;
+      const natural = splitBoundaryBonus(wStr, nextStr, clause[i].endMs, clause[i + 1]?.startMs, bracketDepth);
+      const diff = Math.abs(acc - targetU) + natural;
       if (diff < bestDiff) { bestDiff = diff; bestIdx = i + 1; }
     }
     chunks.push(clause.slice(start, bestIdx));
@@ -348,39 +508,71 @@ function splitLongClause(clause, maxUnits, maxWords, maxDurationMs) {
   return chunks.filter((c) => c.length > 0);
 }
 
-export function captionsForVoiceover(voiceover, words, { maxWords = 26, maxUnits = 24, maxDurationMs = 5200, alignment = 'provider' } = {}) {
+export function captionsForVoiceover(voiceover, words, {
+  aspectRatio = '',
+  width = 0,
+  height = 0,
+  maxWords = null,
+  maxUnits = null,
+  maxDurationMs = null,
+  pauseGapMs = 240,
+  alignment = 'provider',
+} = {}) {
   if (!Array.isArray(words) || !words.length) return [];
-  // Step 1: Segment strictly along natural sentence & clause punctuation first (never chop mid-phrase!)
+  const budget = captionLineBudget({ aspectRatio, width, height, lineBudget: maxUnits });
+  const cueMaxUnits = maxUnits ?? budget.cueMaxUnits;
+  const cueMaxWords = maxWords ?? budget.maxWords;
+  const cueMaxDurationMs = maxDurationMs ?? budget.maxDurationMs;
+
+  // Step 1: Segment along natural sentence punctuation, clause pauses, AND real acoustic silence gaps.
   const clauses = [];
   let cur = [];
-  for (const word of words) {
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (cur.length) {
+      const prev = cur.at(-1);
+      const gapMs = Number(word.startMs) - Number(prev.endMs);
+      const curW = flushWidth(cur);
+      if (Number.isFinite(gapMs) && gapMs >= pauseGapMs && curW >= 4.5) {
+        clauses.push(cur);
+        cur = [];
+      }
+    }
     cur.push(word);
     const w = String(word.word || '');
     const curW = flushWidth(cur);
-    if (/[.!?。！？]$/u.test(w)) {
+    if (/[.!?。！？…]$/u.test(w)) {
       clauses.push(cur);
       cur = [];
-    } else if (/[，；：,;:]$/u.test(w) && curW >= 7) {
+    } else if (/[，；：,;:]$/u.test(w) && curW >= 4.5) {
+      clauses.push(cur);
+      cur = [];
+    } else if (/[、]$/u.test(w) && curW >= 9) {
       clauses.push(cur);
       cur = [];
     }
   }
   if (cur.length) clauses.push(cur);
 
-  // Merge any tiny orphan clause (<= 3 units) with its neighbor so we never flash a 1-2 word stub
+  // Merge tiny dangling stub clauses (<= 3 units) with their previous clause ONLY within the same sentence
   const mergedClauses = [];
   for (const clause of clauses) {
-    if (mergedClauses.length && flushWidth(clause) <= 3.5 && flushWidth(mergedClauses.at(-1)) + flushWidth(clause) <= maxUnits + 4) {
-      mergedClauses[mergedClauses.length - 1] = [...mergedClauses.at(-1), ...clause];
+    const prev = mergedClauses.at(-1);
+    const prevEndsSentence = prev && /[.!?。！？…]$/u.test(String(prev.at(-1)?.word || ''));
+    const gapBetween = prev ? (Number(clause[0]?.startMs) - Number(prev.at(-1)?.endMs)) : Infinity;
+    if (prev && !prevEndsSentence && gapBetween < 380
+        && flushWidth(clause) <= 3.2
+        && flushWidth(prev) + flushWidth(clause) <= cueMaxUnits + 2) {
+      mergedClauses[mergedClauses.length - 1] = [...prev, ...clause];
     } else {
       mergedClauses.push(clause);
     }
   }
 
-  // Step 2: Balance any over-long clause evenly and build absolute-timed cues
+  // Step 2: Balance any over-long clause at natural phrase/pause boundaries and emit absolute-timed cues
   const captions = [];
   for (const clause of mergedClauses) {
-    for (const group of splitLongClause(clause, maxUnits, maxWords, maxDurationMs)) {
+    for (const group of splitLongClause(clause, cueMaxUnits, cueMaxWords, cueMaxDurationMs)) {
       const absolute = group.map((word) => ({
         ...word,
         startMs: word.startMs + voiceover.startMs,

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DEFAULT_WORKSPACE } from '../workspace.mjs';
+import { DEFAULT_DASHSCOPE_TTS_MODEL, DEFAULT_DASHSCOPE_TTS_VOICE } from '../ai-router/dashscope-voices.mjs';
 
 export const DEFAULT_CONFIG_DIR = join(homedir(), '.clickvideo');
 export const DEFAULT_CONFIG = {
@@ -12,7 +13,7 @@ export const DEFAULT_CONFIG = {
     dashscope: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', secretRef: '' },
     tts: { activeProvider: 'edge-tts-builtin',
       openaiCompatible: { baseUrl: '', secretRef: '', model: 'cosyvoice-v2', voice: 'longxiaochun', speed: 1.12, extraHeaders: {}, extraBody: {} },
-      dashscopeTts: { baseUrl: '', secretRef: '', model: 'qwen-audio-3.1-tts-flash', voice: 'longanhuan_v3.1', speed: 1.05, format: 'mp3', sampleRate: 24000, useSharedDashScope: true, extraHeaders: {}, extraBody: {} },
+      dashscopeTts: { baseUrl: '', secretRef: '', model: DEFAULT_DASHSCOPE_TTS_MODEL, voice: DEFAULT_DASHSCOPE_TTS_VOICE, rolePreset: '', languageHints: [], speed: 1.05, format: 'mp3', sampleRate: 24000, useSharedDashScope: true, extraHeaders: {}, extraBody: {} },
       edgeTts: { mode: 'builtin', pythonBin: 'python', voice: 'zh-CN-YunxiNeural', rate: '+10%', pitch: '+0Hz' },
       customScript: { command: '', args: [], voice: 'default', speed: 1 } },
     imageGen: { agentCallPolicy: 'delegate-to-agent', activeProvider: 'procedural',

@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
+import {
+  DEFAULT_DASHSCOPE_TTS_MODEL,
+  DEFAULT_DASHSCOPE_TTS_VOICE,
+  resolveDashScopeInstructions,
+  validateDashScopeModelVoice,
+} from './dashscope-voices.mjs';
 
 const DEFAULT_DASHSCOPE_WS = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference';
 const DASHSCOPE_HOST_RE = /(?:^|\.)(?:dashscope(?:-intl)?|maas)\.aliyuncs\.com$/i;
@@ -111,14 +117,17 @@ export function normalizeDashScopeWords(sentences) {
 export async function synthesizeDashScope(text, {
   apiKey,
   baseUrl,
-  model = 'qwen-audio-3.1-tts-flash',
-  voice = 'longanhuan_v3.1',
+  model = DEFAULT_DASHSCOPE_TTS_MODEL,
+  voice = DEFAULT_DASHSCOPE_TTS_VOICE,
   speed = 1,
   pitch = 1,
   volume = 60,
   format = 'mp3',
   sampleRate = 24000,
+  rolePreset = '',
   instructions = '',
+  languageHints = [],
+  enableSsml = false,
   enableMarkdownFilter = false,
   extraBody = {},
   extraHeaders = {},
@@ -129,6 +138,8 @@ export async function synthesizeDashScope(text, {
   const clean = String(text ?? '').trim();
   if (!clean) throw new Error('DashScope TTS expects nonempty narration text.');
   if (!apiKey) throw new Error('Configure your Alibaba Cloud Bailian / DashScope API Key in the OS vault first.');
+  const validated = validateDashScopeModelVoice(model, voice, { languageHints });
+  const effectiveInstruction = resolveDashScopeInstructions({ rolePreset, instructions });
   const wsUrl = resolveDashScopeWsUrl(baseUrl);
   const rate = Math.min(2, Math.max(0.5, Number.isFinite(Number(speed)) ? Number(speed) : 1));
   const pitchNum = typeof pitch === 'string' && pitch.endsWith('Hz')
@@ -181,20 +192,22 @@ export async function synthesizeDashScope(text, {
       if (settled) return;
       const parameters = {
         text_type: 'PlainText',
-        voice,
+        voice: validated.voice,
         format,
         sample_rate: sampleRate,
         volume,
         rate,
         pitch: pitchNum,
         word_timestamp_enabled: true,
+        ...(enableSsml ? { enable_ssml: true } : {}),
         ...(enableMarkdownFilter ? { enable_markdown_filter: true } : {}),
-        ...(instructions ? { instruction: instructions } : {}),
+        ...(validated.languageHints.length ? { language_hints: validated.languageHints } : {}),
+        ...(effectiveInstruction ? { instruction: effectiveInstruction } : {}),
         ...(extraBody && typeof extraBody === 'object' ? extraBody : {}),
       };
       socket.send(JSON.stringify({
         header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
-        payload: { task_group: 'audio', task: 'tts', function: 'SpeechSynthesizer', model, parameters, input: {} },
+        payload: { task_group: 'audio', task: 'tts', function: 'SpeechSynthesizer', model: validated.model, parameters, input: {} },
       }));
     });
 
@@ -241,7 +254,11 @@ export async function synthesizeDashScope(text, {
           });
         } else if (event === 'task-failed') {
           const code = message.header?.error_code ? `${message.header.error_code}: ` : '';
-          throw new Error(`DashScope TTS failed (${code}${message.header?.error_message || 'unknown error'}).`);
+          const rawMsg = message.header?.error_message || 'unknown error';
+          const compatHint = /(?:411|InvalidParameter)/i.test(`${code}${rawMsg}`)
+            ? ` (Check that voice "${validated.voice}" is supported by model "${validated.model}")`
+            : '';
+          throw new Error(`DashScope TTS failed (${code}${rawMsg})${compatHint}.`);
         }
       } catch (error) {
         finish(error);

@@ -6,6 +6,129 @@ import { captureKind } from './visual-plan.mjs';
 const list = value => Array.isArray(value) ? value : [];
 const text = value => typeof value === 'string' && value.trim().length > 0;
 export const sizes = ['establishing', 'medium', 'close'];
+export const VISUAL_MEDIUMS = Object.freeze([
+  'three-js', 'canvas-2d', 'svg-dom', 'hybrid-2d3d', 'carto-2d', 'stage-25d', 'glb-3d', 'blender',
+]);
+
+export function checkShotDesign(shot) {
+  const issues = [];
+  if (shot?.design === undefined) return issues;
+  const id = shot.id || 'shot';
+  const d = shot.design;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return [`${id}: design must be an object.`];
+  if (!VISUAL_MEDIUMS.includes(d.medium)) issues.push(`${id}: design.medium must be one of ${VISUAL_MEDIUMS.join(', ')}.`);
+  const comp = d.composition;
+  if (!comp || typeof comp !== 'object' || Array.isArray(comp)) {
+    issues.push(`${id}: design.composition is required.`);
+  } else {
+    const fp = comp.focalPoint;
+    if (!Array.isArray(fp) || fp.length !== 2 || !fp.every(Number.isFinite) || fp[0] < 0 || fp[0] > 1 || fp[1] < 0 || fp[1] > 0.82) {
+      issues.push(`${id}: design.composition.focalPoint must be [0..1, 0..0.82] above caption safe zone.`);
+    }
+    const layers = list(comp.depthLayers).filter(text);
+    if (new Set(layers.map(s => s.trim().toLowerCase())).size < 2) {
+      issues.push(`${id}: design.composition.depthLayers needs at least 2 distinct depth layers.`);
+    }
+  }
+  const parts = list(d.heroParts).filter(text);
+  if (parts.length < 3) issues.push(`${id}: design.heroParts needs at least 3 structural parts (primary/secondary/detail).`);
+  const mats = list(d.materials).filter(text);
+  if (!mats.length) issues.push(`${id}: design.materials needs at least 1 surface/material spec.`);
+  if (d.lighting !== undefined && !text(d.lighting)) issues.push(`${id}: design.lighting must be a non-empty string.`);
+  return issues;
+}
+
+export function checkLookdev(spec, board) {
+  const issues = [];
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return ['Missing clickvideo.lookdev/1 visual engineering blueprint for authored visuals.'];
+  }
+  if (spec.schema !== 'clickvideo.lookdev/1') issues.push('Lookdev schema must be clickvideo.lookdev/1.');
+
+  const mediums = list(spec.mediums).filter(m => VISUAL_MEDIUMS.includes(m));
+  if (!mediums.length || mediums.length !== list(spec.mediums).length) {
+    issues.push('Lookdev mediums must be a non-empty subset of: ' + VISUAL_MEDIUMS.join(', '));
+  }
+  for (const shot of list(board?.shots)) {
+    if (shot?.design?.medium && !mediums.includes(shot.design.medium)) {
+      issues.push(`Lookdev mediums missing storyboard medium "${shot.design.medium}" from ${shot.id}.`);
+    }
+  }
+
+  const pal = spec.palette;
+  if (!pal || typeof pal !== 'object' || !['ground', 'surface', 'ink', 'accent'].every(k => text(pal[k]))) {
+    issues.push('Lookdev palette requires ground, surface, ink and accent colors.');
+  } else if (pal.maxAccents !== undefined && (!Number.isInteger(pal.maxAccents) || pal.maxAccents < 1 || pal.maxAccents > 2)) {
+    issues.push('Lookdev palette.maxAccents must be 1 or 2 for visual restraint.');
+  }
+
+  const cam = spec.camera;
+  if (!cam || typeof cam !== 'object') {
+    issues.push('Lookdev camera specification is required.');
+  } else {
+    if (!Number.isFinite(cam.lensFovDeg) || cam.lensFovDeg < 10 || cam.lensFovDeg > 75) {
+      issues.push('Lookdev camera.lensFovDeg must be within [10, 75] degrees.');
+    }
+    const fa = cam.focalAnchor;
+    if (!Array.isArray(fa) || fa.length !== 2 || !fa.every(Number.isFinite) || fa[0] < 0 || fa[0] > 1 || fa[1] < 0 || fa[1] > 0.82) {
+      issues.push('Lookdev camera.focalAnchor must be [0..1, 0..0.82] above caption safe zone.');
+    }
+    const planes = list(cam.depthPlanes).filter(text);
+    if (new Set(planes.map(s => s.trim().toLowerCase())).size < 2) {
+      issues.push('Lookdev camera.depthPlanes needs at least 2 distinct depth planes.');
+    }
+  }
+
+  const light = spec.lighting;
+  if (!light || typeof light !== 'object' || !['key', 'fill', 'rim', 'shadowModel'].every(k => text(light[k]))) {
+    issues.push('Lookdev lighting requires key, fill, rim and shadowModel descriptions.');
+  }
+
+  const mats = list(spec.materials);
+  if (mats.length < 2) {
+    issues.push('Lookdev materials requires at least 2 distinct surface specs for material contrast.');
+  } else {
+    const roughs = [], metals = [], finishes = new Set();
+    for (const [idx, m] of mats.entries()) {
+      if (!m || typeof m !== 'object' || !text(m.name) || !text(m.finish) || !text(m.texture) ||
+          !Number.isFinite(m.roughness) || m.roughness < 0 || m.roughness > 1 ||
+          !Number.isFinite(m.metalness) || m.metalness < 0 || m.metalness > 1) {
+        issues.push(`Lookdev materials[${idx}] needs name, finish, texture, roughness [0..1] and metalness [0..1].`);
+      } else {
+        roughs.push(m.roughness);
+        metals.push(m.metalness);
+        finishes.add(m.finish.trim().toLowerCase());
+      }
+    }
+    if (roughs.length >= 2) {
+      const rSpread = Math.max(...roughs) - Math.min(...roughs);
+      const mSpread = Math.max(...metals) - Math.min(...metals);
+      if (rSpread < 0.15 && mSpread < 0.25 && finishes.size < 2) {
+        issues.push('Lookdev materials lack surface contrast (vary roughness >= 0.15, metalness >= 0.25, or finish).');
+      }
+    }
+  }
+
+  const dh = spec.detailHierarchy;
+  if (!dh || typeof dh !== 'object' || !['primary', 'secondary', 'tertiary'].every(tier => list(dh[tier]).filter(text).length >= 1)) {
+    issues.push('Lookdev detailHierarchy requires non-empty primary, secondary and tertiary detail lists.');
+  }
+
+  const checks = spec.styleframeChecks;
+  const dims = ['silhouette', 'materialContrast', 'lightingDepth', 'contactGrounding', 'safeZones'];
+  if (!checks || typeof checks !== 'object') {
+    issues.push('Lookdev styleframeChecks must review establishing, medium and close styleframes.');
+  } else {
+    for (const size of sizes) {
+      const row = checks[size];
+      if (!row || typeof row !== 'object' || !dims.every(k => row[k] === true) || !text(row.notes)) {
+        issues.push(`Lookdev styleframeChecks.${size} requires all 5 craft dimensions true and non-empty notes.`);
+      }
+    }
+  }
+
+  return issues;
+}
 export function checkBrief(brief, genre, project) {
   const issues = [];
   if (brief.schema !== 'clickvideo.brief/2' || !text(brief.topic)) issues.push('Provide a brief/2 topic.');
@@ -111,6 +234,7 @@ export function checkStoryboard(board, project, genre, ledger) {
       if (!text(label?.text) || [...label.text].length > genre.text.maxCharsPerLabel) issues.push(id + ': invalid label length.');
       if ((label?.factRef || /\d/.test(label?.text)) && !allowed.has(label?.factRef)) issues.push(id + ': missing or prohibited label factRef.');
     }
+    issues.push(...checkShotDesign(shot));
   }
   for (const [id, block] of blocks) for (const cue of block.cues) if (!covered.has(id + ':' + cue.id)) issues.push('Uncovered cue: ' + id + ':' + cue.id);
   return issues;

@@ -5,7 +5,7 @@ import { createProject, normalizeBrief } from '../core/model.js';
 import { redactMetadata } from '../core/privacy-metadata.js';
 import { atomicWrite, readProject, resolveProjectAsset, writeProject } from './workspace.mjs';
 import { resolveGenre } from './genre-resolver.mjs';
-import { checkBrief, checkColdRead, checkFacts, checkReport, checkSceneSource, checkScript, checkStoryboard, requiredMetrics, sizes } from './production-checks.mjs';
+import { checkBrief, checkColdRead, checkFacts, checkLookdev, checkReport, checkSceneSource, checkScript, checkStoryboard, requiredMetrics, sizes } from './production-checks.mjs';
 import { defaultFfmpegBinary, probeMedia, runMediaCommand } from './render/media.mjs';
 import { captureInventory, captureKind, checkVisualPlan, frameInputs, planVisuals } from './visual-plan.mjs';
 import { creativeBriefIssues, narrativeIssues, newCreative, reviseCreative, selected, validateCreative } from './creative.mjs';
@@ -90,8 +90,16 @@ function inputs({ project: p, projectDir: dir }, gate) {
     default: return null;
   }
 }
+function hasAuthoredShots(dir) {
+  if (!dir || !existsSync(file(dir, 'storyboard.json'))) return false;
+  try {
+    const shots = load(dir, 'storyboard.json')?.shots;
+    return Array.isArray(shots) && shots.some(s => !s?.captureId);
+  } catch { return false; }
+}
 function fingerprint(info, gate) {
-  return hash([inputs(info, gate), ...paths[gate].map(name => digest(file(info.projectDir, name)))]);
+  const extra = gate === 'G4' && existsSync(file(info.projectDir, 'lookdev.json')) ? [digest(file(info.projectDir, 'lookdev.json'))] : [];
+  return hash([inputs(info, gate), ...paths[gate].map(name => digest(file(info.projectDir, name))), ...extra]);
 }
 function invalidate(state, start) {
   for (const id of GATES.slice(GATES.indexOf(start))) {
@@ -134,14 +142,18 @@ function firstMissing(state, through = 'G8') {
   if (state.mode === 'legacy') return null;
   return active(state.mode).find(id => id <= through && !['approved','released'].includes(state.gates[id].status));
 }
-function describe(project, state) {
+function describe(project, state, dir = null) {
   const result = { ...state, projectId: project.projectId, revision: project.revision };
   if (state.mode === 'legacy') return result;
   result.captures = captureInventory(project);
   const gate = firstMissing(state);
   let action = gate && state.gates[gate].status === 'machine-passed' ? 'approve_gate' : 'submit_gate_artifact';
   if (gate === 'G8' && action === 'approve_gate') action = state.mode === 'draft' ? 'render_video' : 'render_video then approve_gate';
-  result.next = gate ? { gate, action, files: paths[gate], ...(gate === 'G7' ? { requiredMetrics, thresholds: qaPolicy(project), audit: 'audit_production' } : {}) } : null;
+  const g4Lookdev = gate === 'G4' && hasAuthoredShots(dir);
+  const nextFiles = g4Lookdev ? [...paths.G4, 'lookdev.json'] : (gate ? paths[gate] : null);
+  result.next = gate ? { gate, action, files: nextFiles,
+    ...(g4Lookdev ? { schema: 'clickvideo.lookdev/1' } : {}),
+    ...(gate === 'G7' ? { requiredMetrics, thresholds: qaPolicy(project), audit: 'audit_production' } : {}) } : null;
   if (state.creative && gate) {
     const needed = gate === 'G0' ? ['duration','direction'] : gate === 'G2' ? ['content'] : [];
     const pending = needed.filter(kind => !selected(state.creative, kind));
@@ -153,7 +165,7 @@ function describe(project, state) {
 export function gateStatus(path, options = {}) {
   const info = readProject(path);
   checkRevision(info.project, options);
-  return describe(info.project, inspect(info));
+  return describe(info.project, inspect(info), info.projectDir);
 }
 export function planningInputs(path, options = {}) {
   const info = readProject(path), { project, projectDir } = info;
@@ -161,7 +173,7 @@ export function planningInputs(path, options = {}) {
   const state = inspect(info);
   if (state.mode === 'legacy') throw new Error('Call init_production first.');
   const approved = gate => state.gates[gate].status === 'approved';
-  return { project, projectDir, status: describe(project, state), genre: resolveGenre(state.genreId),
+  return { project, projectDir, status: describe(project, state, projectDir), genre: resolveGenre(state.genreId),
     brief: approved('G0') ? load(projectDir, 'brief.json') : null,
     ledger: approved('G1') ? load(projectDir, 'facts.json') : null,
     gazetteer: approved('G1') ? load(projectDir, 'gazetteer.json') : null,
@@ -218,12 +230,12 @@ export function updateCreativeDecision(path, options = {}) {
   checkRevision(info.project, options);
   const state = inspect(info);
   const { changed, invalidateFrom } = reviseCreative(state, options);
-  if (!changed) return describe(info.project, state);
+  if (!changed) return describe(info.project, state, info.projectDir);
   if (invalidateFrom) invalidate(state, invalidateFrom);
   validateCreative(state);
   const saved = save(info, state, { action: 'creative', kind: options.kind, operation: options.action,
     decision: state.creative.decisions[options.kind] });
-  return describe(saved, state);
+  return describe(saved, state, info.projectDir);
 }
 
 function editable(path, options) {
@@ -441,11 +453,26 @@ export async function submitGateArtifact(path, options = {}) {
       if (Array.isArray(board.shots)) issues.push(...checkVisualPlan(board, brief, p), ...narrativeIssues(state.creative, p, board));
       break;
     }
-    case 'G4': case 'G5': {
+    case 'G4': {
+      const beforeFrames = hash(paths.G4.map(name => digest(file(dir, name))));
+      issues = await checkFrames(info);
+      const afterFrames = hash(paths.G4.map(name => digest(file(dir, name))));
+      if (beforeFrames !== afterFrames) throw new Error('Media changed during validation. Resubmit.');
+      const board = load(dir, 'storyboard.json');
+      const needsLookdev = Array.isArray(board.shots) && board.shots.some(s => !s?.captureId);
+      const hasInline = Object.keys(a).length > 0;
+      const lookdev = hasInline
+        ? { schema: a.schema ?? 'clickvideo.lookdev/1', ...a }
+        : (existsSync(file(dir, 'lookdev.json')) ? load(dir, 'lookdev.json') : null);
+      if (hasInline) files['lookdev.json'] = lookdev;
+      if (needsLookdev || lookdev) issues.push(...checkLookdev(lookdev, board));
+      break;
+    }
+    case 'G5': {
       const before = fingerprint(info, gate);
-      issues = gate === 'G4' ? await checkFrames(info) : await checkAnimatic(info);
+      issues = await checkAnimatic(info);
       if (before !== fingerprint(info, gate)) throw new Error('Media changed during validation. Resubmit.');
-      if (gate === 'G5') human = brief.durationTargetSec > 90;
+      human = brief.durationTargetSec > 90;
       break;
     }
     case 'G6': {
@@ -466,8 +493,8 @@ export async function submitGateArtifact(path, options = {}) {
   // inspect() has already verified the saved inputs. A retry with identical
   // artifacts must not revoke human decisions or bump the project revision.
   if (!issues.length && ['approved', 'machine-passed', 'released'].includes(state.gates[gate].status) &&
-      json(p.brief) === previousBrief && Object.entries(files).every(([name, value]) => readFileSync(file(dir, name), 'utf8') === json(value))) {
-    return { ...describe(p, state), ok: true, issues };
+      json(p.brief) === previousBrief && Object.entries(files).every(([name, value]) => existsSync(file(dir, name)) && readFileSync(file(dir, name), 'utf8') === json(value))) {
+    return { ...describe(p, state, dir), ok: true, issues };
   }
   invalidate(state, gate);
   const status = issues.length ? 'machine-failed' : human ? 'machine-passed' : 'approved';
@@ -475,7 +502,7 @@ export async function submitGateArtifact(path, options = {}) {
     upstreamHash: previous ? state.gates[previous].artifactHash : null,
     ...(status === 'approved' ? { approvedBy: 'machine' } : {}) };
   const saved = save(info, state, { action: 'submit', gate, status }, files);
-  return { ...describe(saved, state), ok: !issues.length, issues };
+  return { ...describe(saved, state, dir), ok: !issues.length, issues };
 }
 
 export function approveGate(path, options = {}) {
@@ -502,7 +529,7 @@ export function approveGate(path, options = {}) {
   }
   Object.assign(g, { at: now(), note, ...(reject ? { rejectedBy: 'user' } : { approvedBy: 'user' }) });
   const saved = save(info, state, { action: reject ? 'reject' : 'approve', gate, status: g.status, note });
-  return describe(saved, state);
+  return describe(saved, state, info.projectDir);
 }
 
 // Only the fixed preview path below may request an early, watermarked render.

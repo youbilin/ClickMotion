@@ -5,11 +5,12 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { handleToolCall } from '../mcp/server.mjs';
+import { createRequire } from 'node:module';
 import { initProduction, gateStatus, approveGate, submitGateArtifact, updateCreativeDecision, auditProduction } from '../packages/engine/production.mjs';
 import { planStoryBrief } from '../packages/engine/story-brief.mjs';
 import { setScriptBlocks } from '../packages/engine/editing.mjs';
 import { createProject } from '../packages/core/model.js';
-import { writeProject, readProject } from '../packages/engine/workspace.mjs';
+import { atomicWrite, writeProject, readProject } from '../packages/engine/workspace.mjs';
 import { addCodeScene } from '../packages/engine/scenes.mjs';
 import { chromiumPath } from '../packages/engine/browser.mjs';
 import { auditSceneMotion } from '../packages/engine/render/stage-composer.mjs';
@@ -235,4 +236,118 @@ test('real DOM probe flags intersecting text, low contrast and prolonged stillne
     assert.equal(m.source,'engine',id);
     assert.equal(m.passed,false,id);
   }
+});
+
+test('G3 shot.design & G4 lookdev/1 enforce visual craft precision for authored visuals while exempting pure capture', async t => {
+  const { createCanvas } = createRequire(new URL('../packages/engine/package.json', import.meta.url))('@napi-rs/canvas');
+  const png1080 = createCanvas(1920, 1080).toBuffer('image/png');
+  const fact = { id: 'f.demo', claim: 'Precision craft demo', confidence: 'medium', sources: [{ title: 'Spec', publisher: 'Example', url: 'https://example.test/spec' }] };
+  const blocks = ['b0', 'b1', 'b2'].map(id => ({ id, text: '[cue:start] Precision craft demo.', factRefs: ['f.demo'] }));
+  const validDesign = {
+    medium: 'three-js',
+    composition: { focalPoint: [0.5, 0.45], depthLayers: ['foreground HUD', 'midground hero', 'background backdrop'] },
+    heroParts: ['Primary chamfered chassis', 'Secondary turned rotor', 'Tertiary perimeter bolts & seams'],
+    materials: ['anodized-dark', 'matte-ceramic'],
+    lighting: 'Warm key 2.5 + cool rim 1.4 + AO contact shadow',
+  };
+  const validLookdev = {
+    schema: 'clickvideo.lookdev/1',
+    mediums: ['three-js'],
+    palette: { ground: '#0C111C', surface: '#1E242E', ink: '#F8FAFC', accent: '#38BDF8', maxAccents: 1 },
+    camera: { lensFovDeg: 38, focalAnchor: [0.5, 0.45], depthPlanes: ['foreground reticle', 'midground mechanism', 'background cyclorama'] },
+    lighting: { key: '45deg warm key 2.5', fill: 'hemisphere 0.7', rim: 'rear cyan rim 1.4', shadowModel: 'PCFSoft + contact shadow plane' },
+    materials: [
+      { name: 'chassis', finish: 'brushed-metal', roughness: 0.28, metalness: 0.84, texture: 'brushed-metal' },
+      { name: 'base', finish: 'matte-ceramic', roughness: 0.78, metalness: 0.04, texture: 'matte-ceramic' },
+    ],
+    detailHierarchy: {
+      primary: ['Chamfered beveled main housing'],
+      secondary: ['Recessed bay, extruded fins and turned dial'],
+      tertiary: ['Instanced hex bolts, hairline seams, glowing collar'],
+    },
+    styleframeChecks: {
+      establishing: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Clean wide framing and depth separation.' },
+      medium: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Metal/ceramic contrast and key/rim ratio verified.' },
+      close: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Chamfers, fasteners and text clear of bottom 18%.' },
+    },
+  };
+
+  // 1. Authored illustration project: G3 validates shot.design & G4 strictly enforces clickvideo.lookdev/1
+  const dir = workspace(t);
+  initProduction(dir, { mode: 'strict' });
+  assert.ok((await submitGateArtifact(dir, { gate: 'G0', artifact: { ...brief, mustInclude: ['Precision'] } })).ok);
+  approve(dir, 'G0');
+  assert.ok((await submitGateArtifact(dir, { gate: 'G1', artifact: { facts: [fact] } })).ok);
+  setScriptBlocks(dir, { blocks });
+  assert.ok((await submitGateArtifact(dir, { gate: 'G2', artifact: {} })).ok);
+  approve(dir, 'G2');
+
+  const baseShots = ['establishing', 'medium', 'close'].map((shotSize, i) => ({
+    id: `s${i}`, blockId: `b${i}`, shotSize, durationMs: 1000, camera: [{ op: 'pan', at: 0, cue: 'start' }],
+  }));
+  const badDesignShots = structuredClone(baseShots);
+  badDesignShots[0].design = { medium: 'unknown-medium', composition: { focalPoint: [0.5, 0.92], depthLayers: ['only-one'] }, heroParts: ['one-box'], materials: [] };
+  const badG3 = await submitGateArtifact(dir, { gate: 'G3', artifact: { shots: badDesignShots } });
+  assert.equal(badG3.ok, false);
+  assert.match(badG3.issues.join(';'), /design\.medium.*focalPoint.*depthLayers.*heroParts.*materials/);
+
+  const goodDesignShots = baseShots.map(s => ({ ...s, design: validDesign }));
+  const goodG3 = await submitGateArtifact(dir, { gate: 'G3', artifact: { shots: goodDesignShots } });
+  assert.ok(goodG3.ok, goodG3.issues.join('; '));
+  approve(dir, 'G3');
+
+  for (const size of ['establishing', 'medium', 'close']) {
+    atomicWrite(join(dir, 'production/styleframes', `${size}.png`), png1080);
+  }
+  assert.equal(gateStatus(dir).next.schema, 'clickvideo.lookdev/1');
+
+  // Missing lookdev fails
+  assert.match((await submitGateArtifact(dir, { gate: 'G4', artifact: {} })).issues.join(';'), /lookdev\/1/);
+
+  // Flat uniform plastic materials, distorted wide FOV, and missing storyboard medium fail
+  const sloppyLookdev = structuredClone(validLookdev);
+  sloppyLookdev.mediums = ['canvas-2d'];
+  sloppyLookdev.camera.lensFovDeg = 95;
+  sloppyLookdev.materials = [
+    { name: 'a', finish: 'flat', roughness: 0.5, metalness: 0.1, texture: 'none' },
+    { name: 'b', finish: 'flat', roughness: 0.52, metalness: 0.12, texture: 'none' },
+  ];
+  sloppyLookdev.styleframeChecks.close.contactGrounding = false;
+  const badG4 = await submitGateArtifact(dir, { gate: 'G4', artifact: sloppyLookdev });
+  assert.equal(badG4.ok, false);
+  assert.match(badG4.issues.join(';'), /storyboard medium "three-js".*lensFovDeg.*surface contrast.*styleframeChecks\.close/);
+
+  // Complete lookdev passes, retries idempotently, and invalidates on out-of-band tampering
+  const passedG4 = await submitGateArtifact(dir, { gate: 'G4', artifact: validLookdev });
+  assert.ok(passedG4.ok, passedG4.issues.join('; '));
+  const revAfterG4 = passedG4.revision;
+  approve(dir, 'G4');
+  const approvedRev = gateStatus(dir).revision;
+  assert.ok(approvedRev > revAfterG4);
+  const retryG4 = await submitGateArtifact(dir, { gate: 'G4', artifact: validLookdev });
+  assert.equal(retryG4.revision, approvedRev);
+  assert.equal(retryG4.gates.G4.status, 'approved');
+  writeFileSync(join(dir, 'production/lookdev.json'), JSON.stringify({ ...validLookdev, palette: { ...validLookdev.palette, accent: '#FF0000' } }));
+  assert.equal(gateStatus(dir).next.gate, 'G4');
+  assert.equal(gateStatus(dir).gates.G4.status, 'stale');
+
+  // 2. Pure-capture strict project: exempt from lookdev.json at G4
+  const capDir = workspace(t);
+  const steps = baseShots.map((s, i) => ({ id: `rec${i}`, frameId: `rec${i}`, type: 'capture-step', captureStatus: 'ready', durationMs: 400, holdMs: 600, frame: { before: `frames/rec${i}.png` } }));
+  initProduction(capDir, { mode: 'strict', project: { tracks: { visual: steps } } });
+  for (const step of steps) atomicWrite(join(capDir, step.frame.before), png1080);
+  const goals = ['open', 'click', 'result'];
+  assert.ok((await submitGateArtifact(capDir, { gate: 'G0', artifact: { ...brief, visualMode: 'capture', captureGoals: goals } })).ok);
+  approve(capDir, 'G0');
+  assert.ok((await submitGateArtifact(capDir, { gate: 'G1', artifact: { facts: [fact] } })).ok);
+  setScriptBlocks(capDir, { blocks });
+  assert.ok((await submitGateArtifact(capDir, { gate: 'G2', artifact: {} })).ok);
+  approve(capDir, 'G2');
+  const bound = baseShots.map((s, i) => ({ ...s, captureId: steps[i].id, captureGoal: goals[i] }));
+  assert.ok((await submitGateArtifact(capDir, { gate: 'G3', artifact: { shots: bound } })).ok);
+  approve(capDir, 'G3');
+  assert.ok(!gateStatus(capDir).next.files.includes('lookdev.json'));
+  for (const size of ['establishing', 'medium', 'close']) atomicWrite(join(capDir, 'production/styleframes', `${size}.png`), png1080);
+  const capG4 = await submitGateArtifact(capDir, { gate: 'G4', artifact: {} });
+  assert.ok(capG4.ok, capG4.issues.join('; '));
 });

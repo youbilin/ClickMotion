@@ -22,6 +22,27 @@ const shots = ['establishing','medium','close'].map((shotSize, i) => ({
 }));
 const blocks = shots.map(s => ({ id: s.blockId, text: '[cue:start] A demo in 3 steps.', factRefs: [fact.id] }));
 const source = '<script>window.__CLICKVIDEO_SCENE__={init(props){document.body.textContent=props.shot.id;document.body.style.background="#fff"},seek(){},destroy(){}}</script>';
+const lookdev = {
+  schema: 'clickvideo.lookdev/1',
+  mediums: ['canvas-2d', 'three-js'],
+  palette: { ground: '#0C111C', surface: '#182234', ink: '#F8FAFC', accent: '#38BDF8', maxAccents: 1 },
+  camera: { lensFovDeg: 36, focalAnchor: [0.5, 0.44], depthPlanes: ['foreground reticle', 'midground hero assembly', 'background studio wash'] },
+  lighting: { key: '45deg warm key 2.5', fill: 'cool hemisphere 0.7', rim: 'rear cyan rim 1.4', shadowModel: 'PCFSoft + grounded AO contact shadow' },
+  materials: [
+    { name: 'chassis', finish: 'anodized-metal', roughness: 0.32, metalness: 0.78, texture: 'brushed-metal' },
+    { name: 'plinth', finish: 'matte-ceramic', roughness: 0.78, metalness: 0.05, texture: 'matte-ceramic' },
+  ],
+  detailHierarchy: {
+    primary: ['chamfered housing silhouette'],
+    secondary: ['recessed bay and turned dial collar'],
+    tertiary: ['perimeter bolts, hairline seams, calibrated ruler ticks'],
+  },
+  styleframeChecks: {
+    establishing: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Wide silhouette and depth planes verified.' },
+    medium: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Brushed metal vs matte ceramic contrast clear.' },
+    close: { silhouette: true, materialContrast: true, lightingDepth: true, contactGrounding: true, safeZones: true, notes: 'Chamfers, seams and callouts crisp above caption band.' },
+  },
+};
 const submit = (dir, gate, artifact = {}) => submitGateArtifact(dir, { gate, artifact });
 const approve = (dir, gate, extras = {}) => approveGate(dir, { gate, confirmed: true, note: 'test approval', expectedRevision: readProject(dir).project.revision, ...extras });
 function workspace(t) {
@@ -92,7 +113,8 @@ test('legacy is nonblocking, checkpoint restore cannot remove policy; out-of-ban
     assert.equal(retry.gates.G3.status, 'approved');
   }
   assert.equal(gateStatus(dir).next.gate,'G4');
-  assert.equal((await submit(dir,'G4')).issues.length, 3);
+  assert.ok(gateStatus(dir).next.files.includes('lookdev.json'));
+  assert.equal((await submit(dir,'G4')).issues.length, 4);
   assert.equal(checkRender(readProject(dir),'keyframes').watermark, null);
   const facts = join(dir,'production/facts.json');
   writeFileSync(facts, '{}');
@@ -330,7 +352,9 @@ test('real strict render: checked shots, PNGs, animatic, QA binding, cold-read, 
   ctx.drawImage(await loadImage(forced.images[0].bytes), 0, 0);
   assert.deepEqual([...ctx.getImageData(300,7,1,1).data], [149,45,31,255]);
   assert.match(readFileSync(join(dir,'production/audit.log'),'utf8'), /UNREVIEWED/);
-  assert.ok((await submit(dir,'G4')).ok);
+  assert.equal((await submit(dir,'G4')).ok, false, 'Authored visuals require lookdev.json at G4');
+  const g4 = await submit(dir,'G4', lookdev);
+  assert.ok(g4.ok, g4.issues.join('; '));
   approve(dir,'G4');
   await runMediaCommand(binaries.ffmpeg.path, ['-v','error','-f','lavfi','-i','color=black:s=960x540:r=30:d=3','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','3','-c:v','libx264','-c:a','aac',join(dir,'production/animatic.mp4')]);
   assert.ok((await submit(dir,'G5')).ok);

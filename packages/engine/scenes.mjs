@@ -59,8 +59,8 @@ export function prepareCodeScene(projectPath, { source, props = {}, durationMs =
   for (const item of assets) {
     const name = String(item.name || '').replaceAll('\\', '/');
     if (!name || name.startsWith('/') || name.includes(':') || name.split('/').some((part) => !part || part === '.' || part === '..')) throw new Error('Invalid scene asset name.');
-    const match = /^data:(image\/(?:png|jpeg|webp)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(item.dataUrl || '');
-    if (!match) throw new Error('Scene assets must be inline images, audio or video.');
+    const match = /^data:(image\/(?:png|jpeg|webp|svg\+xml)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|application\/(?:json|geo\+json)|model\/gltf-binary);base64,([\s\S]+)$/i.exec(item.dataUrl || '');
+    if (!match) throw new Error('Scene assets must be inline images, audio, video, JSON/GeoJSON or GLB.');
     const bytes = Buffer.from(match[2], 'base64'); if (bytes.length > 48 * 1024 * 1024) throw new Error('Scene asset exceeds 48MB.');
     atomicWrite(resolveProjectAsset(projectDir, `${folder}/assets/${name}`), bytes);
   }

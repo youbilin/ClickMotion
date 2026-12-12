@@ -1,11 +1,12 @@
 /**
- * ClickVideo v5 Standardized `.glb` 3D Model Loader (`cv/models-3d`).
+ * ClickVideo Standardized `.glb` 3D Model Loader (`cv/models-3d`).
  *
  * Loads binary glTF 2.0 (.glb) assets offline through Three.js GLTFLoader, automatically:
+ * - Resolves project-local (`assets/models/...`), user library (`models-3d/<id>`), and scene-local paths
  * - Normalizes arbitrary model scale to `targetHeight`
  * - Centers X/Z and rests the bottom bounding box flush on `y = 0`
- * - Enables soft shadows & calibrated RoomEnvironment IBL reflections
- * - Optionally binds a dynamic CanvasTexture onto `screenMaterialName` (toneMapped: false to prevent Bloom blowout!)
+ * - Enables soft shadows & calibrated environment IBL reflections
+ * - Optionally binds a dynamic CanvasTexture onto `screenMaterialName` (toneMapped: false to prevent Bloom blowout)
  */
 
 import * as THREE from 'three';
@@ -16,11 +17,16 @@ const loader = new GLTFLoader();
 function resolveModelUrl(src, context = {}) {
   if (!src) throw new Error('Model source is required.');
   if (/^(?:data:|blob:|https?:)/.test(src)) return src;
+  const assetsBase = String(context.assetsBaseUrl || (typeof globalThis !== 'undefined' ? globalThis.__CV_CONTEXT__?.assetsBaseUrl : '') || '');
   if (src.startsWith('models-3d/')) {
-    const base = String(context.assetsBaseUrl || '').replace(/asset\/.*$/, '');
+    const base = assetsBase.replace(/asset\/.*$/, '');
     if (base) return `${base}${src}`;
   }
-  return context.assetsBaseUrl ? new URL(src, context.assetsBaseUrl).href : src;
+  if (/^(?:assets|scenes|covers|clips)\//.test(src) && assetsBase) {
+    const assetRoot = assetsBase.replace(/\/asset\/.*$/, '/asset/');
+    return `${assetRoot}${src}`;
+  }
+  return assetsBase ? new URL(src, assetsBase).href : src;
 }
 
 export async function loadModel3D(src, {

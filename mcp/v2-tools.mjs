@@ -44,7 +44,7 @@ export const V2_TOOLS = [
   tool('render_capture_preview', 'Review recorded footage with audio after G0 machine checks. Capture-only, no webcam, DRAFT mark, no approvals. Confirm local privacy review first.',
     { privacyReviewed: boolean }, ['projectPath','expectedRevision','privacyReviewed']),
   tool('search_project_assets', 'Search documented media in selected projects by name, attribution or license. Group exact copies by SHA-256. Excludes missing, modified and raw event files.', {
-    projectPaths: { type: 'array', minItems: 1, maxItems: 32, items: phrases.items }, query: string, kind: enumeration(['image','video','audio','model']),
+    projectPaths: { type: 'array', minItems: 1, maxItems: 32, items: phrases.items }, query: string, kind: enumeration(['image','video','audio','model','geo']),
     offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
   }, ['projectPaths'], true),
   tool('reuse_project_asset', 'Copy one documented asset to another project after privacy and rights confirmation. Preserve attribution without adding a timeline clip or recording evidence.', {
@@ -60,7 +60,7 @@ export const V2_TOOLS = [
     index: { type: 'integer', minimum: 0 }, observation: phrases.items, visible: boolean,
   }, ['sessionId']),
   tool('list_project_assets', 'List local project assets, references, SHA-256, missing files and credit status. Follow nextOffset. No image bytes or recorded events included.', {
-    kind: enumeration(['image','video','audio','model','events']), offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+    kind: enumeration(['image','video','audio','model','geo','events']), offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 },
   }, ['projectPath'], true),
   tool('document_project_asset', 'Record a supplied source and license note for one exact project asset. Use the digest and revision from list_project_assets. Never infer permission.', {
     src: string, digest: string, source: phrases.items, license: phrases.items,

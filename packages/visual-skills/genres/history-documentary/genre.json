@@ -16,11 +16,12 @@
   "defaultSubStyle": "staff-map",
   "components": {
     "required": [
-      "cv/carto",
       "cv/camera2d",
       "cv/labels"
     ],
     "allowed": [
+      "cv/carto",
+      "cv/stage-3d",
       "cv/kit/painted-ink",
       "cv/kit/type",
       "cv/kit/stage-25d",
@@ -28,10 +29,7 @@
       "date-ticker",
       "documentary-lower-third"
     ],
-    "discouraged": [
-      "cv/kit/stage-3d",
-      "cv/kit/prefabs-3d"
-    ]
+    "discouraged": []
   },
   "bans": {
     "api": [
@@ -40,8 +38,7 @@
       "drawGlowBeam",
       "createChromeKnotLayer",
       "createLiquidLayer",
-      "createDevice3DRig",
-      "createSmartphone3D"
+      "createDevice3DRig"
     ],
     "canvas": [
       {

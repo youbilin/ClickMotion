@@ -5,7 +5,7 @@ import { digest } from './production.mjs';
 import { captureKind, frameInputs } from './visual-plan.mjs';
 
 const extensions = { image: /\.(png|jpe?g|webp|svg|avif|gif)$/i, video: /\.(mp4|mov|webm|mkv)$/i,
-  model: /\.glb$/i, audio: /\.(wav|mp3|aac|m4a|ogg|flac)$/i, events: /\.events\.json$/i };
+  model: /\.glb$/i, geo: /(?:\.geojson|\/geo\/[^/]+\/pack\.json)$/i, audio: /\.(wav|mp3|aac|m4a|ogg|flac)$/i, events: /\.events\.json$/i };
 const kindOf = src => Object.keys(extensions).find(k => extensions[k].test(src));
 const mediaDirs = ['assets', 'clips', 'audio', 'camera', 'frames', 'scenes', 'covers'];
 const isMedia = src => typeof src === 'string' && mediaDirs.includes(src.split('/')[0]) && kindOf(src);

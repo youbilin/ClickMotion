@@ -12,7 +12,7 @@ import { resolve3dAssetFile } from '../models-3d-library.mjs';
 import { stepFrameAssets } from '../../core/frame-assets.js';
 import { redactMetadata } from '../../core/privacy-metadata.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), RUNTIME = join(ROOT, 'packages/scene-runtime'), CORE = join(ROOT, 'packages/core');
-const MIME = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.glb': 'model/gltf-binary' };
+const MIME = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.glb': 'model/gltf-binary' };
 function localFile(root, name) {
   const path = resolve(root, name), rel = relative(realpathSync(root), existsSync(path) ? realpathSync(path) : path);
   if (rel.startsWith('..') || isAbsolute(rel) || !existsSync(path) || !statSync(path).isFile()) throw new Error('Asset is outside its permitted directory.');
@@ -33,7 +33,6 @@ export function sceneDocument(source, baseUrl, options = {}) {
       'cv/camera2d': `${runtime}kit/camera2d.js`,
       'cv/labels': `${runtime}kit/labels.js`,
       'cv/stage-3d': `${runtime}kit/stage-3d.js`,
-      'cv/prefabs-3d': `${runtime}kit/prefabs-3d.js`,
       'cv/stage-25d': `${runtime}kit/stage-25d.js`,
       'cv/models-3d': `${runtime}kit/models-3d.js`,
       'cv/icons': `${runtime}dist/lucide-icons.js`,
@@ -78,12 +77,6 @@ export async function createAssetHost(info, safeFrames = {}) {
           height: info.embed.height,
           runtimeMeta: { style: resolvedStyle, renderTier: 'preview' },
         })));
-        return;
-      }
-      if (route === 'geo/southwest-china/pack.json' || route === 'geo/southwest-china/rivers.geojson') {
-        const file = localFile(join(ROOT, 'packages/visual-skills/geo'), name);
-        res.setHeader('Content-Type', 'application/json');
-        createReadStream(file).on('error', () => res.destroy()).pipe(res);
         return;
       }
       if (route.startsWith('style/')) {

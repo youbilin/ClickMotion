@@ -9,7 +9,7 @@ import { ensureWorkspace, writeProject } from '../packages/engine/workspace.mjs'
 import { addCodeScene } from '../packages/engine/scenes.mjs';
 import { auditBriefJargon, planStoryBrief } from '../packages/engine/story-brief.mjs';
 import { buildArtPrompt, generateSceneArt, listArtAssets, matteSolidBackgroundToAlpha } from '../packages/engine/art-pipeline.mjs';
-import { BUILTIN_MODELS_3D_ROOT, import3dAsset, list3dAssets, validateGlbBuffer } from '../packages/engine/models-3d-library.mjs';
+import { import3dAsset, list3dAssets, validateGlbBuffer } from '../packages/engine/models-3d-library.mjs';
 import { detectBlender, validateBlenderScript } from '../packages/engine/render/blender-runner.mjs';
 import { coldReadAudit, openStage } from '../packages/engine/render/stage-composer.mjs';
 import { handleMessage } from '../mcp/server.mjs';
@@ -157,25 +157,75 @@ test('v5 M2 AI art pipeline flood-fill alpha matting + Style Lock + Stage25D pan
   } finally { await stage.close(); }
 });
 
-test('v5 M3 .glb 3D model library validates GLB headers, renders via loadModel3D in Chromium, and blender-runner validates safety', { skip: !hasBrowser }, async (t) => {
+function buildMinimalGlb() {
+  // Valid binary glTF 2.0 (.glb): 5-vertex 3D pyramid with PBR material
+  const positions = new Float32Array([
+    -1, 0, -1,  1, 0, -1,  1, 0, 1,  -1, 0, 1,  0, 2, 0,
+  ]);
+  const indices = new Uint16Array([
+    0, 2, 1,  0, 3, 2,
+    0, 1, 4,  1, 2, 4,  2, 3, 4,  3, 0, 4,
+  ]);
+  const binRaw = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(indices.buffer)]);
+  const binPad = (4 - (binRaw.length % 4)) % 4;
+  const binChunk = Buffer.concat([binRaw, Buffer.alloc(binPad)]);
+  const jsonObj = {
+    asset: { version: '2.0', generator: 'clickvideo-test' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    materials: [{ name: 'Mat', pbrMetallicRoughness: { baseColorFactor: [0.22, 0.68, 0.88, 1], metallicFactor: 0.35, roughnessFactor: 0.4 } }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }] }],
+    buffers: [{ byteLength: binRaw.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: positions.byteLength, target: 34962 },
+      { buffer: 0, byteOffset: positions.byteLength, byteLength: indices.byteLength, target: 34963 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 5, type: 'VEC3', min: [-1, 0, -1], max: [1, 2, 1] },
+      { bufferView: 1, componentType: 5123, count: 18, type: 'SCALAR', min: [0], max: [4] },
+    ],
+  };
+  let jsonBuf = Buffer.from(JSON.stringify(jsonObj), 'utf8');
+  const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
+  if (jsonPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)]);
+  const totalLen = 12 + 8 + jsonBuf.length + 8 + binChunk.length;
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  const jsonHead = Buffer.alloc(8);
+  jsonHead.writeUInt32LE(jsonBuf.length, 0);
+  jsonHead.writeUInt32LE(0x4e4f534a, 4);
+  const binHead = Buffer.alloc(8);
+  binHead.writeUInt32LE(binChunk.length, 0);
+  binHead.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jsonHead, jsonBuf, binHead, binChunk]);
+}
+
+test('v5 M3 .glb 3D model library keeps zero built-ins, imports on-demand project/user GLBs, renders via loadModel3D in Chromium, and blender-runner validates safety', { skip: !hasBrowser }, async (t) => {
   const root = tempDir(t, 'cv-v5-m3-');
   const configDir = tempDir(t, 'cv-v5-m3-cfg-');
   ensureWorkspace(root);
   writeProject(root, createProject({ projectId: 'v5-m3', canvas: { width: 640, height: 360, fps: 30 } }));
 
   const builtins = list3dAssets({ configDir });
-  assert.ok(builtins.length >= 2);
-  assert.ok(builtins.some((m) => m.id === 'monolith-rack' && m.source === 'builtin'));
+  assert.equal(builtins.length, 0, 'Repository should ship zero domain-specific built-in GLB models');
 
   // Reject invalid GLB binary
   assert.throws(() => validateGlbBuffer(Buffer.from('not a glb file at all')), /glTF 2\.0/);
 
-  // Import valid GLB into ~/.clickvideo/models-3d/
-  const sampleGlb = join(BUILTIN_MODELS_3D_ROOT, 'monolith-rack.glb');
-  const imported = import3dAsset({ sourcePath: sampleGlb, id: 'custom-server', name: 'Custom Server', configDir });
-  assert.equal(imported.ok, true);
-  assert.equal(imported.id, 'custom-server');
-  assert.equal(list3dAssets({ configDir }).length, builtins.length + 1);
+  // Import valid GLB on demand into user library & project assets/models/
+  const sampleGlbBytes = buildMinimalGlb();
+  const importedUser = import3dAsset({ bytes: sampleGlbBytes, id: 'custom-pyramid', name: 'Custom Pyramid', configDir });
+  assert.equal(importedUser.ok, true);
+  assert.equal(importedUser.id, 'custom-pyramid');
+  assert.equal(list3dAssets({ configDir }).length, 1);
+
+  const importedProj = import3dAsset({ bytes: sampleGlbBytes, id: 'proj-prop', name: 'Project Prop', scope: 'project', projectDir: root, configDir });
+  assert.equal(importedProj.ok, true);
+  assert.ok(importedProj.src.startsWith('assets/models/'));
+  assert.equal(list3dAssets({ projectDir: root, configDir }).length, 2);
 
   // Blender runner detection & static security validation
   const bl = detectBlender();
@@ -184,7 +234,7 @@ test('v5 M3 .glb 3D model library validates GLB headers, renders via loadModel3D
   assert.throws(() => validateBlenderScript('import requests\nrequests.get("https://evil.test")'), /offline/);
   assert.equal(validateBlenderScript('import bpy\nprint("ok")').valid, true);
 
-  // Render real GLB asset inside Chromium via loadModel3D('models-3d/monolith-rack')
+  // Render on-demand project-local GLB asset inside Chromium via loadModel3D('assets/models/...')
   const glbHtml = `<!doctype html><html><body style="margin:0;overflow:hidden;background:#0b0d10;"><div id="root" style="width:100vw;height:100vh;"></div>
     <script type="module">
       import { createCinemaStage3D, loadModel3D } from 'cv/kit';
@@ -192,7 +242,7 @@ test('v5 M3 .glb 3D model library validates GLB headers, renders via loadModel3D
       window.__CLICKVIDEO_SCENE__ = {
         async init(props, ctx) {
           stage = createCinemaStage3D(document.getElementById('root'), ctx, { theme: 'studio-dark', bloom: false, shadows: true });
-          model = await loadModel3D('models-3d/monolith-rack', { context: ctx, targetHeight: 3.6 });
+          model = await loadModel3D(props.modelSrc, { context: ctx, targetHeight: 3.6 });
           stage.scene.add(model.group);
           stage.camera.position.set(0, 2.8, 7.5);
           stage.camera.lookAt(0, 1.8, 0);
@@ -204,12 +254,12 @@ test('v5 M3 .glb 3D model library validates GLB headers, renders via loadModel3D
         destroy() { stage?.dispose(); },
       };
     </script></body></html>`;
-  addCodeScene(root, { source: glbHtml, durationMs: 2500 });
+  addCodeScene(root, { source: glbHtml, props: { modelSrc: importedProj.src }, durationMs: 2500 });
   const stage = await openStage(root, { width: 640, height: 360, configDir });
   try {
     await stage.seek(300); const a = await stage.screenshot();
     await stage.seek(1800); const b = await stage.screenshot();
-    assert.ok(!a.equals(b), 'GLB 3D model should visibly rotate across frames');
+    assert.ok(!a.equals(b), 'On-demand GLB 3D model should visibly rotate across frames');
     assert.equal(stage.blockedRequests.length, 0);
   } finally { await stage.close(); }
 });
@@ -241,7 +291,7 @@ test('v5 M4 5-skill suite, Worked Examples, MCP v3 tools, and Bridge v5 asset en
   assert.equal(artDelegated.delegated, true);
 
   const models = await call('list_3d_assets', { projectPath: projDir });
-  assert.ok(models.models.length >= 2);
+  assert.ok(Array.isArray(models.models));
 
   const bridge = await startBridge({ configDir, workspaceDir: wsDir, port: 0 });
   t.after(() => bridge.close());
@@ -249,7 +299,7 @@ test('v5 M4 5-skill suite, Worked Examples, MCP v3 tools, and Bridge v5 asset en
   const base = `http://127.0.0.1:${bridge.runtime.port}`;
   assert.equal((await fetch(`${base}/v1/assets/art`, { headers })).status, 200);
   const m3d = await (await fetch(`${base}/v1/assets/models-3d`, { headers })).json();
-  assert.ok(m3d.models.length >= 2);
+  assert.ok(Array.isArray(m3d.models));
   const blStat = await (await fetch(`${base}/v1/blender/status`, { headers })).json();
   assert.equal(typeof blStat.available, 'boolean');
 });

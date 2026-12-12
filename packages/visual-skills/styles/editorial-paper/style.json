@@ -52,8 +52,11 @@
     "mood": "editorial"
   },
   "caption": {
-    "template": "minimal-outline",
-    "accentColor": "#EFE375",
+    "template": "editorial-serif",
+    "fontPreset": "editorial-zhongsong",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
+    "accentColor": "#B44728",
     "position": "bottom-center"
   },
   "captureSkin": {

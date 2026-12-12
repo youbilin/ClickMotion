@@ -348,11 +348,38 @@ export function resolveHighlightStyle(director) {
   };
 }
 
+export const CAPTION_TEMPLATES = Object.freeze([
+  'cinema-subtitle',
+  'editorial-serif',
+  'editorial-kai',
+  'broadcast-bold',
+  'apple-glass',
+  'minimal-outline',
+  'dual-lang',
+  'kinetic-pop',
+  'sidebar-script',
+]);
+
+export const CAPTION_SYNC_MODES = Object.freeze(['phrase-calm', 'smooth-sweep', 'off']);
+export const CAPTION_COLOR_SCHEMES = Object.freeze(['auto', 'dark', 'light']);
+
 export const CAPTION_FONT_PRESETS = Object.freeze({
-  'modern-sans': "'Inter', 'Noto Sans SC', sans-serif",
-  'editorial-song': "'Noto Serif SC', 'STSong', 'SimSun', Georgia, serif",
-  'editorial-kai': "'KaiTi', 'STKaiti', 'Kaiti SC', 'Noto Serif SC', serif",
+  'editorial-zhongsong': "'STZhongsong', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', Georgia, serif",
+  'editorial-song': "'Noto Serif SC', 'STZhongsong', 'STSong', 'Songti SC', Georgia, serif",
+  'editorial-kai': "'LXGW WenKai', 'STKaiti', 'KaiTi', 'Kaiti SC', 'Noto Serif SC', serif",
+  'editorial-fangsong': "'STFangsong', 'FangSong', 'Noto Serif SC', Georgia, serif",
+  'magazine-serif': "'Source Han Serif SC Heavy', 'Noto Serif SC', 'Instrument Serif', Georgia, serif",
+  'creator-bold': "'HYZhongHeiTi', 'Noto Sans SC', 'Inter', sans-serif",
+  'modern-sans': "'Inter', 'PingFang SC', 'Noto Sans SC', sans-serif",
 });
+
+export function defaultFontPresetForTemplate(template) {
+  if (template === 'editorial-kai') return 'editorial-kai';
+  if (template === 'broadcast-bold' || template === 'kinetic-pop') return 'creator-bold';
+  if (template === 'apple-glass' || template === 'sidebar-script') return 'modern-sans';
+  if (template === 'editorial-serif') return 'editorial-zhongsong';
+  return 'editorial-zhongsong';
+}
 
 export function normalizeStyleSkin(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -431,18 +458,27 @@ export function normalizeDirector(raw = null, { stageStyle = 'framed' } = {}) {
   return {
     version: DIRECTOR_SCHEMA_VERSION,
     cameraPolicy: normalizeCameraPolicy(src.cameraPolicy),
-    captionStyle: {
-      template: ['kinetic-pop', 'apple-glass', 'dual-lang', 'minimal-outline', 'sidebar-script', 'editorial-serif', 'editorial-kai'].includes(src.captionStyle?.template) ? src.captionStyle.template : 'apple-glass',
-      autoAvoidTarget: src.captionStyle?.autoAvoidTarget !== false,
-      fontSize: Math.round(clamp(src.captionStyle?.fontSize ?? 42, 16, 120)),
-      accentColor: cleanColor(src.captionStyle?.accentColor, '#38bdf8'),
-      position: CAPTION_POSITIONS.includes(src.captionStyle?.position) ? src.captionStyle.position : 'bottom-center',
-      fontFamily: /^[\w\s,"'\-\u4e00-\u9fff]{1,200}$/.test(src.captionStyle?.fontFamily || '') ? src.captionStyle.fontFamily : (
-        src.captionStyle?.template === 'editorial-kai' ? CAPTION_FONT_PRESETS['editorial-kai']
-          : src.captionStyle?.template === 'editorial-serif' ? CAPTION_FONT_PRESETS['editorial-song']
-          : CAPTION_FONT_PRESETS['modern-sans']
-      ),
-    },
+    captionStyle: (() => {
+      const rawCs = src.captionStyle || {};
+      const template = CAPTION_TEMPLATES.includes(rawCs.template) ? rawCs.template : 'cinema-subtitle';
+      const fontPreset = CAPTION_FONT_PRESETS[rawCs.fontPreset] ? rawCs.fontPreset : defaultFontPresetForTemplate(template);
+      const customFamily = /^[\w\s,"'\-\u4e00-\u9fff]{1,200}$/.test(rawCs.fontFamily || '') ? rawCs.fontFamily : '';
+      const rawBudget = Number(rawCs.lineBudget);
+      const rawWeight = Number(rawCs.fontWeight);
+      return {
+        template,
+        fontPreset,
+        fontFamily: customFamily || CAPTION_FONT_PRESETS[fontPreset],
+        syncMode: CAPTION_SYNC_MODES.includes(rawCs.syncMode) ? rawCs.syncMode : 'phrase-calm',
+        colorScheme: CAPTION_COLOR_SCHEMES.includes(rawCs.colorScheme) ? rawCs.colorScheme : 'auto',
+        autoAvoidTarget: rawCs.autoAvoidTarget !== false,
+        fontSize: Math.round(clamp(rawCs.fontSize ?? 44, 16, 120)),
+        ...(Number.isFinite(rawWeight) && [400, 500, 600, 700, 800, 900].includes(rawWeight) ? { fontWeight: rawWeight } : {}),
+        ...(Number.isFinite(rawBudget) && rawBudget >= 6 && rawBudget <= 30 ? { lineBudget: Math.round(rawBudget) } : {}),
+        accentColor: cleanColor(rawCs.accentColor, '#f5b841'),
+        position: CAPTION_POSITIONS.includes(rawCs.position) ? rawCs.position : 'bottom-center',
+      };
+    })(),
     sfx: {
       enabled: src.sfx?.enabled !== false,
       volume: clamp(src.sfx?.volume ?? 0.45, 0, 1),

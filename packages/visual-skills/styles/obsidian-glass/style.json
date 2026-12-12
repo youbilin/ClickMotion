@@ -52,7 +52,10 @@
     "mood": "cinematic"
   },
   "caption": {
-    "template": "apple-glass",
+    "template": "cinema-subtitle",
+    "fontPreset": "editorial-zhongsong",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
     "accentColor": "#69D8EF",
     "position": "bottom-center"
   },

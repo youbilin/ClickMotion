@@ -52,7 +52,10 @@
     "mood": "urgent"
   },
   "caption": {
-    "template": "kinetic-pop",
+    "template": "broadcast-bold",
+    "fontPreset": "creator-bold",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
     "accentColor": "#F5B841",
     "position": "bottom-center"
   },

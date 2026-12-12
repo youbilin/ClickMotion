@@ -52,7 +52,10 @@
     "mood": "upbeat"
   },
   "caption": {
-    "template": "kinetic-pop",
+    "template": "broadcast-bold",
+    "fontPreset": "creator-bold",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
     "accentColor": "#DDF53D",
     "position": "bottom-center"
   },

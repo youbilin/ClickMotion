@@ -24,7 +24,7 @@ export const DEFAULT_CONFIG = {
       dashscopeAsr: { baseUrl: '', secretRef: '', model: 'paraformer-realtime-v2', useSharedDashScope: true } },
   },
   stylePresets: { defaultTheme: 'obsidian-glass', defaultAspectRatio: '16:9', defaultCameraMode: 'calm',
-    defaultCaptionTemplate: 'kinetic-pop', ttsStylePrompt: '', imageStylePrompt: 'Clean architectural backdrop, subtle light, no text or UI',
+    defaultCaptionTemplate: 'cinema-subtitle', ttsStylePrompt: '', imageStylePrompt: 'Clean architectural backdrop, subtle light, no text or UI',
     imageNegativePrompt: 'text, watermark, letters, clutter', brandKit: { authorName: '', logoPath: '', portraitLibrary: [] } },
   bridge: { port: 17890, allowedOrigins: ['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost'] },
 };

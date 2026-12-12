@@ -52,8 +52,11 @@
     "mood": "lofi"
   },
   "caption": {
-    "template": "apple-glass",
-    "accentColor": "#F3A36B",
+    "template": "cinema-subtitle",
+    "fontPreset": "editorial-kai",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
+    "accentColor": "#C95D3A",
     "position": "bottom-center"
   },
   "captureSkin": {

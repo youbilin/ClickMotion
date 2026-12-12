@@ -52,8 +52,11 @@
     "mood": "story"
   },
   "caption": {
-    "template": "minimal-outline",
-    "accentColor": "#F4B942",
+    "template": "editorial-kai",
+    "fontPreset": "editorial-kai",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
+    "accentColor": "#C84B31",
     "position": "bottom-center"
   },
   "captureSkin": {

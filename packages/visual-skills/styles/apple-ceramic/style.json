@@ -53,6 +53,9 @@
   },
   "caption": {
     "template": "apple-glass",
+    "fontPreset": "modern-sans",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
     "accentColor": "#0066CC",
     "position": "bottom-center"
   },

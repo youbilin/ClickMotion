@@ -52,7 +52,10 @@
     "mood": "focus"
   },
   "caption": {
-    "template": "minimal-outline",
+    "template": "cinema-subtitle",
+    "fontPreset": "modern-sans",
+    "syncMode": "phrase-calm",
+    "colorScheme": "auto",
     "accentColor": "#FCD34D",
     "position": "bottom-center"
   },

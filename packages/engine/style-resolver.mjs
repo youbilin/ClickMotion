@@ -7,7 +7,7 @@
  */
 
 import { createProject, normalizeBrandOverride } from '../core/model.js';
-import { normalizeStyleSkin } from '../core/director.js';
+import { CAPTION_FONT_PRESETS, normalizeStyleSkin } from '../core/director.js';
 import { listAllStyleSkills, resolveStyleSkill } from './assets-library.mjs';
 
 const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -270,9 +270,15 @@ export function applyStylePresetToProject(inputProject, {
   }
 
   if (syncCaptions && resolved.caption) {
+    const nextFontPreset = resolved.caption.fontPreset || undefined;
+    const nextFontFamily = resolved.caption.fontFamily || (nextFontPreset && CAPTION_FONT_PRESETS[nextFontPreset]) || undefined;
     project.director.captionStyle = {
       ...(project.director.captionStyle || {}),
-      template: resolved.caption.template || 'apple-glass',
+      template: resolved.caption.template || 'cinema-subtitle',
+      ...(nextFontPreset ? { fontPreset: nextFontPreset } : {}),
+      ...(nextFontFamily ? { fontFamily: nextFontFamily } : {}),
+      syncMode: resolved.caption.syncMode || 'phrase-calm',
+      colorScheme: resolved.caption.colorScheme || 'auto',
       accentColor: resolved.caption.accentColor || resolved.derivedColors.accentOnDark,
       position: resolved.caption.position || 'bottom-center',
     };

@@ -247,3 +247,282 @@ export function drawLucideIcon(ctx, name, cx, cy, size = 28, {
   }
   ctx.restore();
 }
+
+/**
+ * Dual-pass physical contact shadow (tight ambient-occlusion core + soft penumbra)
+ * to ground 2D illustrated subjects, hardware modules, and callout frames.
+ */
+export function drawContactShadow(ctx, cx, cy, rx, ry = rx * 0.28, {
+  opacity = 0.28,
+  color = '10, 16, 28',
+} = {}) {
+  if (!ctx || rx <= 0 || ry <= 0 || opacity <= 0.001) return;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1, ry / rx);
+
+  // Outer soft ambient penumbra
+  const outer = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+  outer.addColorStop(0, `rgba(${color}, ${(opacity * 0.72).toFixed(3)})`);
+  outer.addColorStop(0.55, `rgba(${color}, ${(opacity * 0.24).toFixed(3)})`);
+  outer.addColorStop(1, `rgba(${color}, 0)`);
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(0, 0, rx, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner tight contact AO
+  const coreR = rx * 0.58;
+  const inner = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+  inner.addColorStop(0, `rgba(${color}, ${Math.min(0.95, opacity).toFixed(3)})`);
+  inner.addColorStop(1, `rgba(${color}, 0)`);
+  ctx.fillStyle = inner;
+  ctx.beginPath();
+  ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+const texTileCache = new Map();
+
+function getSurfaceTextureTile(kind, { lineColor, spacing, seed }) {
+  const key = `${kind}:${lineColor}:${spacing}:${seed}`;
+  if (texTileCache.has(key)) return texTileCache.get(key);
+  const s = Math.max(16, Math.min(128, Math.round(spacing * 4)));
+  const tile = document.createElement('canvas');
+  tile.width = s;
+  tile.height = s;
+  const g = tile.getContext('2d');
+  g.strokeStyle = lineColor;
+  g.fillStyle = lineColor;
+
+  if (kind === 'drafting-grid') {
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let p = 0; p < s; p += spacing) {
+      g.moveTo(p + 0.5, 0); g.lineTo(p + 0.5, s);
+      g.moveTo(0, p + 0.5); g.lineTo(s, p + 0.5);
+    }
+    g.stroke();
+  } else if (kind === 'fine-hatch' || kind === 'cross-hatch') {
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let p = -s; p < s * 2; p += spacing) {
+      g.moveTo(p, 0); g.lineTo(p + s, s);
+      if (kind === 'cross-hatch') {
+        g.moveTo(p + s, 0); g.lineTo(p, s);
+      }
+    }
+    g.stroke();
+  } else if (kind === 'dot-matrix') {
+    const r = Math.max(0.9, spacing * 0.11);
+    for (let y = spacing * 0.5; y < s; y += spacing) {
+      for (let x = spacing * 0.5; x < s; x += spacing) {
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  } else if (kind === 'brushed') {
+    g.lineWidth = 1;
+    for (let y = 0; y < s; y += 2) {
+      g.globalAlpha = 0.25 + seededRandom(seed, y * 5) * 0.75;
+      g.beginPath();
+      g.moveTo(0, y + 0.5);
+      g.lineTo(s, y + 0.5);
+      g.stroke();
+    }
+  } else {
+    // 'paper-fiber' subtle organic editorial fibers
+    g.lineWidth = 0.8;
+    const count = Math.max(12, Math.round(s * 0.45));
+    for (let i = 0; i < count; i += 1) {
+      const x = seededRandom(seed, i * 4) * s;
+      const y = seededRandom(seed, i * 4 + 1) * s;
+      const ang = seededRandom(seed, i * 4 + 2) * Math.PI * 2;
+      const len = 3 + seededRandom(seed, i * 4 + 3) * 8;
+      g.globalAlpha = 0.22 + seededRandom(seed + 7, i) * 0.5;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      g.stroke();
+    }
+  }
+  texTileCache.set(key, tile);
+  return tile;
+}
+
+/**
+ * Clips to any user-traced Canvas2D path and fills it with a base tone + deterministic
+ * procedural surface pattern ('drafting-grid' | 'fine-hatch' | 'cross-hatch' | 'dot-matrix' | 'brushed' | 'paper-fiber').
+ */
+export function drawTexturedFill(ctx, tracePathFn, {
+  kind = 'fine-hatch',
+  fillColor = null,
+  lineColor = 'rgba(148, 163, 184, 0.18)',
+  spacing = 12,
+  alpha = 1,
+  seed = 313,
+} = {}) {
+  if (!ctx || typeof tracePathFn !== 'function') return;
+  ctx.save();
+  ctx.beginPath();
+  tracePathFn(ctx);
+  if (fillColor) {
+    ctx.fillStyle = fillColor;
+    ctx.fill();
+  }
+  ctx.clip();
+  const tile = getSurfaceTextureTile(kind, { lineColor, spacing: Math.max(4, spacing), seed });
+  const pattern = ctx.createPattern(tile, 'repeat');
+  if (pattern) {
+    ctx.globalAlpha *= alpha;
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, ctx.canvas?.width || 4096, ctx.canvas?.height || 4096);
+  }
+  ctx.restore();
+}
+
+/**
+ * Directional 2-pass specular bevel rim (top-left catch light + bottom-right recessed shade)
+ * giving 2D mechanical/editorial shapes physical thickness.
+ */
+export function drawBevelStroke(ctx, tracePathFn, {
+  lightColor = 'rgba(255, 255, 255, 0.42)',
+  darkColor = 'rgba(2, 6, 23, 0.34)',
+  width = 1.5,
+  offset = 0.9,
+} = {}) {
+  if (!ctx || typeof tracePathFn !== 'function') return;
+  ctx.save();
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  ctx.save();
+  ctx.translate(offset, offset);
+  ctx.strokeStyle = darkColor;
+  ctx.beginPath();
+  tracePathFn(ctx);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(-offset * 0.7, -offset * 0.7);
+  ctx.strokeStyle = lightColor;
+  ctx.beginPath();
+  tracePathFn(ctx);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * Draws a crisp engineering/editorial 2-segment elbow leader callout with target reticle.
+ */
+export function drawTechnicalCallout(ctx, anchor, labelPos, {
+  title = '',
+  sub = '',
+  accent = '#38BDF8',
+  dark = true,
+  fontPx = 20,
+  alpha = 1,
+} = {}) {
+  if (!ctx || !anchor || !labelPos || alpha <= 0.02) return;
+  const ax = anchor.x ?? anchor[0] ?? 0;
+  const ay = anchor.y ?? anchor[1] ?? 0;
+  const lx = labelPos.x ?? labelPos[0] ?? 0;
+  const ly = labelPos.y ?? labelPos[1] ?? 0;
+  const toRight = lx >= ax;
+  const elbowX = ax + Math.sign(lx - ax || 1) * Math.min(Math.abs(lx - ax) * 0.45, Math.abs(ly - ay) * 0.75);
+
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+
+  // Target reticle + elbow leader line
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 5.5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(elbowX, ly);
+  ctx.lineTo(lx, ly);
+  ctx.stroke();
+
+  // Crisp aligned label text
+  const pad = 10;
+  const textX = toRight ? lx + pad : lx - pad;
+  ctx.textAlign = toRight ? 'left' : 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `700 ${fontPx}px "Noto Sans SC", "Inter", sans-serif`;
+  ctx.fillStyle = dark ? '#F8FAFC' : '#181C20';
+  ctx.fillText(title, textX, ly - (sub ? 5 : -Math.round(fontPx * 0.34)));
+
+  if (sub) {
+    ctx.font = `600 ${Math.max(14, Math.round(fontPx * 0.72))}px "IBM Plex Mono", "Noto Sans SC", monospace`;
+    ctx.fillStyle = dark ? '#94A3B8' : '#57606A';
+    ctx.fillText(sub, textX, ly + Math.round(fontPx * 0.85));
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws a calibrated engineering/editorial tick scale ruler (horizontal or vertical).
+ */
+export function drawScaleRuler(ctx, x, y, length, {
+  orientation = 'horizontal',
+  ticks = 20,
+  majorEvery = 5,
+  tickSize = 8,
+  majorSize = 15,
+  color = 'rgba(148, 163, 184, 0.55)',
+  labelColor = 'rgba(203, 213, 225, 0.78)',
+  fontPx = 14,
+  labelFn = null,
+} = {}) {
+  if (!ctx || length <= 0 || ticks < 1) return;
+  const horiz = orientation !== 'vertical';
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = labelColor;
+  ctx.lineWidth = 1.25;
+  ctx.font = `600 ${fontPx}px "IBM Plex Mono", monospace`;
+  ctx.textAlign = horiz ? 'center' : 'right';
+  ctx.textBaseline = horiz ? 'top' : 'middle';
+
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(horiz ? x + length : x, horiz ? y : y + length);
+  for (let i = 0; i <= ticks; i += 1) {
+    const pos = (i / ticks) * length;
+    const isMajor = majorEvery > 0 && i % majorEvery === 0;
+    const sz = isMajor ? majorSize : tickSize;
+    if (horiz) {
+      ctx.moveTo(x + pos, y);
+      ctx.lineTo(x + pos, y - sz);
+    } else {
+      ctx.moveTo(x, y + pos);
+      ctx.lineTo(x + sz, y + pos);
+    }
+  }
+  ctx.stroke();
+
+  if (typeof labelFn === 'function') {
+    for (let i = 0; i <= ticks; i += majorEvery || 1) {
+      const text = labelFn(i, i / ticks);
+      if (text == null || text === '') continue;
+      const pos = (i / ticks) * length;
+      if (horiz) ctx.fillText(String(text), x + pos, y + 6);
+      else ctx.fillText(String(text), x - 8, y + pos);
+    }
+  }
+  ctx.restore();
+}

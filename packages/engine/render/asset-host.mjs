@@ -33,6 +33,7 @@ export function sceneDocument(source, baseUrl, options = {}) {
       'cv/camera2d': `${runtime}kit/camera2d.js`,
       'cv/labels': `${runtime}kit/labels.js`,
       'cv/stage-3d': `${runtime}kit/stage-3d.js`,
+      'cv/craft-3d': `${runtime}kit/craft-3d.js`,
       'cv/stage-25d': `${runtime}kit/stage-25d.js`,
       'cv/models-3d': `${runtime}kit/models-3d.js`,
       'cv/icons': `${runtime}dist/lucide-icons.js`,

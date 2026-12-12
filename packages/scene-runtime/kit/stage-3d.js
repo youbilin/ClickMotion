@@ -15,6 +15,40 @@ import {
   UnrealBloomPass,
 } from 'three/addons';
 import { clamp, clamp01, easeInOutQuart, easeOutCubic, lerp, smoothstep } from './choreo.js';
+import { frameObjectBounds, LENS_FOV } from './craft-3d.js';
+
+function buildStudioSoftboxEnv(renderer, theme) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(theme.bg || '#0C111C');
+  const isLight = new THREE.Color(theme.bg || '#0C111C').getHSL({ h: 0, s: 0, l: 0 }).l > 0.5;
+  const panels = [
+    // Overhead studio diffuser softbox
+    { pos: [0, 12, 1], rot: [Math.PI / 2, 0, 0], size: [18, 9], color: isLight ? '#FFFFFF' : '#F4F7FC' },
+    // Warm key vertical strip (right-front)
+    { pos: [11, 5, 7], rot: [0, -Math.PI / 2.6, 0], size: [6, 10], color: theme.keyColor || '#FFF5E6' },
+    // Cool rim strip (left-back)
+    { pos: [-11, 4.5, -7], rot: [0, Math.PI / 2.4, 0], size: [7, 8], color: theme.rimColor || '#60D4FA' },
+    // Subtle lower bounce card
+    { pos: [0, -6, 4], rot: [-Math.PI / 2, 0, 0], size: [16, 12], color: isLight ? '#DDD8CE' : '#1A2438' },
+  ];
+  for (const p of panels) {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(p.size[0], p.size[1]),
+      new THREE.MeshBasicMaterial({ color: p.color, side: THREE.DoubleSide }),
+    );
+    mesh.position.set(...p.pos);
+    mesh.rotation.set(...p.rot);
+    envScene.add(mesh);
+  }
+  const rt = pmrem.fromScene(envScene, 0.045);
+  envScene.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) obj.material.dispose();
+  });
+  pmrem.dispose();
+  return rt;
+}
 
 export const STAGE_3D_THEMES = Object.freeze({
   'studio-dark': {
@@ -156,14 +190,25 @@ export function createCinemaStage3D(container, context = {}, options = {}) {
     scene.fog = new THREE.FogExp2(theme.fog, options.fogDensity ?? theme.fogDensity);
   }
 
-  // Studio IBL environment for realistic brushed metal, glass & ceramic specular reflections
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  // Studio IBL environment: calibrated softbox strips by default, or classic RoomEnvironment
+  let envRT = null;
+  let envTex = null;
+  if (options.envStyle === 'room') {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    envTex = envRT.texture;
+    pmrem.dispose();
+  } else {
+    envRT = buildStudioSoftboxEnv(renderer, theme);
+    envTex = envRT.texture;
+  }
   scene.environment = envTex;
   if ('environmentIntensity' in scene) scene.environmentIntensity = options.envIntensity ?? 0.85;
-  pmrem.dispose();
 
-  const camera = new THREE.PerspectiveCamera(options.fov || 38, width / height, 0.1, 220);
+  const resolvedFov = typeof options.lens === 'string' && LENS_FOV[options.lens]
+    ? LENS_FOV[options.lens]
+    : (options.fov || LENS_FOV.editorial35);
+  const camera = new THREE.PerspectiveCamera(resolvedFov, width / height, 0.1, 220);
   camera.position.set(0, 6, 16);
   camera.lookAt(0, 0, 0);
 
@@ -234,6 +279,19 @@ export function createCinemaStage3D(container, context = {}, options = {}) {
   // 2D Projected Editorial Label Overlay Layer
   const labels = createLabelLayer(wrapper, camera, width, height, theme);
 
+  function setLens(lensOrFov) {
+    const nextFov = typeof lensOrFov === 'string' && LENS_FOV[lensOrFov] ? LENS_FOV[lensOrFov] : Number(lensOrFov);
+    if (Number.isFinite(nextFov) && nextFov > 5 && nextFov < 120) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
+    return camera.fov;
+  }
+
+  function frame(objectOrBox, opts = {}) {
+    return frameObjectBounds(camera, objectOrBox, opts);
+  }
+
   function render() {
     camera.updateMatrixWorld(true);
     if (composer) composer.render();
@@ -249,11 +307,15 @@ export function createCinemaStage3D(container, context = {}, options = {}) {
         for (const m of mats) {
           if (m.map) m.map.dispose();
           if (m.emissiveMap) m.emissiveMap.dispose();
+          if (m.roughnessMap) m.roughnessMap.dispose();
+          if (m.bumpMap) m.bumpMap.dispose();
+          if (m.normalMap) m.normalMap.dispose();
+          if (m.userData?.proceduralMaps?.dispose) m.userData.proceduralMaps.dispose();
           m.dispose();
         }
       }
     });
-    envTex.dispose();
+    envRT?.dispose();
     composer?.dispose();
     renderer.dispose();
     wrapper.remove();
@@ -276,6 +338,8 @@ export function createCinemaStage3D(container, context = {}, options = {}) {
     labels,
     width,
     height,
+    setLens,
+    frame,
     render,
     dispose,
   };

@@ -1,12 +1,12 @@
-# Cold-Read Stranger Visual Audit Protocol (`sn-code-video` Standard)
+# Cold-Read & 5-Dimension Look-Dev Visual Audit Protocol
 
-Never trust your own mental model of what the code *intended* to draw. Pixels are the only evidence.
+Never trust your own mental model of what the code *intended* to draw. Rendered 1080p pixels are the only evidence.
 
-## The 5-Question Cold-Read Gate (Run via `cold_read_audit` + `Read` on 1080p Still)
-1. **3-Second Blind Read**: Look at the 1080p hero still as a total stranger. What is the main subject? Does it look like studio illustration / real high-poly 3D, or like crude geometric boxes / plastic plumbing pipes / toys?
-2. **Anti-PPT Check**: Does the screen have a top title bar + 3-line subtitle paragraph + 2 static bordered cards? If you mute the video, is the screen *acting out an event* or asking viewers to *read a slide*?
-3. **Audience Comprehension**: Would a non-programmer understand every single word on screen in 1.5 seconds?
-4. **Palette & Exposure**: Is there at most 1 signature accent color? Are phone screens crisp and legible with zero white Bloom blowout?
-5. **2–3 Second Action Cadence**: Look across the Contact Sheet — does a real causal visual change happen every 2–3 seconds, or does the same layout sit frozen for 10 seconds?
+## The 5-Dimension Look-Dev Gate (Run via `render_scene_keyframes` / `review_production_shot` / `cold_read_audit`)
+1. **Silhouette & 3-Tier Form (`silhouette`)**: Look at the 1080p still as a total stranger for 3 seconds. Is the main subject immediately recognizable as a proportioned, multi-part assembly (primary mass + secondary structure + tertiary chamfers/seams/fasteners/ticks), or does it read as raw single boxes/rects?
+2. **Material & Surface Contrast (`materialContrast`)**: Do surfaces show genuine tactile variety (roughness/metalness spread, procedural brushed/ceramic/hatched/paper texture, specular catch-lights) rather than flat uniform plastic or plain solid `fillRect`?
+3. **Lighting Depth & Atmosphere (`lightingDepth`)**: Are foreground, midground, and background clearly separated by key/fill/rim lighting, lens perspective (`10°–75°` FOV), and restrained 1-accent exposure (`bloomThreshold >= 1.05`, zero white glare blowout)?
+4. **Contact Grounding (`contactGrounding`)**: Does every grounded object sit with real physical weight via cast shadows + soft AO contact shadows (`createContactShadow` / `drawContactShadow`), with zero floating props?
+5. **Safe Zones, Clarity & Action Cadence (`safeZones`)**: Is every on-screen label readable in 1.5s, free of collisions and bottom-18% caption intrusion, with zero PPT slide-header walls, and does the contact sheet show real cause-and-effect state changes every 2–3 seconds?
 
-**Hard Gate**: If Q1 or Q2 fails, DO NOT render the full MP4. Switch to AI illustrated sprites (`generate_scene_art` + `createStage25D`), real `.glb` high-poly models (`loadModel3D`), or Blender `bpy` (`render_blender_shot`), then re-run `cold_read_audit`.
+**Hard Gate**: If ANY of the 5 dimensions fails, DO NOT render the full MP4. Diagnose the exact specification defect in `lookdev.json` / `shot.design` (geometry decomposition, PBR texture/roughness pair, lighting ratio, contact shadow, or camera framing), refine the scene via `rework_production_shot` (or bring in an on-demand `.glb` / Blender / AI sprite ONLY if the subject genuinely requires organic sculpting or photoreal raytracing), and re-verify the 1080p still.

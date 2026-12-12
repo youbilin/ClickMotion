@@ -1,20 +1,21 @@
 ---
 name: clickvideo-style
-description: ClickVideo v4.5 Art Direction & Restraint Bible — 9 Style Skills, monochrome-plus-one-accent discipline, ground rotation, brandOverride, and Cold-Read anti-slop bans.
+description: ClickVideo Art Direction & Visual Precision Bible — 9 Style Skills, monochrome-plus-one-accent discipline, material & lighting contrast, 3-tier structural craft, ground rotation, and 5-dimension Look-Dev bans.
 ---
 
-# ClickVideo v4.5 Art Direction & Visual Restraint
+# ClickVideo Art Direction & Visual Precision
 
-## The Single Rule That Separates Cinema from AI Slop: Restraint
-1. **One Signature Accent**: Pick ONE hero accent color per story (e.g. WeChat green `#07C160`, Case File red `#FF2D2A`, Broadcast gold `#F5B841`). Everything else stays disciplined monochrome charcoal/slate/off-white or warm paper/ink. **Never** put green + cyan + yellow + purple + red all glowing together in the same frame!
-2. **Combine 2D Sharpness with Selective 3D Depth**: Let crisp HTML/SVG typography, dark system maps, and real 2.5D UI mockups carry information clarity; use Three.js ONLY for atmospheric generative layers or clean matte architectural 3D dioramas.
-3. **Cold-Read Every Still**: Look at your rendered 1080p frame like a viewer who has never seen your code. If any element looks like a plastic toy, crude box diagram, or over-bloomed white blob, reject and redesign immediately.
-4. **Anti-Demo-UI Craft Law (No Programmer Wireframe Styling!)**:
-   - **Never** draw containers as a flat single-color `roundRect` with a thick uniform `3px` stroke — always use `drawSurfacePanel` (layered contact/ambient shadow + subtle gradient sheen + 1px top specular highlight rim).
-   - **Never** use colored squares as placeholder app icons or 3 flat bars as a "server" — render crisp vector icons with `drawLucideIcon` (250 offline Lucide icons) and layered hardware bevels/vents/specular highlights.
-   - **Never** draw bare wireframe phones or flat 2-rect vehicles/props — give devices chamfered metallic bezels, authentic status bars (`19:02`, 5G, battery), avatars, tailed bubbles, and give 2D illustrated environments (like a train & tunnel) multi-layer depth (distant skyline, viaduct pillars, sculpted masonry arch, overhead light cones, metallic highlights, bogie wheels).
-   - Always finish every scene with `drawFilmFinish(ctx, W, H, { dark })` (subtle deterministic micro-grain + directional studio light wash + vignette) so frames read like After Effects broadcast art rather than raw HTML5 Canvas.
+## The Two Laws That Separate Studio Craft from AI Slop: Restraint + Precision
+1. **One Signature Accent**: Pick ONE hero accent color per story (at most 2 if semantic red/green contrast is essential). Everything else stays disciplined monochrome charcoal/slate/off-white or warm paper/ink. **Never** put green + cyan + yellow + purple + red all glowing together in the same frame!
+2. **Design Precision Before Code (Every Medium Can Be Studio-Grade)**:
+   - Three.js, Canvas2D, and SVG are all capable of broadcast/cinema quality **when specified quantitatively** — never treat rough output as a reason to abandon a medium; fix the design spec!
+   - Lock `lookdev.json` (`clickvideo.lookdev/1`) at G4: lens FOV (`10°–75°`), focal anchor above caption band (`y <= 0.82`), ≥ 2 depth planes, ≥ 2 contrasting surface materials (`roughness` spread `>= 0.15` or `metalness` spread `>= 0.25`), 3-point lighting + grounded contact shadows, and 3-tier structural detail (`primary` / `secondary` / `tertiary`).
+3. **Anti-Demo-UI & Anti-Toy-3D Craft Law**:
+   - **Canvas2D**: Never draw flat single-color `roundRect` boxes with thick uniform strokes. Use the 6-pass pipeline: `drawTexturedFill` ground → `drawContactShadow` → `drawSurfacePanel` → `drawTexturedFill` / `drawBevelStroke` interior relief → `drawTechnicalCallout` / `drawScaleRuler` / `drawLucideIcon` → `drawFilmFinish`.
+   - **Three.js**: Never leave raw single `BoxGeometry` / `CylinderGeometry` meshes with flat uniform `roughness: 0.5` floating in space. Combine chamfered primary forms (`createBeveledBlock` / `createChamferedExtrude` / `createLatheSolid`), procedural PBR maps (`createCraftMaterial`), hairline seams & instanced fasteners (`createStructuralSeams` / `createInstancedGrid`), studio softbox IBL (`envStyle: 'softbox'`), and `createContactShadow`.
+4. **5-Dimension Look-Dev Visual Audit**: Inspect every 1080p keyframe as a stranger who has never seen the code (silhouette, material contrast, lighting depth, contact grounding, safe zones). If any dimension fails, reject and refine via `rework_production_shot`.
 
 ## Progressive References
 - `references/style-catalog.md` — All 9 built-in Style Skills.
+- `references/anti-patterns.md` — Real craft failures and their quantitative fixes.
 - `references/anti-slop-rules.md` — Hard anti-AI-slop prohibitions.

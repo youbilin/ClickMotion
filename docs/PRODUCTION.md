@@ -40,6 +40,8 @@ G2 先调用 `set_script_blocks`，再用 `submit_gate_artifact` 提交空对象
 
 G3 要用镜头或动作覆盖全部 cue。通常需有 establishing、medium、close 三种景别；全片仅含桌面步骤或原生连续录屏时免除三种景别要求。仍须填写景别，不可连续三镜相同。非连续录屏镜头须有镜头或主体运动，节拍间距不超过 3000 ms。时间相对于当前镜头，以毫秒计。建议每个镜头对应一个独立旁白块。
 
+对于动画或 3D 镜头，可在分镜镜头中填写结构化 `design` 规格（写代码前先锁定量化视觉蓝图）：包含 `medium`（`three-js`、`canvas-2d`、`svg-dom`、`hybrid-2d3d`、`carto-2d`、`stage-25d`、`glb-3d`、`blender`）、`composition`（焦点坐标 `focalPoint: [0..1, 0..0.82]` 与至少 2 层 `depthLayers`）、`heroParts`（至少 3 项，覆盖主形体/二级结构/三级微细节）、`materials` 与可选 `lighting`。填写时由 G3 与 `plan_production` 同步校验。
+
 产品和技术题材的 G0 必须指定 `keyQuestion` 与 `visualMode`。可先通过 `plan_story_brief` 的 `previewOnly: true` 检查缺项。`capture` 只允许采集镜头；`mixed` 还要有解释动画；两者都要求非空的 `captureGoals` 字符串数组。`illustration` 不填采集目标。提交 G3 前按来源采集网页步骤、桌面步骤或连续录屏，核对画面与录音隐私。每个实操镜头在普通分镜字段之外填写 `captureId`（`gate_status.captures` 的唯一 `sceneId`）和 `captureGoal`（与 G0 某一项完全相同），`durationMs` 取清单值，步骤含停留，连续录屏取时间线时长。所有目标都须覆盖。替换已绑定帧会使 G3 和后续审批失效。仅动画镜头在审批后调用 `add_code_scene` 或 `add_preset_scene`，例如 `props: {"shotId":"s1"}`。
 
 ```json
@@ -81,7 +83,7 @@ G3 要用镜头或动作覆盖全部 cue。通常需有 establishing、medium、
 
 | 阶段 | 提交内容与条件 |
 | --- | --- |
-| G4 | G3 通过后可用 `render_scene_keyframes`。将短边至少 1080 px 的 `establishing.png`、`medium.png`、`close.png` 放入 `production/styleframes/`，提交 `{}` 并人工审看。 |
+| G4 | G3 通过后可用 `render_scene_keyframes`。将短边至少 1080 px 的 `establishing.png`、`medium.png`、`close.png` 放入 `production/styleframes/`。若分镜包含非纯录屏镜头（动画/3D/绘景），须随 `submit_gate_artifact` 提交 `clickvideo.lookdev/1` 视觉工程蓝图（落盘为 `production/lookdev.json`）并人工审看；纯录屏工程提交 `{}` 即可。 |
 | G5 | 准备 `production/animatic.mp4`，短边 540 px，30 fps，含音轨，音视频及时长与分镜的允许误差为 200 ms。提交 `{}`，目标时长超过 90 秒时需人工审批。 |
 | G6 | 提交 `{}`，检查分镜顺序与时长。录制步骤核对绑定 ID、状态与帧解码；代码或预设镜头核对分镜注入与预检指纹。支持已绑定的原生连续录屏（`video-clip` 且带 `eventsSrc`），要核验原片与事件文件；不能以任意视频替代实录。 |
 | G7 | 在 G6 通过后执行 `audit_production`。核对采样与缺项，按下节说明将返回的 `report` 作为 `submit_gate_artifact` 的 `artifact` 提交。 |
@@ -90,6 +92,18 @@ G3 要用镜头或动作覆盖全部 cue。通常需有 establishing、medium、
 使用 `render_video` 默认输出路径，或指定工程 `exports/` 直属目录下的新 MP4 文件名。用户审看并同意后，调用 `approve_gate`，在普通审批字段之外附带 `gate: G8` 和本次结果的 `production.renderHash` 作为 `renderHash`。仅最新匹配的候选文件可以发布，`gate_status.released` 标识具体文件。删除或替换该文件后再次查询会看到 G8 失效。
 
 `draft` 工程仅跳过 G4、G5，渲染带 DRAFT 标记，不可发布。编码器 `preset: draft` 不改变制片策略。`force: true` 或 CLI `--force` 会记录 `production/audit.log` 并写入 UNREVIEWED 角标，不能用于审批。命令行用 `node packages/engine/cli.mjs gate-status <工程目录>` 查询，提交和审批使用 MCP。
+
+## G4 视觉工程蓝图（`clickvideo.lookdev/1`）
+
+为了避免模糊提示词直接产出粗糙的 2D/3D 场景，`strict` 模式下凡分镜含自绘动画或 3D 镜头，G4 除检查 3 张 1080p 样帧外，还会机审并哈希绑定 `production/lookdev.json`（修改文件会自动使 G4 及后续门禁失效）：
+
+- `mediums`：非空媒介数组，且必须覆盖 G3 各镜头声明的 `design.medium`。
+- `palette`：`ground`、`surface`、`ink`、`accent` 四项非空色值，可选 `maxAccents`（1 或 2）。
+- `camera`：`lensFovDeg` 落在 `[10, 75]` 度、`focalAnchor` 位于字幕安全区上方（`y <= 0.82`）、至少 2 个不同 `depthPlanes`。
+- `lighting`：完整声明 `key`、`fill`、`rim` 与 `shadowModel`（含接触影/投影模型）。
+- `materials`：至少 2 组材质 `{ name, finish, roughness, metalness, texture }`，且存在真实表面反差（`roughness` 差 `>= 0.15`、`metalness` 差 `>= 0.25` 或不同 `finish`）。
+- `detailHierarchy`：`primary`、`secondary`、`tertiary` 三级结构拆解均非空。
+- `styleframeChecks`：对 `establishing`、`medium`、`close` 三张样帧逐一核对 `silhouette`、`materialContrast`、`lightingDepth`、`contactGrounding`、`safeZones` 五项工艺维度并附非空 `notes`。
 
 ## G7 实测与外部补测
 
@@ -124,11 +138,29 @@ G3 要用镜头或动作覆盖全部 cue。通常需有 establishing、medium、
 - G7 抽样可能遗漏帧间问题。录屏、画布、图片内文字和无法确定背景的对比度可能需要补测。文件摘要核验完整性和构建关联，无法证明测量者身份或仪器来源。G8 校验评分和文件关联，不验证审读人身份。不得用测试夹具代替真实验收。
 - 题材包目前提供声明和静态检查。完整历史字体与样式、地形和逐帧自动质检仍属于后续工作。
 
-## 离线地图
+## 按需离线地图与项目资产
 
-场景模块从 `cv/carto` 导入 `loadGeoPack` 和 `createCartoStage`。在 `init` 使用 `const pack = await loadGeoPack('southwest-china')`，再用 `stage = createCartoStage(canvas, { pack, gazetteer: props.gazetteer })` 创建地图。`stage.rivers({ emphasize: ['Wu'] })` 按数据源名称强调河流。`stage.addRoute({ id: 'tour', waypoints: ['a','b'], durationMs: 3000 })` 使用地名库中的 ID。每帧调用 `stage.render(view, timeMs)`；`stage.resolveTarget('tour.head', timeMs)` 返回当前位置。
+为保持核心仓库轻便，ClickVideo **不内置**特定区域的地理数据或业务 3D 模型；具体视频有地理或自定义建模需求时，再按作者选题为该工程单独准备，放在工程 `assets/geo/<id>/` 或 `assets/models/` 下，并用 `list_project_assets`（支持 `kind: "geo" | "model"`）与 `document_project_asset` 登记来源与授权。
 
-内置包只包含 13 个现代概化水系要素，没有单独标注的赤水河，不能用作历史河道精度证明。重建方法见 [数据来源](../packages/visual-skills/geo/southwest-china/ATTRIBUTION.md)。
+场景模块从 `cv/carto` 导入 `loadGeoPack` 和 `createCartoStage`。在 `init` 中按项目加载地理包、任意 `.geojson` 文件或直接传入内存 `FeatureCollection`：
+
+```js
+const pack = await loadGeoPack('my-region', { context }); // 读取 <projectDir>/assets/geo/my-region/pack.json
+const stage = createCartoStage(canvas, { pack, gazetteer: props.gazetteer });
+stage.rivers({ emphasize: ['North Stream'] });
+stage.setLayerStyle('terrain', { fill: 'rgba(136,120,92,0.16)', stroke: '#78684e' });
+stage.addRoute({ id: 'tour', waypoints: ['a', 'b'], durationMs: 3000 });
+```
+
+每帧调用 `stage.render(view, timeMs)`；`stage.resolveTarget('tour.head', timeMs)` 返回当前位置。支持 `lcc`（区域兰伯特等角圆锥）与 `equirectangular`（跨赤道/大尺度）投影，支持多层面/线/点（如 `land`、`terrain`、`coastlines`、`contours`、`borders`、`roads`、`rivers`、`places`）。
+
+按需裁剪外部 GeoJSON 到工程目录可使用通用脚本：
+
+```bash
+node scripts/geo/build-geo-pack.mjs --input raw.geojson --out <projectDir>/assets/geo/<id> --id <id> --bbox <west,south,east,north> --layer rivers --source <url> --license <spdx>
+```
+
+对同一 `--out` 目录多次运行不同 `--layer` 即可合成多层地理包并自动写入 SHA-256 校验摘要。场景内联 `assets` 也支持 `.json`、`.geojson`、`.svg` 与 `.glb`。
 
 ## 镜头与标签
 

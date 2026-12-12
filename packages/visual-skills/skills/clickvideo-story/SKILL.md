@@ -34,6 +34,17 @@ For v6 follow `clickvideo-workflow` first. Preview `plan_story_brief` with `prev
    - Include a restrained top-right chapter indicator (`02 / 05 · 章节短标`) across main acts so viewers sense crisp forward momentum.
 4. **Target Sweet Spot**: Tighten copy to `~90–115s` high-density storytelling (cut filler transitions; every sentence drives a visible state change).
 
+## Qwen-Audio-3.1 Voice Casting & Multi-Character Role-Play
+Call `get_user_presets` to inspect `ttsCatalog` before casting voices.
+- **Model Default & Compatibility**: Default to **`qwen-audio-3.1-tts-flash`** (full magnetic/child/roleplay/dialect catalog, fast, supports `instruction` + `languageHints` + SSML + native word timestamps). Switch to **`qwen-audio-3.1-tts-plus`** only when explicitly requesting flagship fidelity, and ONLY with its 4 official flagship voices (`xunanchuan_v3.1`, `longanlingxin_v3.1`, `longanhuan_v3.1`, `longanfengyue_v3.1`) or custom plus-cloned voices (mixing flash-only voices on `plus` fails with Bailian error 411).
+- **Curated Voice Picks**:
+  - **Magnetic Male**: `xunanchuan_v3.1` (default, 许南川 — magnetic sincere storyteller, flash & plus + dialects), `longshu_v3.1` (龙书 — calm magnetic broadcast), `longxiaocheng_v3.1` (龙小诚 — deep magnetic bass), `longtian_v3.1` (龙天 — magnetic rational), `longsanshu_v3.1` (龙三叔 — steady textured audiobook).
+  - **Magnetic / Textured Female**: `xuyanchu_v3.1` (许言初 — calm magnetic), `longxiaobai_v3.1` (龙小白 — magnetic textured), `longyue_v3.1` (龙悦 — warm magnetic), `baianran_v3.1` (白安然 — deep breathy cinema narrator), `loongbella_v3.1` (Bella — sharp magnetic bilingual ZH/EN), `longanlingxin_v3.1` (龙安灵心 — gentle, flash & plus).
+  - **Child Voices (all 6)**: `longke_v3.1` (懵懂童声), `longjielidou_v3.1` (天真男童), `longniuniu_v3.1` (阳光男童), `longshanshan_v3.1` (戏剧童声), `longling_v3.1` (稚气女童), `longpaopao_v3.1` (飞天泡泡女童).
+  - **Role-Play & Character**: `libai_v3.1` (古代诗仙), `longanyuanfei_v3.1` (高傲妃子音), `longhuohuo_v3.1` (顽皮少年), `longlaotie_v3.1` (东北直率), `longanchong_v3.1` (激情带货).
+- **Multi-Character Casting**: Define `cast: [{ id, name, voice, model?, rolePreset?, instructions?, languageHints?, speed? }]` in `set_script_blocks` (or `synthesize_voiceover`), then bind each block via `speaker` plus optional line-specific `instructions` / `rolePreset` / `languageHints`. When using `languageHints` (e.g. `["zh-sh"]`, `["zh-yue"]`, `["zh-ne"]`, `["ja"]`), pass ONE code at a time and do NOT repeat the dialect name inside `instructions`.
+- **Cinema Subtitles for Dialogue**: Captions retain `speaker` / `speakerName` metadata and stay clean film subtitles by default (`showSpeakerLabel: false`); only enable `set_caption_style({ showSpeakerLabel: true })` when multi-character dialogue needs explicit name prefixes.
+
 ## Progressive References
 - `references/analogy-cookbook.md` — Concrete everyday physical metaphors for networking, security, AI, databases, and compilers.
 - `references/jargon-banlist.md` — Terms forbidden to appear naked in `general-public` mode and their plain-language replacements.

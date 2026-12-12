@@ -65,7 +65,7 @@ claude mcp add clickdemo -- node /ABSOLUTE/PATH/TO/click-demo-ext/mcp/server.mjs
 | `set_highlight_style` | Configure target highlight box `style` (`halo`, `brackets`, `lift`, `outline`, `none`), accent color, stroke width, padding, corner radius, pulse, and spotlight dimming |
 | `set_aspect_ratio` | Set output canvas framing ratio (`auto`, `16:9`, `9:16`, `1:1`, `4:3`) for widescreen, square, or vertical social players |
 | `set_motion_preset` | Switch choreography template (`apple-keynote`, `snappy-saas`, `cinematic`, `tutorial-calm`, `punchy-social`), global speed (`0.5–2.0×`), easing, pull-out duration |
-| `set_caption_style` | Full subtitle layout: `position` (`bottom-center`, `top-center`, corners, `custom` X/Y%), `fontSize` (`12–28px`), `fontWeight`, `textColor`, `bgColor`, `bgOpacity`, `radius`, `maxWidth`, `animation` |
+| `set_caption_style` | Full subtitle layout & typography: `template` (`cinema-subtitle`, `editorial-serif`, `editorial-kai`, `broadcast-bold`, `apple-glass`, etc.), `fontPreset`, `syncMode` (`phrase-calm`, `smooth-sweep`, `off`), `colorScheme` (`auto`, `dark`, `light`), `lineBudget`, `showSpeakerLabel` (opt-in multi-character prefix), `position`, `fontSize`, `fontWeight`, colors & animation |
 | `set_callout_style` | Floating callout `style`, `placement` (`auto`, `top`, `bottom`, `left`, `right`), `theme` (`dark-glass`, `light-frosted`, `accent`), `fontSize`, `maxWidth`, `accentColor` |
 | `set_backdrop` | Wallpaper preset (`aurora`, `midnight`, `sunset`, `ocean`, `emerald`, `pearl`, `none`), padding, radius, shadow, macOS window chrome, spotlight dimming |
 | `set_title_cards` | Enable/edit Intro & Outro promo title cards + CTA link |
@@ -80,9 +80,9 @@ claude mcp add clickdemo -- node /ABSOLUTE/PATH/TO/click-demo-ext/mcp/server.mjs
 
 | Tools | Purpose |
 | --- | --- |
-| `get_user_presets`, `create_project` | Read public defaults; create an empty v4 workspace |
+| `get_user_presets`, `create_project` | Read public defaults + curated Qwen-Audio-3.1 voice/role-play catalog (`ttsCatalog`); create an empty v4 workspace |
 | `create_checkpoint`, `restore_checkpoint` | Keep a recoverable baseline and restore it as a new revision |
-| `set_script_blocks`, `synthesize_voiceover`, `transcribe_audio_track`, `set_bgm_and_sfx` | Scene-bound narration, incremental TTS, microphone/SRT/ASR captions and audio settings |
+| `set_script_blocks`, `synthesize_voiceover`, `transcribe_audio_track`, `set_bgm_and_sfx` | Scene-bound narration with project `cast` & per-block multi-character role-play (`speaker`, `voice`, `model`, `rolePreset`, `instructions`, `languageHints`, `enableSsml`), incremental Qwen-Audio-3.1 TTS, microphone/SRT/ASR captions and audio settings |
 | `plan_camera_clusters`, `update_input_step`, `set_webcam_layout` | Calm camera clusters, editable typing and independent camera layout |
 | `list_visual_skills`, `add_preset_scene`, `add_code_scene`, `render_scene_keyframes` | Offline preset/custom scenes with real three-frame preflight, reverse-seek validation and multimodal images |
 | `select_best_cover_frames`, `plan_cover_assets`, `compose_cover` | Redacted frame selection, native-agent image delegation/attachment and cover composition |

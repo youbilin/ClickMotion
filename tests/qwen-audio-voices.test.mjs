@@ -28,6 +28,7 @@ import { synthesizeVoiceover } from '../packages/engine/ai-router/tts.mjs';
 import { drawSkiaCaptions } from '../packages/engine/render/overlay-skia.mjs';
 import { pcmToWav } from '../packages/engine/render/media.mjs';
 import { DEFAULT_CONFIG, writeUserConfig } from '../packages/engine/config/index.mjs';
+import { startBridge } from '../packages/engine/bridge/index.mjs';
 import { handleV2Tool } from '../mcp/v2-tools.mjs';
 
 const engineRequire = createRequire(new URL('../packages/engine/package.json', import.meta.url));
@@ -373,4 +374,40 @@ test('MCP get_user_presets exposes curated Qwen-Audio-3.1 ttsCatalog without sec
   assert.ok(res.ttsCatalog.voices.some((v) => v.category === 'child'));
   assert.ok(res.ttsCatalog.rolePresets.length >= 12);
   assert.ok(!JSON.stringify(res).includes('secretRef'));
+});
+
+test('Bridge exposes GET /v1/settings/tts-voices catalog and forwards voice/model overrides on POST /v1/settings/tts-test', async (t) => {
+  const root = tempDir(t, 'cv-bridge-tts-');
+  const configDir = join(root, 'private');
+  const workspaceDir = join(root, 'workspace');
+  const bridge = await startBridge({ port: 0, configDir, workspaceDir });
+  t.after(() => bridge.close());
+
+  const url = `http://127.0.0.1:${bridge.runtime.port}`;
+  const headers = { Authorization: `Bearer ${bridge.runtime.token}`, 'Content-Type': 'application/json' };
+
+  const catalogRes = await fetch(`${url}/v1/settings/tts-voices`, { headers });
+  assert.equal(catalogRes.status, 200);
+  const catalog = await catalogRes.json();
+  assert.equal(catalog.defaultModel, 'qwen-audio-3.1-tts-flash');
+  assert.equal(catalog.defaultVoice, 'xunanchuan_v3.1');
+  assert.equal(catalog.categories.length, 5);
+  assert.equal(catalog.voices.filter((v) => v.category === 'child').length, 6);
+  assert.ok(catalog.rolePresets.some((r) => r.id === 'magnetic-documentary'));
+
+  // Bridge tts-test accepts custom model/voice overrides and surfaces clear error before hitting network when plus+flash conflict occurs
+  writeUserConfig({
+    providers: {
+      dashscope: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', secretRef: '' },
+      tts: { activeProvider: 'dashscope-tts', dashscopeTts: { useSharedDashScope: true } },
+    },
+  }, { configDir });
+  const testRes = await fetch(`${url}/v1/settings/tts-test`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model: 'qwen-audio-3.1-tts-plus', voice: 'longke_v3.1', text: '试听冲突检测' }),
+  });
+  assert.equal(testRes.status, 400);
+  const testErr = await testRes.json();
+  assert.ok(/API Key|only supports qwen-audio-3\.1-tts-flash/i.test(testErr.error || ''));
 });

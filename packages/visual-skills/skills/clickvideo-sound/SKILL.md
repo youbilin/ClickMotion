@@ -14,7 +14,8 @@ description: ClickVideo v4 Score Engine, musical in-key transition SFX, local BG
    - `climax`: heightened pads + bells + chord stabs;
    - `outro`: strips heavy drums for a warm, breathing close.
 3. **Retire White-Noise Whooshes**: Default to `transitionSfxMode: 'musical-restrained'`. Pitched in-key cues (`swell`, `bloom`, `glide`, `harp`, `hatRoll`, `glitch`) automatically transpose to the active bar's chord. Keep ~40–50% of ordinary cuts silent, cap `impact` at `maxImpacts: 4`, and never repeat identical transition SFX back-to-back.
-4. **Always Audit Audio**: Run `audit_project_audio` and inspect LUFS (`[-16, -12]`), True Peak (`<= -0.5 dBTP`), Voice-to-BGM SNR (`>= 7 dB`), `lead` vs `deep-dive` dB delta, and the annotated spectrogram PNG.
+4. **Voice Casting & Role-Play (`Qwen-Audio-3.1`)**: Prefer `qwen-audio-3.1-tts-flash` with curated magnetic male (`xunanchuan_v3.1`, `longshu_v3.1`, `longxiaocheng_v3.1`), magnetic female (`xuyanchu_v3.1`, `baianran_v3.1`, `longxiaobai_v3.1`, `loongbella_v3.1`), child (`longjielidou_v3.1`, `longniuniu_v3.1`, `longke_v3.1`, `longling_v3.1`), or character voices (`libai_v3.1`, `longanyuanfei_v3.1`, `longhuohuo_v3.1`). Use `script.cast` + per-block `speaker` / `rolePreset` / `instructions` / `languageHints` for multi-character scenes (only use `qwen-audio-3.1-tts-plus` with its 4 flagship voices).
+5. **Always Audit Audio**: Run `audit_project_audio` and inspect LUFS (`[-16, -12]`), True Peak (`<= -0.5 dBTP`), Voice-to-BGM SNR (`>= 7 dB`), `lead` vs `deep-dive` dB delta, and the annotated spectrogram PNG.
 
 ## Progressive References
 - `references/score-arrangement.md` — All 9 style musical presets & section energy guide.

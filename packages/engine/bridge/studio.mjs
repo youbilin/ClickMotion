@@ -23,6 +23,7 @@ import { MODNET, ensureModel } from '../models.mjs';
 import { ensureSenseVoice, SENSEVOICE } from '../ai-router/asr.mjs';
 import { articlePackage } from '../render/deliverables.mjs';
 import { synthesizeText } from '../ai-router/tts.mjs';
+import { getDashScopeVoiceCatalog } from '../ai-router/dashscope-voices.mjs';
 import { attachDubbingTake } from '../dubbing.mjs';
 import { exportInteractiveHtml } from '../../core/html-exporter.js';
 import { auditSceneMotion, openStage } from '../render/stage-composer.mjs';
@@ -110,7 +111,34 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
       res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'private, max-age=120', 'X-Content-Type-Options': 'nosniff' });
       res.end(readFileSync(resolved.filePath)); return true;
     }
-    if (url.pathname === '/v1/settings/tts-test' && req.method === 'POST') { const input = await body(req), dir = join(configDir, 'preview-storage'); mkdirSync(dir, { recursive: true }); const result = await synthesizeText(dir, String(input.text || '现在开始，用清晰的讲解展示你的作品。').slice(0, 300), { configDir }); send(res, 200, { durationMs: result.durationMs, audio: `data:audio/wav;base64,${readFileSync(resolveProjectAsset(dir, result.src)).toString('base64')}` }); return true; }
+    if (url.pathname === '/v1/settings/tts-voices' && req.method === 'GET') {
+      send(res, 200, getDashScopeVoiceCatalog()); return true;
+    }
+    if (url.pathname === '/v1/settings/tts-test' && req.method === 'POST') {
+      const input = await body(req), dir = join(configDir, 'preview-storage'); mkdirSync(dir, { recursive: true });
+      const opts = {
+        configDir,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.voice ? { voice: input.voice } : {}),
+        ...(input.rolePreset !== undefined ? { rolePreset: input.rolePreset } : {}),
+        ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+        ...(input.languageHints !== undefined ? { languageHints: input.languageHints } : {}),
+        ...(input.speed !== undefined ? { speed: Number(input.speed) } : {}),
+        ...(input.enableSsml !== undefined ? { enableSsml: Boolean(input.enableSsml) } : {}),
+      };
+      const result = await synthesizeText(dir, String(input.text || '你好，欢迎体验富有磁性的自然语音演播。').slice(0, 300), opts);
+      const ext = extname(result.src).toLowerCase();
+      const mime = ext === '.mp3' ? 'audio/mpeg' : ext === '.ogg' ? 'audio/ogg' : 'audio/wav';
+      send(res, 200, {
+        durationMs: result.durationMs,
+        voice: result.voice || '',
+        model: result.model || '',
+        rolePreset: result.rolePreset || '',
+        audio: `data:${mime};base64,${readFileSync(resolveProjectAsset(dir, result.src)).toString('base64')}`,
+      });
+      return true;
+    }
     if (url.pathname === '/v1/settings/models' && req.method === 'GET') { send(res, 200, { models: [{ id: MODNET.id, name: '人像抠图 MODNet', size: MODNET.size, installed: existsSync(join(configDir, 'models', MODNET.filename)) }, { id: SENSEVOICE.id, name: 'SenseVoice 离线字幕', installed: existsSync(join(configDir, 'models', SENSEVOICE.id, 'model.int8.onnx')) }] }); return true; }
     if (url.pathname === '/v1/settings/models' && req.method === 'POST') { const input = await body(req); if (input.id === MODNET.id) await ensureModel(MODNET, { configDir }); else if (input.id === SENSEVOICE.id) await ensureSenseVoice({ configDir }); else throw new Error('Unknown model.'); send(res, 200, { ok: true }); return true; }
     if (url.pathname === '/v1/settings/portraits' && req.method === 'GET') { send(res, 200, { portraits: readUserConfig(configDir).stylePresets.brandKit.portraitLibrary }); return true; }

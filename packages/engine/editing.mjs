@@ -23,7 +23,18 @@ export function setScriptBlocks(projectPath, options = {}) {
       if (seen.has(id)) throw new Error('Script block IDs must be unique.'); seen.add(id);
       return { ...old.get(id), ...block, id };
     });
-    project.script = normalizeScript({ ...project.script, ...options.script, blocks: options.merge ? [
+    const incomingCast = Array.isArray(options.cast) ? options.cast : (Array.isArray(options.script?.cast) ? options.script.cast : null);
+    let nextCast = project.script.cast;
+    if (incomingCast) {
+      if (options.merge && Array.isArray(project.script.cast)) {
+        const merged = new Map(project.script.cast.map((member) => [member.id, member]));
+        for (const member of incomingCast) if (member && typeof member === 'object') merged.set(member.id || '', member);
+        nextCast = [...merged.values()];
+      } else {
+        nextCast = incomingCast;
+      }
+    }
+    project.script = normalizeScript({ ...project.script, ...options.script, ...(nextCast ? { cast: nextCast } : {}), blocks: options.merge ? [
       ...project.script.blocks.filter((block) => !seen.has(block.id)), ...blocks,
     ] : blocks });
   });

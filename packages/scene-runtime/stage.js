@@ -450,6 +450,9 @@ function drawCaptions(timeMs, state) {
   captions.style.bottom = showTop ? '' : '6.0%';
 
   let activeWord = null;
+  const speakerPrefix = style.showSpeakerLabel && (cue.speakerName || cue.speaker)
+    ? `${cue.speakerName || cue.speaker}：`
+    : '';
   const lines = formatCaptionLines(cue.words || [], {
     aspectRatio: project.canvas?.aspectRatio,
     width,
@@ -473,9 +476,16 @@ function drawCaptions(timeMs, state) {
       const dimInk = lightGround ? 'rgba(26, 30, 36, 0.48)' : 'rgba(250, 247, 240, 0.52)';
       lineEl.classList.add('caption-sweep');
       lineEl.style.backgroundImage = `linear-gradient(90deg, ${baseInk} 0%, ${accent} ${sweepPct}%, ${dimInk} ${featherPct}%, ${dimInk} 100%)`;
-      lineEl.textContent = lineWords.map((t) => t.renderedText).join('');
+      lineEl.textContent = `${lineIdx === 0 ? speakerPrefix : ''}${lineWords.map((t) => t.renderedText).join('')}`;
     } else {
       // Default `phrase-calm` & `off`: rock-steady cinema typography, ZERO per-word flicker or bounce!
+      if (lineIdx === 0 && speakerPrefix) {
+        const speakerEl = document.createElement('span');
+        speakerEl.className = 'caption-word caption-speaker';
+        speakerEl.textContent = speakerPrefix;
+        speakerEl.style.color = accent;
+        lineEl.append(speakerEl);
+      }
       for (const word of lineWords) {
         const span = document.createElement('span');
         span.className = `caption-word${word.emphasis ? ' emphasis' : ''}`;
@@ -491,7 +501,7 @@ function drawCaptions(timeMs, state) {
   }
 
   if (!lines.length && cue.text) {
-    block.textContent = String(cue.text).replace(/[，、；：,;。]+$/u, '');
+    block.textContent = `${speakerPrefix}${String(cue.text).replace(/[，、；：,;。]+$/u, '')}`;
   }
   if (tpl === 'dual-lang' && cue.translation) {
     const translation = document.createElement('span');

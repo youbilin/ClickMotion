@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { createProject } from '../../core/model.js';
+import { createProject, normalizeCastMember, normalizeScript } from '../../core/model.js';
 import { buildTimeline } from '../../core/motion-engine.js';
 import { alignKnownScript, applyEmphasisToWords, captionsForVoiceover, parseNarrationMarkup, parseSubtitles, rejoinSubwordsWithScript, resolveCuesFromWords, restorePunctuationFromScript, stripCueMarkup, stripEmphasisMarkup } from '../../core/captions.js';
 import { atomicWrite, readProject, resolveProjectAsset, writeAsset, writeProject } from '../workspace.mjs';
@@ -8,6 +8,7 @@ import { createSecretStore, readUserConfig, resolveDashScopeProfile, validatePro
 import { decodeAudio, pcmToWav, probeMedia, runMediaCommand } from '../render/media.mjs';
 import { synthesizeEdge } from './edge-tts.mjs';
 import { isDashScopeUrl, stripSpeechControlTags, synthesizeDashScope } from './dashscope-tts.mjs';
+import { getDashScopeRolePreset, normalizeLanguageHints } from './dashscope-voices.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const pending = new Map();
@@ -36,9 +37,81 @@ function settings(config, options) {
   const rawBase = provider === 'openai-compatible' ? config.providers.tts.openaiCompatible
     : provider === 'dashscope-tts' ? resolveDashScopeProfile(config, config.providers.tts.dashscopeTts)
     : provider === 'custom-script' ? config.providers.tts.customScript : config.providers.tts.edgeTts;
-  return { ...rawBase, provider, voice: options.voice || rawBase.voice, speed: options.speed ?? rawBase.speed ?? (1 + (parseInt(rawBase.rate) || 0) / 100),
-    pitch: options.pitch || rawBase.pitch || '+0Hz', instructions: options.instructions ?? config.stylePresets.ttsStylePrompt ?? '',
-    baseUrl: provider === 'openai-compatible' || provider === 'dashscope-tts' ? validateProviderUrl(rawBase.baseUrl) : '', extraBody: rawBase.extraBody || {}, extraHeaders: rawBase.extraHeaders || {} };
+  const isDashScope = provider === 'dashscope-tts' || (provider === 'openai-compatible' && isDashScopeUrl(rawBase.baseUrl));
+  const rolePreset = options.rolePreset ?? rawBase.rolePreset ?? '';
+  const preset = isDashScope && rolePreset ? getDashScopeRolePreset(rolePreset) : null;
+  const voice = options.voice || (options.rolePreset && preset?.defaultVoice ? preset.defaultVoice : '') || rawBase.voice;
+  const model = options.model || rawBase.model;
+  const languageHints = normalizeLanguageHints(options.languageHints !== undefined ? options.languageHints : (rawBase.languageHints || []));
+  const enableSsml = Boolean(options.enableSsml ?? rawBase.enableSsml);
+  return {
+    ...rawBase,
+    provider,
+    model,
+    voice,
+    rolePreset,
+    languageHints,
+    enableSsml,
+    speed: options.speed ?? rawBase.speed ?? (1 + (parseInt(rawBase.rate) || 0) / 100),
+    pitch: options.pitch || rawBase.pitch || '+0Hz',
+    instructions: options.instructions ?? config.stylePresets.ttsStylePrompt ?? '',
+    baseUrl: provider === 'openai-compatible' || provider === 'dashscope-tts' ? validateProviderUrl(rawBase.baseUrl) : '',
+    extraBody: rawBase.extraBody || {},
+    extraHeaders: rawBase.extraHeaders || {},
+  };
+}
+
+/** Resolve per-block character cast, role preset, voice, model, instruction, and dialect settings. */
+export function resolveBlockVoiceOptions(block, castMap, options = {}, { provider = '' } = {}) {
+  const member = block?.speaker ? castMap.get(block.speaker) || null : null;
+  if (block?.speaker && !member && !block.voice && !block.rolePreset) {
+    throw new Error(`Unknown speaker "${block.speaker}" on script block "${block.id}". Define it in script.cast or synthesize_voiceover.cast.`);
+  }
+  const isDashScope = provider === 'dashscope-tts';
+  const blockPreset = isDashScope && block?.rolePreset ? getDashScopeRolePreset(block.rolePreset) : null;
+  const memberPreset = isDashScope && member?.rolePreset ? getDashScopeRolePreset(member.rolePreset) : null;
+  const optionPreset = isDashScope && options.rolePreset ? getDashScopeRolePreset(options.rolePreset) : null;
+  const rolePreset = block?.rolePreset || member?.rolePreset || options.rolePreset || '';
+  const activePreset = blockPreset || memberPreset || optionPreset || null;
+
+  const voice = block?.voice
+    || (block?.rolePreset && blockPreset?.defaultVoice ? blockPreset.defaultVoice : '')
+    || member?.voice
+    || (member?.rolePreset && memberPreset?.defaultVoice ? memberPreset.defaultVoice : '')
+    || options.voice
+    || (options.rolePreset && optionPreset?.defaultVoice ? optionPreset.defaultVoice : '')
+    || undefined;
+  const model = block?.model || member?.model || options.model || undefined;
+
+  const baseInstructions = member?.instructions || options.instructions || '';
+  const blockInstructions = block?.instructions || '';
+  const instructions = baseInstructions && blockInstructions
+    ? (blockInstructions.includes(baseInstructions) ? blockInstructions : `${baseInstructions} ${blockInstructions}`)
+    : (blockInstructions || baseInstructions || undefined);
+
+  const languageHints = block?.languageHints?.length
+    ? block.languageHints
+    : (member?.languageHints?.length ? member.languageHints : options.languageHints);
+  const speed = block?.speed ?? member?.speed ?? options.speed ?? (activePreset?.defaultSpeed !== undefined ? activePreset.defaultSpeed : undefined);
+  const pitch = block?.pitch ?? member?.pitch ?? options.pitch;
+  const enableSsml = block?.enableSsml ?? member?.enableSsml ?? options.enableSsml;
+
+  return {
+    blockOptions: {
+      ...options,
+      ...(voice ? { voice } : {}),
+      ...(model ? { model } : {}),
+      ...(rolePreset ? { rolePreset } : {}),
+      ...(instructions !== undefined ? { instructions } : {}),
+      ...(languageHints !== undefined ? { languageHints } : {}),
+      ...(speed !== undefined ? { speed } : {}),
+      ...(pitch !== undefined ? { pitch } : {}),
+      ...(enableSsml !== undefined ? { enableSsml } : {}),
+    },
+    speaker: block?.speaker || '',
+    speakerName: member?.name || '',
+    rolePreset,
+  };
 }
 
 export async function requestCompatibleSpeech(text, profile, { secretStore, signal, fetchImpl = fetch } = {}) {
@@ -70,7 +143,8 @@ async function providerRequest(text, profile, options) {
     const apiKey = await options.secretStore?.get(profile.secretRef);
     return synthesizeDashScope(text, { ...options, apiKey, baseUrl: profile.baseUrl, model: profile.model, voice: profile.voice,
       speed: profile.speed, pitch: profile.pitch, format: profile.format || 'mp3', sampleRate: profile.sampleRate || 24000,
-      instructions: profile.instructions, extraBody: profile.extraBody, extraHeaders: profile.extraHeaders });
+      rolePreset: profile.rolePreset, instructions: profile.instructions, languageHints: profile.languageHints, enableSsml: profile.enableSsml,
+      extraBody: profile.extraBody, extraHeaders: profile.extraHeaders });
   }
   if (profile.provider === 'openai-compatible') return requestCompatibleSpeech(text, profile, options);
   if (profile.provider === 'edge-tts-builtin') return synthesizeEdge(text, { ...options, voice: profile.voice,
@@ -103,7 +177,7 @@ export async function synthesizeText(projectDir, text, options = {}) {
   const parsedCues = parseNarrationMarkup(stripSpeechControlTags(normalized)).cues;
   const normalizedWithoutCues = stripCueMarkup(normalized);
   if (!normalizedWithoutCues) throw new Error('Narration text is empty.');
-  const cacheKey = hash(JSON.stringify(canonical({ ...profile, secretRef: undefined, text: normalized, cacheVersion: 5 })));
+  const cacheKey = hash(JSON.stringify(canonical({ ...profile, secretRef: undefined, text: normalized, cacheVersion: 6 })));
   const manifestSrc = `audio/voice/cache_${cacheKey}.json`, manifestFile = resolveProjectAsset(projectDir, manifestSrc);
   if (existsSync(manifestFile)) {
     try {
@@ -156,7 +230,13 @@ export async function synthesizeText(projectDir, text, options = {}) {
     const cues = resolveCuesFromWords(parsedCues, words, measured.durationMs);
     const wordBytes = Buffer.from(JSON.stringify({ words, cues, alignment }));
     const wordsSrc = writeAsset(projectDir, 'audio/voice', wordBytes, 'json', `words_${cacheKey.slice(0, 16)}`);
-    const manifest = { src, wordsSrc, durationMs: measured.durationMs, provider: profile.provider, cacheKey: `sha256:${cacheKey}`, audioHash: hash(audio), wordsHash: hash(wordBytes) };
+    const manifest = {
+      src, wordsSrc, durationMs: measured.durationMs, provider: profile.provider,
+      ...(profile.voice ? { voice: profile.voice } : {}),
+      ...(profile.model ? { model: profile.model } : {}),
+      ...(profile.rolePreset ? { rolePreset: profile.rolePreset } : {}),
+      cacheKey: `sha256:${cacheKey}`, audioHash: hash(audio), wordsHash: hash(wordBytes),
+    };
     atomicWrite(manifestFile, JSON.stringify(manifest));
     return { ...manifest, words, cues, alignment, cacheHit: false };
   })();
@@ -197,6 +277,8 @@ export function alignProjectVoiceovers(input, wordMap = new Map()) {
         width: project.canvas?.width,
         height: project.canvas?.height,
         maxUnits: project.director?.captionStyle?.lineBudget,
+        speaker: voice.speaker,
+        speakerName: voice.speakerName,
       }));
       const block = project.script.blocks.find((item) => item.voiceoverId === voice.id || (voice.blockId && item.id === voice.blockId));
       const clipCues = Array.isArray(data.cues)
@@ -222,19 +304,37 @@ export function alignProjectVoiceovers(input, wordMap = new Map()) {
 
 export async function synthesizeVoiceover(projectPath, options = {}) {
   const { project, projectDir } = readProject(projectPath);
+  const config = options.config || readUserConfig(options.configDir);
+  const activeProvider = options.provider || config.providers.tts.activeProvider;
+  if (Array.isArray(options.cast) && options.cast.length) {
+    const mergedCast = new Map((project.script.cast || []).map((member) => [member.id, member]));
+    for (const raw of options.cast) {
+      if (!raw || typeof raw !== 'object') continue;
+      const member = normalizeCastMember(raw);
+      mergedCast.set(member.id, member);
+    }
+    project.script = normalizeScript({ ...project.script, cast: [...mergedCast.values()] });
+  }
+  const castMap = new Map((project.script.cast || []).map((member) => [member.id, member]));
   const blocks = project.script.blocks.filter((block) => block.text.trim() && (!options.blockIds || options.blockIds.includes(block.id)));
   if (blocks.some((block) => !project.tracks.visual.some((scene) => scene.id === block.sceneId))) throw new Error('Every script block must be bound to an existing scene.');
+  const resolvedBlocks = blocks.map((block) => resolveBlockVoiceOptions(block, castMap, { ...options, config }, { provider: activeProvider }));
   const results = new Array(blocks.length); let next = 0;
-  const worker = async () => { while (next < blocks.length) { const index = next++; results[index] = await synthesizeText(projectDir, blocks[index].text, options); options.onProgress?.({ done: results.filter(Boolean).length, total: blocks.length }); } };
+  const worker = async () => { while (next < blocks.length) { const index = next++; results[index] = await synthesizeText(projectDir, blocks[index].text, resolvedBlocks[index].blockOptions); options.onProgress?.({ done: results.filter(Boolean).length, total: blocks.length }); } };
   const work = await Promise.allSettled(Array.from({ length: Math.min(blocks.length, Math.max(1, Math.min(5, options.concurrency || 3))) }, worker));
   const failed = work.find((result) => result.status === 'rejected'); if (failed) throw failed.reason;
   const wordMap = new Map();
   for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i], result = results[i], id = block.voiceoverId || `vo_${block.id}`;
+    const block = blocks[i], resolved = resolvedBlocks[i], result = results[i], id = block.voiceoverId || `vo_${block.id}`;
     block.voiceoverId = id;
     project.tracks.audio.voiceovers = project.tracks.audio.voiceovers.filter((clip) => clip.id !== id);
     project.tracks.audio.voiceovers.push({ id, origin: 'tts', sceneId: block.sceneId, blockId: block.id, volume: 1,
       src: result.src, wordsSrc: result.wordsSrc, durationMs: result.durationMs, cacheKey: result.cacheKey, provider: result.provider,
+      ...(result.voice ? { voice: result.voice } : {}),
+      ...(result.model ? { model: result.model } : {}),
+      ...(resolved.speaker ? { speaker: resolved.speaker } : {}),
+      ...(resolved.speakerName ? { speakerName: resolved.speakerName } : {}),
+      ...(resolved.rolePreset ? { rolePreset: resolved.rolePreset } : {}),
       ...(result.cues?.length ? { cues: result.cues } : {}) });
     wordMap.set(id, result);
   }
@@ -250,9 +350,12 @@ export async function synthesizeVoiceover(projectPath, options = {}) {
       width: aligned.canvas?.width,
       height: aligned.canvas?.height,
       maxUnits: aligned.director?.captionStyle?.lineBudget,
+      speaker: clip.speaker,
+      speakerName: clip.speakerName,
     }));
   }
   const saved = writeProject(projectDir, aligned, { expectedRevision: project.revision, updatedBy: options.updatedBy || 'tts' });
   return { projectId: saved.projectId, revision: saved.revision, synthesized: blocks.length, cacheHits: results.filter((result) => result.cacheHit).length,
-    durationMs: buildTimeline(saved).totalMs, voiceovers: saved.tracks.audio.voiceovers, alignment: [...new Set(results.map((result) => result.alignment))] };
+    durationMs: buildTimeline(saved).totalMs, voiceovers: saved.tracks.audio.voiceovers, alignment: [...new Set(results.map((result) => result.alignment))],
+    ...(saved.script.cast?.length ? { cast: saved.script.cast } : {}) };
 }

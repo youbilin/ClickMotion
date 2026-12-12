@@ -477,6 +477,7 @@ export function normalizeDirector(raw = null, { stageStyle = 'framed' } = {}) {
         ...(Number.isFinite(rawBudget) && rawBudget >= 6 && rawBudget <= 30 ? { lineBudget: Math.round(rawBudget) } : {}),
         accentColor: cleanColor(rawCs.accentColor, '#f5b841'),
         position: CAPTION_POSITIONS.includes(rawCs.position) ? rawCs.position : 'bottom-center',
+        showSpeakerLabel: rawCs.showSpeakerLabel === true,
       };
     })(),
     sfx: {

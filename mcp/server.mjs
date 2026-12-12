@@ -438,6 +438,7 @@ const LEGACY_TOOLS = [
         avoidUiTargets: { type: 'boolean' },
         fontFamily: { type: 'string' },
         wordFontSize: { type: 'integer', minimum: 16, maximum: 120 },
+        showSpeakerLabel: { type: 'boolean' },
       },
     },
   },
@@ -863,7 +864,8 @@ async function handleLegacyToolCall(name, args = {}) {
         ...(args.avoidUiTargets !== undefined ? { autoAvoidTarget: args.avoidUiTargets } : {}),
         ...(args.fontFamily !== undefined ? { fontFamily: args.fontFamily } : {}),
         ...(args.wordFontSize !== undefined ? { fontSize: args.wordFontSize } : {}),
-        ...(args.position !== undefined ? { position: args.position } : {}) };
+        ...(args.position !== undefined ? { position: args.position } : {}),
+        ...(args.showSpeakerLabel !== undefined ? { showSpeakerLabel: args.showSpeakerLabel } : {}) };
       session.director = normalizeDirector({ ...session.director, caption: cap, captionStyle }, { stageStyle: session.stageStyle });
       saveProject(project, session, frames);
       return textResult({ ok: true, caption: session.director.caption, captionStyle: session.director.captionStyle });

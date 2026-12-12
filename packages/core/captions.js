@@ -517,8 +517,12 @@ export function captionsForVoiceover(voiceover, words, {
   maxDurationMs = null,
   pauseGapMs = 240,
   alignment = 'provider',
+  speaker = '',
+  speakerName = '',
 } = {}) {
   if (!Array.isArray(words) || !words.length) return [];
+  const resolvedSpeaker = String(speaker || voiceover?.speaker || '').trim();
+  const resolvedSpeakerName = String(speakerName || voiceover?.speakerName || '').trim();
   const budget = captionLineBudget({ aspectRatio, width, height, lineBudget: maxUnits });
   const cueMaxUnits = maxUnits ?? budget.cueMaxUnits;
   const cueMaxWords = maxWords ?? budget.maxWords;
@@ -588,6 +592,8 @@ export function captionsForVoiceover(voiceover, words, {
         text,
         words: absolute,
         alignment,
+        ...(resolvedSpeaker ? { speaker: resolvedSpeaker } : {}),
+        ...(resolvedSpeakerName ? { speakerName: resolvedSpeakerName } : {}),
       });
     }
   }

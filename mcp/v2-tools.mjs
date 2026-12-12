@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { ART_DIRECTIONS, AUDIENCE_PROFILES, createProject, ENERGY_LEVELS, GROUND_VARIANTS, normalizeScoreConfig, SCENE_THEMES, TRANSITION_SFX, TRANSITION_TYPES } from '../packages/core/model.js';
 import { readProject, writeProject, createCheckpoint, restoreCheckpoint } from '../packages/engine/workspace.mjs';
 import { readUserConfig, getUserPresets } from '../packages/engine/config/index.mjs';
+import { getDashScopeVoiceCatalog } from '../packages/engine/ai-router/dashscope-voices.mjs';
 import { setScriptBlocks, setTeleprompterScript, planCameraClusters, updateInputStep, setWebcamLayout, setBgmAndSfx, dubbingStatus } from '../packages/engine/editing.mjs';
 import { listVisualSkills, addCodeSceneChecked, addPresetSceneChecked } from '../packages/engine/scenes.mjs';
 import { listAllStyleSkills, listBgmTracks, resolveStyleSkill } from '../packages/engine/assets-library.mjs';
@@ -25,7 +26,14 @@ const string = { type: 'string' }, boolean = { type: 'boolean' }, object = { typ
 const number = (minimum, maximum) => ({ type: 'number', minimum, maximum });
 const enumeration = (values) => ({ type: 'string', enum: values });
 const common = { projectPath: string, expectedRevision: { type: 'integer', minimum: 0 }, configDir: string };
-const block = { type: 'object', required: ['text'], properties: { id: string, sceneId: string, factRefs: { type: 'array', items: string }, beats: { type: 'array', items: object }, text: { ...string, maxLength: 16000 }, cueNote: string } };
+const languageHints = { type: 'array', maxItems: 1, items: string };
+const voiceFields = {
+  voice: string, model: string, rolePreset: string, instructions: { ...string, maxLength: 2000 },
+  languageHints, speed: number(0.5, 2), pitch: string, enableSsml: boolean,
+};
+const castMember = { type: 'object', required: ['id'], properties: { id: string, name: string, color: string, ...voiceFields } };
+const cast = { type: 'array', maxItems: 40, items: castMember };
+const block = { type: 'object', required: ['text'], properties: { id: string, sceneId: string, speaker: string, factRefs: { type: 'array', items: string }, beats: { type: 'array', items: object }, text: { ...string, maxLength: 16000 }, cueNote: string, ...voiceFields } };
 const blocks = { type: 'array', maxItems: 400, items: block };
 const cameraBlock = { type: 'object', required: ['startMs', 'endMs', 'keyframes'], properties: { id: string, startMs: number(0, 1800000), endMs: number(1, 1800000),
   keyframes: { type: 'array', minItems: 1, items: { type: 'object', properties: { timeMs: number(0, 1800000), fx: number(0, 1), fy: number(0, 1), scale: number(1, 2.6), easing: string } } } } };
@@ -94,14 +102,14 @@ export const V2_TOOLS = [
   tool('gate_status', 'Check gates and captures by kind: desktop or browser steps (including hold), continuous native recordings (timeline duration). Bind captureId=sceneId and G0 captureGoal. Review steps via get_step_screenshot and recordings in Studio.', {}, ['projectPath'], true),
   tool('submit_gate_artifact', 'Submit v6 gate JSON. G2 reads script blocks, G4 validates styleframes plus clickvideo.lookdev/1 blueprint for authored visuals ({} for pure capture), G5 reads animatic, G6 checks actual scenes.', { gate: enumeration(GATES), artifact: object }, ['projectPath','gate','artifact']),
   tool('approve_gate', 'Only after explicit user review: approve or reject a gate with a note. For G8 release supply renderHash from render_video.production.renderHash.', { gate: enumeration(GATES), confirmed: boolean, reject: boolean, note: string, renderHash: string }, ['projectPath','gate','confirmed','note','expectedRevision']),
-  tool('get_user_presets', 'Read public AI/style/brand defaults and credential availability. Secrets and secretRef are excluded.', {}, [], true),
+  tool('get_user_presets', 'Read public AI/style/brand defaults, credential availability, and the curated Qwen-Audio-3.1 voice & role-play preset catalog (magnetic male/female, child, roleplay, dialects). Secrets and secretRef are excluded.', {}, [], true),
   tool('create_project', 'Create a strict v6 production workspace (product-demo by default).', { ...production, workspaceDir: string, title: string, description: string,
     aspectRatio: enumeration(['16:9', '9:16', '3:4', '1:1', '4:3']), theme: enumeration(SCENE_THEMES), canvas: object }, []),
   tool('create_checkpoint', 'Snapshot the current project before a batch edit. Returns a checkpoint ID for restore_checkpoint.', { label: string }),
   tool('restore_checkpoint', 'Restore a checkpoint as a new revision while retaining the previous project and immutable media.', { checkpointId: string }, ['projectPath', 'checkpointId']),
-  tool('set_script_blocks', 'Bind narration and [pause] cues to visual scene IDs. Replace all blocks or merge by block ID; preserve recorded takes.', { blocks, merge: boolean, script: object }, ['projectPath', 'blocks']),
-  tool('synthesize_voiceover', 'Generate incremental cached TTS, measured durations and word captions through the configured provider (supports Bailian/DashScope expressive tags stripped from captions).', { blockIds: { type: 'array', items: string },
-    provider: enumeration(['dashscope-tts', 'openai-compatible', 'edge-tts-builtin', 'edge-tts-python', 'custom-script']), voice: string, speed: number(.5, 2), instructions: string, alignTimeline: boolean, concurrency: number(1, 5) }),
+  tool('set_script_blocks', 'Bind narration, [pause] cues, and optional multi-character role-play cast/speaker voice settings to visual scene IDs. Replace all blocks or merge by block ID; preserve recorded takes.', { blocks, cast, merge: boolean, script: object }, ['projectPath', 'blocks']),
+  tool('synthesize_voiceover', 'Generate incremental cached TTS (single narrator or multi-character cast/role-play per block), measured durations and word captions through the configured provider (supports Qwen-Audio-3.1 rolePreset, instruction, languageHints, SSML and expressive tags stripped from captions).', { blockIds: { type: 'array', items: string },
+    provider: enumeration(['dashscope-tts', 'openai-compatible', 'edge-tts-builtin', 'edge-tts-python', 'custom-script']), model: string, voice: string, rolePreset: string, speed: number(.5, 2), instructions: { ...string, maxLength: 2000 }, languageHints, enableSsml: boolean, cast, alignTimeline: boolean, concurrency: number(1, 5) }),
   tool('transcribe_audio_track', 'Generate word captions from a microphone/voice track using known-script VAD, native SenseVoice, Bailian/DashScope ASR, a compatible ASR API, or SRT/VTT. Explicit silence/retake cuts are reversible and synchronize picture/audio.', {
     trackId: string, audioPath: string, sceneId: string, script: string, provider: enumeration(['script-vad', 'sensevoice-onnx', 'dashscope-asr', 'openai-compatible']),
     subtitlePath: string, subtitles: string, preferScript: boolean, scriptAwareCorrection: boolean, removeSilence: boolean, removeRetakes: boolean, alignTimeline: boolean,
@@ -232,7 +240,7 @@ export async function handleV2Tool(name, args, context) {
   const path = args.projectPath && resolvePath(args.projectPath);
   if (path && !['create_project','init_production'].includes(name) && args.expectedRevision !== undefined && readProject(path).project.revision !== args.expectedRevision) throw new Error('The project changed. Reload before editing.');
   switch (name) {
-    case 'get_user_presets': return textResult(getUserPresets(configDir));
+    case 'get_user_presets': return textResult({ ...getUserPresets(configDir), ttsCatalog: getDashScopeVoiceCatalog() });
     case 'init_production': {
       const saved = initProduction(path, { creative: args.creative, genreId: args.genreId, mode: args.mode, title: args.title, canvas: args.canvas, expectedRevision: args.expectedRevision });
       return textResult({ ...gateStatus(path), projectPath: path, revision: saved.revision });

@@ -620,23 +620,89 @@ export function normalizeCanvas(raw = {}, viewport = {}) {
   };
 }
 
+function normalizeLanguageHintList(raw) {
+  const list = Array.isArray(raw) ? raw : (typeof raw === 'string' && raw.trim() ? [raw] : []);
+  for (const item of list) {
+    const code = String(item ?? '').trim().toLowerCase().slice(0, 24);
+    if (code && /^[a-z]{2,8}(?:-[a-z0-9]{2,8})?$/i.test(code)) return [code];
+  }
+  return [];
+}
+
+function normalizeVoiceFields(raw = {}) {
+  const out = {};
+  const voice = typeof raw.voice === 'string' ? raw.voice.trim().slice(0, 128) : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim().slice(0, 128) : '';
+  const rolePreset = typeof raw.rolePreset === 'string' ? raw.rolePreset.trim().slice(0, 64) : '';
+  const instructions = typeof raw.instructions === 'string' ? raw.instructions.trim().slice(0, 2000) : '';
+  const languageHints = normalizeLanguageHintList(raw.languageHints);
+  if (voice) out.voice = voice;
+  if (model) out.model = model;
+  if (rolePreset) out.rolePreset = rolePreset;
+  if (instructions) out.instructions = instructions;
+  if (languageHints.length) out.languageHints = languageHints;
+  if (raw.speed !== undefined && raw.speed !== null && Number.isFinite(Number(raw.speed))) {
+    out.speed = round(clamp(Number(raw.speed), 0.5, 2), 3);
+  }
+  if (raw.pitch !== undefined && raw.pitch !== null && raw.pitch !== '') {
+    if (typeof raw.pitch === 'string' && raw.pitch.trim()) out.pitch = raw.pitch.trim().slice(0, 24);
+    else if (Number.isFinite(Number(raw.pitch))) out.pitch = round(clamp(Number(raw.pitch), 0.5, 2), 3);
+  }
+  if (raw.enableSsml === true) out.enableSsml = true;
+  return out;
+}
+
+export function normalizeCastMember(raw = {}) {
+  const id = projectKey(raw?.id) || createId('spk');
+  const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 64) : id;
+  const color = typeof raw?.color === 'string' && SAFE_HEX_COLOR_RE.test(raw.color.trim())
+    ? raw.color.trim().toLowerCase()
+    : '';
+  return {
+    id,
+    name,
+    ...normalizeVoiceFields(raw),
+    ...(color ? { color } : {}),
+  };
+}
+
 export function normalizeScript(raw = {}) {
   const src = raw || {};
   const tele = src.teleprompter || {};
+  const castMap = new Map();
+  for (const member of (Array.isArray(src.cast) ? src.cast : []).slice(0, 40)) {
+    if (!member || typeof member !== 'object') continue;
+    const normalized = normalizeCastMember(member);
+    castMap.set(normalized.id, normalized);
+  }
+  const cast = [...castMap.values()];
   return {
     pacingMode: src.pacingMode === 'manual' ? 'manual' : 'audio-driven',
     gapBetweenBlocksMs: clamp(src.gapBetweenBlocksMs ?? 220, 0, 5000),
+    ...(cast.length ? { cast } : {}),
     teleprompter: {
       enabled: tele.enabled === true, dubbingMode: tele.dubbingMode === 'continuous' ? 'continuous' : 'scene-by-scene',
       fontSizePx: clamp(tele.fontSizePx ?? 28, 16, 72), scrollWpm: clamp(tele.scrollWpm ?? 180, 40, 450),
       mirrorText: tele.mirrorText === true, countdownSec: Math.round(clamp(tele.countdownSec ?? 3, 0, 10)),
     },
-    blocks: (Array.isArray(src.blocks) ? src.blocks : []).slice(0, 400).map((block) => ({
-      ...structuredClone(block), id: projectKey(block.id) || createId('blk'), sceneId: projectKey(block.sceneId),
-      text: String(block.text || '').slice(0, 16000), cueNote: String(block.cueNote || '').slice(0, 600),
-      dubbingStatus: ['pending', 'recorded', 'retaken'].includes(block.dubbingStatus) ? block.dubbingStatus : 'pending',
-      takes: (block.takes || []).map((take) => ({ ...take, audioSrc: safeAssetSource(take.audioSrc), webcamSrc: safeAssetSource(take.webcamSrc) })),
-    })),
+    blocks: (Array.isArray(src.blocks) ? src.blocks : []).slice(0, 400).map((block) => {
+      const cloned = structuredClone(block);
+      for (const field of ['speaker', 'voice', 'model', 'rolePreset', 'instructions', 'languageHints', 'speed', 'pitch', 'enableSsml']) {
+        delete cloned[field];
+      }
+      const speaker = projectKey(block.speaker);
+      return {
+        ...cloned,
+        id: projectKey(block.id) || createId('blk'),
+        sceneId: projectKey(block.sceneId),
+        text: String(block.text || '').slice(0, 16000),
+        cueNote: String(block.cueNote || '').slice(0, 600),
+        ...(speaker ? { speaker } : {}),
+        ...normalizeVoiceFields(block),
+        dubbingStatus: ['pending', 'recorded', 'retaken'].includes(block.dubbingStatus) ? block.dubbingStatus : 'pending',
+        takes: (block.takes || []).map((take) => ({ ...take, audioSrc: safeAssetSource(take.audioSrc), webcamSrc: safeAssetSource(take.webcamSrc) })),
+      };
+    }),
   };
 }
 

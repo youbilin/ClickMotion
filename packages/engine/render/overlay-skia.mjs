@@ -386,6 +386,9 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
 
   // Use shared single-line-first adaptive layout, wrapping only if still exceeding max canvas content width
   const maxContentW = Math.max(fontSize * 4, maxBoxWidth - padX * 2);
+  const speakerPrefix = style.showSpeakerLabel && (cue.speakerName || cue.speaker)
+    ? `${cue.speakerName || cue.speaker}：`
+    : '';
   const formattedLines = formatCaptionLines(words, {
     aspectRatio: project?.canvas?.aspectRatio,
     width,
@@ -393,6 +396,12 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
     maxUnits: style.lineBudget,
     stripTrailingPunct: true,
   });
+  if (speakerPrefix && formattedLines.length) {
+    formattedLines[0] = [
+      { word: speakerPrefix, displayWord: speakerPrefix, renderedText: speakerPrefix, startMs: cue.startMs, endMs: cue.startMs, emphasis: false, isSpeakerLabel: true },
+      ...formattedLines[0],
+    ];
+  }
 
   const lines = [];
   for (const group of formattedLines) {
@@ -530,10 +539,10 @@ export function drawSkiaCaptions(ctx, project, timeline, sourceTimeMs, state, wi
         ctx.shadowOffsetY = Math.max(1, refWidth / 1920);
       }
 
-      ctx.fillStyle = token.emphasis ? accent : baseInk;
+      ctx.fillStyle = (token.emphasis || token.isSpeakerLabel) ? accent : baseInk;
       ctx.fillText(token.text, cursorX, centerY);
 
-      if (token.emphasis) {
+      if (token.emphasis && !token.isSpeakerLabel) {
         const ulY = centerY + fontSize * 0.54;
         ctx.shadowBlur = 0;
         ctx.shadowOffsetY = 0;

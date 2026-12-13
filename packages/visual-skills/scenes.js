@@ -23,6 +23,11 @@ import { createScene as chartStory } from './scenes/chart-story/scene.js';
 import { createScene as timelineRoadmap } from './scenes/timeline-roadmap/scene.js';
 import { createScene as kineticHeadlineReel } from './scenes/kinetic-headline-reel/scene.js';
 import { createScene as uiCalloutTour } from './scenes/ui-callout-tour/scene.js';
+import { createScene as webInteractiveTour } from './scenes/web-interactive-tour/scene.js';
+import { createScene as webSplitMechanism } from './scenes/web-split-mechanism/scene.js';
+import { createScene as webEvidenceCards } from './scenes/web-evidence-cards/scene.js';
+import { createScene as chaosToOrderHook } from './scenes/chaos-to-order-hook/scene.js';
+import { createScene as codeDiffSpotlight } from './scenes/code-diff-spotlight/scene.js';
 
 const REGISTRY = {
   'hero-title': heroTitle,
@@ -45,6 +50,11 @@ const REGISTRY = {
   'timeline-roadmap': timelineRoadmap,
   'kinetic-headline-reel': kineticHeadlineReel,
   'ui-callout-tour': uiCalloutTour,
+  'web-interactive-tour': webInteractiveTour,
+  'web-split-mechanism': webSplitMechanism,
+  'web-evidence-cards': webEvidenceCards,
+  'chaos-to-order-hook': chaosToOrderHook,
+  'code-diff-spotlight': codeDiffSpotlight,
 };
 
 export const BUILTIN_SCENE_IDS = Object.freeze(Object.keys(REGISTRY));

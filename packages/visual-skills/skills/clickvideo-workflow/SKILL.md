@@ -21,7 +21,7 @@ Call `project_configure`:
 - Set `create: true`, `workspaceDir`, `title`, `genreId: 'tech-explainer'` (for mixed UI + mechanism explanations) or `'product-demo'`, `mode: 'streamlined'`.
 - Configure `aspectRatio: '16:9'`, `styleId` (inspect options first with `project_inspect(action='catalog', catalog='all')` if unsure), cinema captions, and Score Engine BGM (`score` / `bgmTrackId`) in the **same single call**.
 
-### Step B — Capture Real Semantic Webpage Packs (1–3 calls)
+### Step B — Capture Real Semantic Webpage Packs + Interactions (1–3 calls)
 Before filming any live site, probe selector reliability cleanly or pass precise CSS selectors into `web_capture`:
 ```json
 {
@@ -34,29 +34,38 @@ Before filming any live site, probe selector reliability cleanly or pass precise
   "colorScheme": "dark",
   "targets": [
     { "name": "hero", "selector": "...", "label": "项目主页", "crop": true },
-    { "name": "code", "selector": "...", "label": "目录结构", "crop": true }
+    { "name": "branch_btn", "selector": "#ref-picker", "label": "分支切换", "crop": false }
+  ],
+  "interactions": [
+    { "id": "open_branch", "kind": "click", "selector": "#ref-picker", "region": "branch_btn", "label": "点击切换分支", "waitMs": 300 }
   ]
 }
 ```
-- `1440x810@2x` (2880×1620) Retina PNGs + normalized `regions` + redacted element `crops` + optional smooth `scrollClip` MP4.
-- Inspect every captured PNG via `read_file` before writing scene code so camera coordinates match actual layout and typography.
+- `1440x810@2x` (2880×1620) Retina PNGs + normalized `regions` + `before/after` interaction states + redacted element `crops` + optional interactive/scroll `clip`.
+- For Chrome Extension or `flow`/`step` recordings, run `web_capture({ projectPath, action: "promote_steps" })` to convert legacy steps into V9 `captures` semantic packs automatically.
+- Inspect every captured PNG via `read_file` before finalizing scene timing.
 
 ### Step C — Story, Voiceover & Timeline Sync (1–2 calls)
 Write your narration blocks & `[cue:id]` timing anchors per `clickvideo-story`:
 - Chinese `general-public` scripts: **3.6–4.6 Chinese chars/sec**, plain everyday wording (avoid unexplained raw English acronyms like `PR`, `API`, `CI/CD`), `[cue:id]` at least every 4 seconds.
 - Call `voice_produce`: pass `blocks`, `cast`, `synthesize: true`, and `alignTimeline: true` (using `dashscope-tts` if configured in `presets` or `edge-tts-builtin`). It synthesizes cached audio, measures real durations, extracts `[cue:id]` timestamps (`meta.cues`), and aligns shot pacing automatically.
 
-### Step D — Author Hybrid Scenes Locally + Batch Upsert (1 call)
-Write clean ESM HTML scenes directly into `<projectDir>/scenes/*.html` using `cv/web-stage` and `cv/kit`:
-- Reference `<projectDir>/scenes/*.html` via `sourcePath` and attach `captureRefs: ['<packId>']` in a **single batched `scene_upsert`** call (`scenes: [...]`).
-- `scene_upsert` copies scenes locally, enforces single-frame determinism across `t=0`, `50%`, `90%`, and returns multi-frame preview PNGs.
+### Step D — Author Scenes Using the 80/20 Parametric Preset + Custom Hybrid (1 call)
+- **80% Standard Beats -> Parameterized V10 Presets (`scene_upsert` with `skillId`)**: Zero typography bugs, built-in responsive themes, automatic mouse cursor/ripple/click-SFX wiring:
+  - `web-interactive-tour` (`spotlight-tour` / `clean-tour`): guided real-web tour + cursor glide/hover/click ripples + `before -> after` switch.
+  - `web-split-mechanism` (`web-left` / `web-right`, mechanisms `branch-merge` | `pipeline` | `request-flow` | `layered-stack`): real browser UI + interactions paired with an animated causal mechanism diagram.
+  - `web-evidence-cards` (`fan-pillars` / `deck-only`): 2.5D card deck of cropped DOM snapshots + 3-pillar summary strip.
+  - `chaos-to-order-hook` (`split-morph` / `vertical-reveal`): cold-open problem-to-solution timeline transform.
+  - `code-diff-spotlight` (`diff-focus` / `annotated-code`): code diff viewer with gliding spotlight & plain explanation callouts.
+- **20% Bespoke Hero Shots -> Local `scenes/*.html` (`sourcePath`)**: Write custom ESM scenes using `cv/web-stage` + `cv/kit` when bespoke 2.5D/3D/custom metaphors are needed.
+- Reference everything in **one batched `scene_upsert`** call (`scenes: [...]`) with `captureRefs` and `props: { shotId }`.
 
-### Step E — Plan -> Preview -> Multimodal Inspect -> Release (3–4 calls)
+### Step E — Plan -> Preview -> Multimodal Inspect -> Release + Cover (3–4 calls)
 1. Call `production_gate({ projectPath, checkpoint: 'plan', brief, facts, blocks, storyboard, bindings, confirmed: true })` (or submit G0–G3 incrementally in `strict` mode).
 2. Call `production_gate({ projectPath, checkpoint: 'preview', confirmed: true })` — runs full Playwright scene motion/contrast audit (`M-MOT-01`, `M-MOT-02`, `M-MOT-03`, `M-MOT-05`, `M-MOT-07`) and audio/sync measurements (`M-AUD-*`).
 3. Call `inspect_visuals({ projectPath, kind: 'keyframes' })` AND `inspect_visuals({ projectPath, kind: 'cold_read' })` and visually review the returned screenshots to confirm legible text contrast, zero overlapping badges/subtitles, and crisp webpage crops.
-4. Fix any visual defects with `scene_upsert` -> re-run `preview`, then finalize with `production_gate({ projectPath, checkpoint: 'release', render: true, preset: 'master', outputPath, confirmed: true })` (or `render_deliverable`).
-5. Run `ffprobe` on the output MP4 to verify video resolution, frame rate, duration, and AAC audio track before presenting the deliverable.
+4. Fix any visual defects with `scene_upsert` -> re-run `preview`, then finalize with `production_gate({ projectPath, checkpoint: 'release', render: true, preset: 'master', outputPath, withCover: true, coverOptions: { template: 'github-radar-card' }, confirmed: true })` to produce BOTH the verified 1080p MP4 and linked `cover_16x9.png`.
+5. Run `ffprobe` on the output MP4 and inspect both extracted MP4 frames and the generated cover PNG via `read_file` before presenting the deliverable.
 
 ## 3. Quality Guardrails
 

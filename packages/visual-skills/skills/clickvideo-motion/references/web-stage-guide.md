@@ -31,10 +31,28 @@ window.__CLICKVIDEO_SCENE__ = {
 ```
 
 What `loadCaptureAssets(capture)` returns:
-- `capture`: Normalized capture metadata (`pageUrl`, `pageTitle`, `regions`, `viewport`, `privacyMode`).
+- `capture`: Normalized capture metadata (`pageUrl`, `pageTitle`, `regions`, `viewport`, `privacyMode`, `interactions`).
 - `image` / `afterImage`: Offscreen-canvas-backed bitmap of `capture.url` / `capture.afterUrl` (guaranteed byte-exact deterministic reverse-seek under Chromium GPU rasterization).
+- `interactions`: Array of preloaded interaction objects with `beforeImage` and `afterImage` bitmaps plus normalized `point { nx, ny }` and `typedText`/`timestamps`.
 - `crops`: Map `{ [regionName]: CanvasImageSource }` for cropped DOM elements captured with `crop: true`.
 - `video` + `await seekVideo(timeMs)`: Deterministic video element & seek helper if `capture.clipUrl` exists.
+
+### Interaction & Cursor Animation (`computeWebInteraction` & `drawWebCursor`)
+
+```js
+import { computeWebInteraction, drawWebStage } from 'cv/web-stage';
+
+const inter = computeWebInteraction(assets, [
+  { interactionId: 'open_menu', atMs: 600, durationMs: 1800, clickAtFraction: 0.56 },
+], t, cuesById);
+
+drawWebStage(ctx, assets.image, box, cam, {
+  url: assets.capture.pageUrl,
+  afterImg: assets.afterImage,
+  interaction: inter,
+  showCursor: true,
+});
+```
 
 ## 2. DOM-Synced Camera (`computeWebCamera`)
 

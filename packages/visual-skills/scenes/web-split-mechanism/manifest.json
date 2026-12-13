@@ -1,0 +1,33 @@
+{
+  "id": "web-split-mechanism",
+  "name": "分屏实景与原理联动 · Split Web Mechanism",
+  "description": "左侧（或右侧）展示带鼠标交互与点击切换的真实网页界面，另一侧动态拆解内部因果原理图（分支合并 / 多步流水线 / 请求数据流 / 分层架构）",
+  "category": "architecture",
+  "tags": ["web-stage", "split", "mechanism", "diagram", "interaction", "v10"],
+  "durationMs": 9000,
+  "cuesHint": ["fork", "diff", "review"],
+  "propsSchema": {
+    "type": "object",
+    "properties": {
+      "badge": { "type": "string", "maxLength": 80 },
+      "rightText": { "type": "string", "maxLength": 120 },
+      "captureId": { "type": "string", "maxLength": 80 },
+      "variant": { "type": "string", "enum": ["web-left", "web-right"] },
+      "mechanism": { "type": "string", "enum": ["branch-merge", "pipeline", "request-flow", "layered-stack"] },
+      "schematic": { "type": "boolean" },
+      "accent": { "type": "string", "maxLength": 32 },
+      "panelTitle": { "type": "string", "maxLength": 100 },
+      "panelSubtitle": { "type": "string", "maxLength": 160 },
+      "splitRatio": { "type": "number", "minimum": 0.36, "maximum": 0.64 },
+      "showCursor": { "type": "boolean" },
+      "stops": { "type": "array", "maxItems": 8, "items": { "type": "object" } },
+      "interactions": { "type": "array", "maxItems": 8, "items": { "type": "object" } },
+      "mechanismData": { "type": "object" }
+    },
+    "required": [],
+    "additionalProperties": true
+  },
+  "entry": "index.html",
+  "contractVersion": 2,
+  "themes": ["obsidian-glass", "apple-ceramic", "editorial-paper", "cyber-terminal", "blueprint-chalk", "kinetic-punch", "warm-studio", "broadcast-data", "painted-ink"]
+}

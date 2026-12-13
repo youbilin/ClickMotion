@@ -36,7 +36,7 @@ test('dual-layer Visual Skills library merges builtin + user skills, prevents ID
   writeProject(projectDir, createProject({ projectId: 'm2skills', canvas: { width: 640, height: 360, fps: 30 } }));
 
   const base = listVisualSkills({ configDir });
-  assert.equal(base.length, 20);
+  assert.equal(base.length, 25);
   assert.ok(base.every((s) => s.source === 'builtin'));
 
   // Reject unsafe user skill
@@ -61,7 +61,7 @@ test('dual-layer Visual Skills library merges builtin + user skills, prevents ID
   assert.equal(shadowed.id, 'user:hero-title');
 
   const merged = listVisualSkills({ configDir });
-  assert.equal(merged.length, 22);
+  assert.equal(merged.length, 27);
   assert.ok(merged.some((s) => s.id === 'my-custom-card' && s.source === 'user'));
   assert.ok(merged.some((s) => s.id === 'user:hero-title' && s.source === 'user'));
 

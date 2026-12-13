@@ -9,11 +9,13 @@ Every authored scene (`code-scene`) must feel like a cohesive motion studio fram
 
 ## 1. Authoring Real-Web + Mechanism Hybrids (`cv/web-stage`)
 
-When a shot carries `captureRefs: ['<id>']` (from `web_capture` semantic packs), **never redraw fake UI screenshots manually**. Import `cv/web-stage` alongside `cv/kit`:
+When a shot carries `captureRefs: ['<id>']` (from `web_capture` semantic packs), **never redraw fake UI screenshots manually**. Use one of the 5 parametric V10 interactive presets (`web-interactive-tour`, `web-split-mechanism`, `web-evidence-cards`, `chaos-to-order-hook`, `code-diff-spotlight`) for 80% of standard beats, or import `cv/web-stage` alongside `cv/kit` for bespoke custom scenes:
 
-- `loadCaptureAssets(context.captures['<id>'])`: Preloads Retina full-page captures, element crops (`assets.crops.<region>`), normalized DOM coordinates (`assets.capture.regions`), and smooth scroll video clips (`assets.seekVideo(t)`). Uses an offscreen `<canvas>` bitmap cache for byte-exact GPU seek determinism.
+- `loadCaptureAssets(context.captures['<id>'])`: Preloads Retina `before`/`after` captures, interaction frames (`beforeImage`/`afterImage`), element crops (`assets.crops.<region>`), normalized DOM coordinates (`assets.capture.regions`), and scroll/action video clips (`assets.seekVideo(t)`). Uses an offscreen `<canvas>` bitmap cache for byte-exact GPU seek determinism.
 - `computeWebCamera(regions, stops, timeMs, cuesById)`: Evaluates smooth C1 camera pans & zooms anchored directly to real DOM selectors or audio `[cue:id]` timestamps.
-- `drawWebStage(ctx, img, box, camera, opts)`: Renders studio browser chrome, scaled high-DPI viewport, spotlight dimming outside the target region, glowing corner brackets, and collision-dodging callout tags.
+- `computeWebInteraction(captureOrAssets, steps, timeMs, cuesById)`: Evaluates curved cursor glide, hover pointer/text switch, press spring bounce, double concentric click ripples, deterministic `before -> after` switch, and typed text preview. Presets derive matching `click`/`typing` `sfxTriggers` automatically.
+- `drawWebCursor(ctx, stageMetrics, camera, cursorState, opts)`: Draws the vector cursor, hover halo, and click ripples inside the zoomed camera viewport.
+- `drawWebStage(ctx, img, box, camera, opts)`: Renders studio browser chrome, scaled high-DPI viewport, `before -> after` interaction swap, cursor/ripples, spotlight dimming, glowing corner brackets, and collision-dodging callout tags.
 - `drawSplitExplain(ctx, W, H, opts)`: Split-screen composition putting the **real browser view on one side** and an **animated Canvas2D mechanism (`renderMechanism(mCtx, box)`) on the other**, connected by a volumetric optical beam.
 - `drawWebCardStack(ctx, cards, W, H, progress, opts)`: 3D-fanned deck showcasing cropped DOM components (`assets.crops`).
 - `drawWebClipFrame(ctx, videoEl, box, opts)`: Renders deterministically sought real browser scroll/interaction clips.

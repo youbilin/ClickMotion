@@ -21,7 +21,7 @@ function tempDir(t, prefix = 'cv-v4-m4-') {
 
 test('M4 all 20 modular visual skills expose Contract v2 manifests, 9 themes, and layout variants', () => {
   const skills = listVisualSkills();
-  assert.equal(skills.length, 20);
+  assert.equal(skills.length, 25);
   for (const s of skills) {
     assert.equal(s.contractVersion, 2, `${s.id} should be contractVersion 2`);
     assert.equal(s.themes.length, 9, `${s.id} should support all 9 themes`);

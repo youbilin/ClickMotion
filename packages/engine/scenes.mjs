@@ -15,19 +15,21 @@ export function skillManifest(id, options = {}) {
   return resolveSkillEntry(id, options).manifest;
 }
 
-function validate(value, schema, path = 'props') {
+function validate(value, schema = {}, path = 'props') {
+  if (!schema || typeof schema !== 'object') return;
   if (schema.enum && !schema.enum.includes(value)) throw new Error(`${path} must be one of ${schema.enum.join(', ')}.`);
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path} must be an object.`);
     for (const key of schema.required || []) if (value[key] === undefined) throw new Error(`${path}.${key} is required.`);
+    const propsMap = schema.properties || {};
     for (const [key, item] of Object.entries(value)) {
       if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('Invalid property key.');
-      if (!schema.properties[key]) { if (schema.additionalProperties === false) throw new Error(`${path}.${key} is not supported.`); }
-      else validate(item, schema.properties[key], `${path}.${key}`);
+      if (!propsMap[key]) { if (schema.additionalProperties === false) throw new Error(`${path}.${key} is not supported.`); }
+      else validate(item, propsMap[key], `${path}.${key}`);
     }
   } else if (schema.type === 'array') {
     if (!Array.isArray(value) || value.length > (schema.maxItems || 1000)) throw new Error(`${path} has an invalid item count.`);
-    value.forEach((item, index) => validate(item, schema.items, `${path}[${index}]`));
+    value.forEach((item, index) => validate(item, schema.items || {}, `${path}[${index}]`));
   } else if (schema.type === 'string') {
     if (typeof value !== 'string' || value.length > (schema.maxLength || 16000)) throw new Error(`${path} must be a bounded string.`);
   } else if (schema.type === 'number' && (!Number.isFinite(value) || value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) throw new Error(`${path} is out of range.`);
@@ -181,17 +183,75 @@ function collectSkillAssets(skillDir) {
   return out;
 }
 
+const FRAMEWORK_PRESET_KEYS = new Set(['shotId', 'shot', 'sfxTriggers', 'autoSfx', 'cues']);
+
+function stripFrameworkPresetKeys(props = {}) {
+  if (!props || typeof props !== 'object') return {};
+  const clean = {};
+  for (const [k, v] of Object.entries(props)) {
+    if (!FRAMEWORK_PRESET_KEYS.has(k)) clean[k] = v;
+  }
+  return clean;
+}
+
+function derivePresetSfxTriggers({ skillId, props = {}, captureRefs = [], explicitTriggers = null, project }) {
+  if (Array.isArray(explicitTriggers) && explicitTriggers.length) return explicitTriggers;
+  if (props?.autoSfx === false) return [];
+  const capId = projectKey(props?.captureId) || captureRefs[0] || null;
+  const capture = capId ? (project?.captures || []).find((c) => c.id === capId) : null;
+  const rawSteps = Array.isArray(props?.interactions) && props.interactions.length
+    ? props.interactions
+    : (['web-interactive-tour', 'web-split-mechanism'].includes(skillId) && Array.isArray(capture?.interactions)
+      ? capture.interactions.map((it, idx) => ({ interactionId: it.id, atMs: idx * 2400 }))
+      : []);
+  const triggers = [];
+  rawSteps.forEach((step, idx) => {
+    const matched = (step?.interactionId && capture?.interactions?.find((it) => it.id === step.interactionId))
+      || (Number.isInteger(step?.index) && capture?.interactions?.[step.index])
+      || capture?.interactions?.[idx]
+      || null;
+    const kind = step?.kind || matched?.kind || 'click';
+    if (kind === 'hover') return;
+    const sfxKind = kind === 'type' ? 'typing' : 'click';
+    const dur = Math.max(600, Number(step?.durationMs) || 1700);
+    const frac = Math.min(0.85, Math.max(0.25, Number(step?.clickAtFraction ?? 0.56)));
+    if (Number.isFinite(Number(step?.atMs))) {
+      triggers.push({ kind: sfxKind, atMs: Math.round(Number(step.atMs) + dur * frac) });
+    } else if (typeof step?.cue === 'string' && step.cue.trim()) {
+      triggers.push({ kind: sfxKind, cue: step.cue.trim() });
+    } else {
+      triggers.push({ kind: sfxKind, atMs: Math.round(idx * 2400 + dur * frac) });
+    }
+  });
+  return triggers;
+}
+
 export async function addPresetSceneChecked(projectPath, { skillId, props = {}, durationMs, ...options }) {
   const resolved = resolveSkillEntry(skillId, options);
-  validate(props, resolved.manifest.propsSchema);
+  const cleanProps = stripFrameworkPresetKeys(props);
+  validate(cleanProps, resolved.manifest.propsSchema);
+  const { project } = readProject(projectPath);
+  const rawRefs = [...new Set([
+    ...(Array.isArray(options.captureRefs) ? options.captureRefs : []),
+    ...(props?.captureId ? [props.captureId] : []),
+  ].map(projectKey).filter(Boolean))];
+  const derivedSfx = derivePresetSfxTriggers({
+    skillId: resolved.manifest.id,
+    props,
+    captureRefs: rawRefs,
+    explicitTriggers: options.sfxTriggers || props?.sfxTriggers,
+    project,
+  });
   const assets = [...collectSkillAssets(resolved.dir), ...(options.assets || [])];
   return { ...await addCodeSceneChecked(projectPath, { ...options, skillId: resolved.manifest.id, assets,
+    ...(derivedSfx.length ? { sfxTriggers: derivedSfx } : {}),
     source: readFileSync(resolved.entryFile, 'utf8'), props, durationMs: durationMs ?? resolved.manifest.durationMs }), skillId: resolved.manifest.id };
 }
 
 export function addPresetScene(projectPath, { skillId, props = {}, durationMs, ...options }) {
   const resolved = resolveSkillEntry(skillId, options);
-  validate(props, resolved.manifest.propsSchema);
+  const cleanProps = stripFrameworkPresetKeys(props);
+  validate(cleanProps, resolved.manifest.propsSchema);
   const assets = [...collectSkillAssets(resolved.dir), ...(options.assets || [])];
   return { ...addCodeScene(projectPath, { ...options, skillId: resolved.manifest.id, assets,
     source: readFileSync(resolved.entryFile, 'utf8'), props, durationMs: durationMs ?? resolved.manifest.durationMs }), skillId: resolved.manifest.id };

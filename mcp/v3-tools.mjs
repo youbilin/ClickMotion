@@ -164,6 +164,8 @@ export const V3_TOOLS = [
       reject: boolean,
       note: string,
       renderHash: string,
+      withCover: boolean,
+      coverOptions: object,
     },
     ['projectPath'],
   ),
@@ -686,6 +688,12 @@ export async function handleV3Tool(name, args = {}, context = {}) {
             confirmed: args.confirmed,
             note: args.note,
             renderHash: args.renderHash,
+            cover: args.coverOptions
+              ? {
+                  ...args.coverOptions,
+                  ...(args.coverOptions.outputPath ? { outputPath: resolvePath(args.coverOptions.outputPath) } : {}),
+                }
+              : args.withCover,
             expectedRevision: args.expectedRevision,
             signal,
             configDir,

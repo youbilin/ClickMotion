@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { readProject } from './workspace.mjs';
 import { setScriptBlocks } from './editing.mjs';
 import {
@@ -278,12 +279,38 @@ export async function streamlinedRelease(projectPath, options = {}) {
     });
   }
 
+  let cover = null;
+  if (options.cover && (status.gates.G8.status === 'released' || status.gates.G8.status === 'machine-passed')) {
+    const coverOpts = typeof options.cover === 'object' ? options.cover : {};
+    const { composeCover } = await import('./cover-engine/index.mjs');
+    const defaultOut = render?.outputPath ? join(dirname(render.outputPath), 'cover_16x9.png') : undefined;
+    const coverOut = coverOpts.outputPath || defaultOut;
+    const coverRes = await composeCover(projectPath, {
+      template: coverOpts.template || 'github-radar-card',
+      aspectRatio: coverOpts.aspectRatio || '16:9',
+      title: coverOpts.title,
+      subtitle: coverOpts.subtitle,
+      badge: coverOpts.badge,
+      metric: coverOpts.metric,
+      ...(coverOut ? { outputPath: coverOut } : {}),
+      configDir: options.configDir,
+      signal: options.signal,
+    });
+    cover = {
+      coverRef: coverRes.coverRef,
+      outputPath: coverRes.outputPath || null,
+      candidates: coverRes.candidates.map(({ previewBytes, ...rest }) => rest),
+    };
+    status = gateStatus(projectPath);
+  }
+
   return {
     checkpoint: 'release',
     stage: status.gates.G8.status === 'released' ? 'released' : 'G8',
     ok: status.gates.G8.status === 'released' || status.gates.G8.status === 'machine-passed',
     qa: { passed: qa.report.passed, summary: qa.report.summary, contactSheets: qa.contactSheets, errors: qa.errors },
     render,
+    ...(cover ? { cover } : {}),
     status,
     revision: status.revision,
     next: status.next,

@@ -1,6 +1,6 @@
 import { createCanvas, loadImage, GlobalFonts } from '@napi-rs/canvas';
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareExportFrames } from '../../core/export-safety.js';
 import { buildTimeline } from '../../core/motion-engine.js';
@@ -67,6 +67,15 @@ export async function selectBestCoverFrames(projectPath, options = {}) {
     const image = await localImage(Buffer.from(url.split(',')[1], 'base64')), canvas = createCanvas(image.width, image.height); canvas.getContext('2d').drawImage(image, 0, 0);
     const bytes = await canvas.encode('png'), score = await scoreCoverImage(bytes, { regions: step.regions, kind: step.kind });
     candidates.push({ sceneId: step.id, kind: step.kind, ...score, src: writeAsset(info.projectDir, 'covers/sources', bytes, 'png', 'ui') });
+  }
+  for (const cap of info.project.captures || []) {
+    const srcRel = cap?.afterSrc || cap?.src;
+    if (!srcRel) continue;
+    try {
+      const bytes = readFileSync(resolveProjectAsset(info.projectDir, srcRel));
+      const score = await scoreCoverImage(bytes, { kind: 'result' });
+      candidates.push({ sceneId: cap.id, kind: 'web-capture', ...score, src: srcRel });
+    } catch { /* skip unreadable capture file */ }
   }
   if (!candidates.length && info.project.tracks.visual.length) {
     const { openStage } = await import('../render/stage-composer.mjs'), stage = await openStage(projectPath, { width: 960, height: 540 });
@@ -157,7 +166,10 @@ export async function composeCover(projectPath, options = {}) {
       typography = title(ctx, headline, pad, h * .13, w - pad * 2, h * .28, w * .075, color);
       ctx.strokeStyle = '#7ae3ed22'; for (let x = 0; x < w; x += 64) { ctx.beginPath(); ctx.moveTo(x, h * .42); ctx.lineTo(x, h); ctx.stroke(); }
       panel(ctx, product, pad * 1.4, h * .47, w - pad * 2.8, h * .39, true);
-      ctx.fillStyle = accent; ctx.font = `700 ${w * .028}px "CV Inter", "CV Chinese", sans-serif`; ctx.fillText(String(options.metric || '').slice(0, 60), pad, h * .92);
+      ctx.fillStyle = accent; ctx.font = `700 ${w * .028}px "CV Inter", "CV Chinese", sans-serif`;
+      ctx.textAlign = 'right';
+      ctx.fillText(String(options.metric || '').slice(0, 60), w - pad, h * .91);
+      ctx.textAlign = 'left';
     } else {
       typography = title(ctx, headline, pad, h * .13, w - pad * 2, h * .29, w * (vertical ? .094 : .067), color);
       panel(ctx, product, pad, h * .46, w - pad * 2, h * .38, false);
@@ -169,9 +181,17 @@ export async function composeCover(projectPath, options = {}) {
     results.push({ template, aspectRatio: ratio, width: w, height: h, src, ...preview, typography });
   }
   const data = redactMetadata({ version: 1, title: headline, productSrc, portraitSrc, backgroundSrc, candidates: results.map(({ previewBytes, ...row }) => row) });
+  let outputPath = null;
+  if (typeof options.outputPath === 'string' && options.outputPath.trim() && results.length) {
+    outputPath = resolve(options.outputPath);
+    mkdirSync(dirname(outputPath), { recursive: true });
+    const firstBytes = readFileSync(resolveProjectAsset(projectDir, results[0].src));
+    writeFileSync(outputPath, firstBytes);
+    results[0].outputPath = outputPath;
+  }
   const coverRef = writeAsset(projectDir, 'covers', Buffer.from(JSON.stringify(data, null, 2)), 'json', 'cover');
   const latest = readProject(projectPath).project;
   if (latest.revision !== project.revision) throw new Error('The project changed while composing covers. Reload before saving.');
   latest.coverRef = coverRef; const saved = writeProject(projectDir, latest, { updatedBy: 'cover-engine' });
-  return { revision: saved.revision, coverRef, candidates: results };
+  return { revision: saved.revision, coverRef, ...(outputPath ? { outputPath } : {}), candidates: results };
 }

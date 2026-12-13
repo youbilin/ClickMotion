@@ -4,6 +4,7 @@ import { editorTimeline, normalizeDirector, resolveAspectViewport, sceneLabel } 
 import { deleteVisualScene, reorderVisualScene } from '../../../core/editor-operations.js';
 import { Field, Segmented } from '../components/ui';
 import { Icon } from '../components/Icon';
+import { CapturesPanel } from './CapturesPanel';
 import { SceneEditor } from './SceneEditor';
 
 const FALLBACK_STYLES = [
@@ -114,6 +115,7 @@ export function PropsPanel() {
       {scene.type === 'capture-step' ? <Range label="放大倍率" value={scene.scale || 1.65} min={1} max={2.6} suffix="×" onCommit={(scale) => changeScene({ scale })}/> : <button className="secondary full" onClick={() => setEditing(true)}><Icon name="code" size={15}/>编辑场景内容</button>}
       <div className="parallel-actions"><button className="secondary" onClick={() => { const index = project.tracks.visual.findIndex((item) => item.id === scene.id); studio.edit((p) => reorderVisualScene(p as any, scene.id, Math.max(0, index - 1)) as any); }}>前移</button><button className="secondary" onClick={() => { const index = project.tracks.visual.findIndex((item) => item.id === scene.id); studio.edit((p) => reorderVisualScene(p as any, scene.id, Math.min(p.tracks.visual.length - 1, index + 1)) as any); }}>后移</button></div>
     </section>
+    {scene.type === 'code-scene' && (scene.captureRefs?.length || project.captures?.length) ? <CapturesPanel preferredCaptureId={scene.captureRefs?.[0]} /> : null}
     <section><h3>镜头底色与节奏</h3>
       <Field label="底色轮转"><select value={scene.groundVariant || 'auto'} onChange={(e) => changeScene({ groundVariant: e.target.value })}>
         <option value="auto">自动轮转 (Auto)</option>
@@ -143,6 +145,7 @@ export function PropsPanel() {
       <section><h3>目标受众 (Checkpoint 0)</h3>
         <Segmented label="目标受众" value={project.brief?.audience || 'general-public'} options={[{ id: 'general-public', label: '零基础大众' }, { id: 'tech-curious', label: '科技爱好者' }, { id: 'engineer', label: '专业工程师' }]} onChange={(audience) => studio.action('plan_story_brief', { audience })}/>
       </section>
+      <CapturesPanel/>
       <section><h3>风格体系 (Style Skills)</h3>
         <div className="visual-choices theme-choices" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
           {styleList.map((st: any) => {

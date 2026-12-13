@@ -154,7 +154,7 @@ export async function startBridge(options = {}) {
         if (resource === 'preview') { if (stagePreview && (stagePreview.dir !== dir || stagePreview.revision !== readProject(dir).project.revision)) { await stagePreview.stage.close(); stagePreview = null; } if (!stagePreview) stagePreview = { dir, revision: readProject(dir).project.revision, stage: await openStage(dir, { width: 960, height: 540 }) }; await stagePreview.stage.seek(Number(url.searchParams.get('timeMs')) || 0); const bytes = await stagePreview.stage.screenshot(); res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }); res.end(bytes); return; }
         if (resource === 'export-html' && req.method === 'POST') { const info = readProject(dir), safe = await prepareExportFrames(info.project, readProjectFrames(info), { renderFrame: renderRedactedFrame }); const src = 'exports/demo.html'; atomicWrite(resolveProjectAsset(dir, src), exportInteractiveHtml(safe.session, { frames: safe.frames })); return send(res, 200, { src }); }
         if (resource?.startsWith('assets/')) {
-          const src = decodeURIComponent(resource.slice(7)); if (!/^(frames|clips|camera|audio|covers|exports)\//.test(src)) throw new Error('This asset category is private.');
+          const src = decodeURIComponent(resource.slice(7)); if (!/^(frames|assets\/captures|captures|clips|camera|audio|covers|exports)\//.test(src)) throw new Error('This asset category is private.');
           if (src.startsWith('frames/')) {
             const info = readProject(dir), safe = await prepareExportFrames(info.project, readProjectFrames(info), { renderFrame: renderRedactedFrame });
             const { stepFrameAssets } = await import('../../core/frame-assets.js');

@@ -1,6 +1,6 @@
-# ClickVideo V8 -> V9 Architecture & Progress Status
+# ClickVideo V8 -> V10 Architecture & Progress Status
 
-> Last updated: V9 Phase 3 (12-Tool MCP v3, Streamlined 3-Checkpoint Mode, Semantic Web Capture Packs & `cv/web-stage` Hybrid Explainers).
+> Last updated: V10 M1–M4 (Interactive Browser Capture Engine, Parametric Web/Code Presets & Release Cover, Per-Scene Render Cache & Environment Doctor, Studio V9/V10 Sync).
 
 ## 1. Completed Architecture Foundations (V8 M1–M6)
 
@@ -34,6 +34,27 @@
 
 ---
 
-## 3. Maintenance Rule
+## 3. V10 Full-System Landing Upgrades (Implemented & Verified M1–M4)
+
+### M1: Real Browser Interaction Engine & Unified Capture Paths
+- **Interaction Schema & Normalization (`packages/core/model.js`)**: `normalizeCaptureInteraction` (`click`, `hover`, `type`, `scroll`, normalized `point: { nx, ny }`, `beforeSrc`, `afterSrc`, typed `timestamps`) and `sfxTriggers` forwarding through `motion-engine.js` -> `stage.js`.
+- **Interactive Web Capture & Step Promotion (`packages/engine/auto-recorder/index.mjs`, `mcp/v3-tools.mjs`)**: `web_capture(action="pack")` executes chained real DOM `interactions[]` capturing `beforeSrc -> afterSrc`, `clip.actions` hover/click playback in smooth clips, and `web_capture(action="promote_steps")` promotes MV3 Extension / `flow` `capture-step` recordings (with destructive PII redaction) into V9 `captures`.
+- **Stage Runtime & Interaction SFX (`packages/scene-runtime/kit/web-stage.js`, `packages/engine/render/audio-mixer.mjs`)**: Preloads interaction state images offscreen, renders 5-phase curved vector cursor glide + click press + double ripples + real `before -> after` switch + progressive typing overlay, and triggers sample-accurate PCM click/typing SFX synced to resolved cues.
+
+### M2: Parametric V10 Web/Code Presets, Auto Interaction SFX & Release Cover Delivery
+- **5 Built-in Contract-v2 Presets (`packages/visual-skills/scenes/`, 25 total built-in skills)**: `chaos-to-order-hook`, `web-interactive-tour`, `web-split-mechanism`, `web-evidence-cards`, and `code-diff-spotlight` (`packages/visual-skills/web-preset-shared.js`).
+- **Auto SFX Derivation & Cover Delivery (`packages/engine/scenes.mjs`, `cover-engine/index.mjs`, `streamlined-workflow.mjs`)**: Automatically derives `click`/`typing` SFX triggers from preset interaction props, extends `selectBestCoverFrames` to rank V9 `captures`, and generates linked `cover_16x9.png` during `production_gate(checkpoint="release", withCover=true)`.
+
+### M3: Incremental Segment Render Cache & Environment Doctor
+- **Per-Scene Render Segment Cache (`packages/engine/render/segment-cache.mjs`, `planner.mjs`, `stage-composer.mjs`)**: Scene/transition-aligned SHA-256 content-addressable segment cache in `.cache/render-segments` (64-file / 512MB LRU pruning), skipping unchanged scenes and avoiding Chromium launch on full cache hits (`noCache` / `--no-cache` bypass).
+- **Environment Diagnostics (`packages/engine/doctor.mjs`, `cli.mjs`, `mcp/v3-tools.mjs`)**: `cli.mjs doctor` and `project_inspect(action="doctor")` inspect Node, dependencies, FFmpeg/FFprobe, GPU hardware encoders, Chromium/Edge, sanitized TTS/ASR config, installed skills, and emit a ready-to-paste MCP v3 config snippet without leaking secrets.
+
+### M4: Studio V9/V10 Sync & Live Interactive Showcase Proof
+- **Bridge & Studio App (`packages/engine/bridge/`, `packages/studio-app/`)**: Added `GET /v1/doctor`, `POST /v1/projects/:id/promote-steps`, `assets/captures/` safe asset serving, header 3-checkpoint progress strip (`规划`/`预览`/`发布`), `CapturesPanel` (`Before/After` preview toggle + visual `(nx, ny)` click-point retargeting + step promotion), and Settings Environment Doctor UI.
+- **Live Interactive Showcase (`github-intro-v10`)**: Captured real `github.com/react/react` branch switcher (`before/after`) and `PR #38716` `Files changed` tab click + `Actions` workflows via MCP v3 + V10 presets + DashScope Qwen-Audio-3.1 voiceover + `h264_qsv` master export (`1920x1080`, `30fps`, `51s`, `0` QA blockers) + linked `cover_16x9.png`.
+
+---
+
+## 4. Maintenance Rule
 
 Update this document in place when architectural capabilities change; do not spawn duplicate versioned roadmap directories.

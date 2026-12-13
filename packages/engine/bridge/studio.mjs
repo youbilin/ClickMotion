@@ -33,6 +33,8 @@ import { list3dAssets } from '../models-3d-library.mjs';
 import { detectBlender } from '../render/blender-runner.mjs';
 import { auditProduction, updateCreativeDecision, gateStatus, submitGateArtifact, approveGate } from '../production.mjs';
 import { planStoryBrief } from '../story-brief.mjs';
+import { runDoctor } from '../doctor.mjs';
+import { autoRecorder } from '../auto-recorder/index.mjs';
 import { writeProject } from '../workspace.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json' };
@@ -59,7 +61,8 @@ const ACTIONS = { set_script_blocks: setScriptBlocks, set_teleprompter_script: s
   update_input_step: updateInputStep, set_webcam_layout: setWebcamLayout, set_bgm_and_sfx: setBgmAndSfx, add_preset_scene: addPresetSceneChecked, add_code_scene: addCodeSceneChecked,
   apply_style_preset: applyStyleAction, configure_score: configureScoreAction, plan_story_brief: (dir, options) => planStoryBrief(dir, options, options),
   audit_production: auditProduction, update_creative_decision: updateCreativeDecision,
-  gate_status: gateStatus, submit_gate_artifact: submitGateArtifact, approve_gate: approveGate };
+  gate_status: gateStatus, submit_gate_artifact: submitGateArtifact, approve_gate: approveGate,
+  promote_steps: (dir, options) => autoRecorder.promoteStepsToCaptures(dir, options) };
 export function createStudioService({ studioDir = join(ROOT, 'packages/studio-app/dist'), configDir, projectPath }) {
   const sessions = new Map(), audioCache = new Map(), htmlPreviews = new Map(), thumbnails = new Map();
   let thumbnailWork = Promise.resolve();
@@ -73,6 +76,7 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
   }
   async function route(req, res, url, { body, send, origin }) {
     if (url.pathname === '/v1/mcp/config' && req.method === 'GET') { send(res, 200, { mcpServers: { clickvideo: { command: process.execPath, args: [join(ROOT, 'mcp/server.mjs')], env: { CLICKVIDEO_CONFIG_DIR: configDir } } } }); return true; }
+    if (url.pathname === '/v1/doctor' && req.method === 'GET') { send(res, 200, await runDoctor({ configDir, probeEncoders: true })); return true; }
     if (url.pathname === '/v1/skills' && req.method === 'GET') { send(res, 200, { skills: listVisualSkills({ configDir }) }); return true; }
     if ((url.pathname === '/v1/assets/styles' || url.pathname === '/v1/styles') && req.method === 'GET') {
       send(res, 200, { styles: listAllStyleSkills({ configDir }) }); return true;
@@ -156,7 +160,7 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
     if (portrait && req.method === 'DELETE') { const config = readUserConfig(configDir); writeUserConfig({ stylePresets: { brandKit: { portraitLibrary: config.stylePresets.brandKit.portraitLibrary.filter((item) => item.id !== portrait[1]) } } }, { configDir, expectedRevision: config.revision }); send(res, 200, { ok: true }); return true; }
     const release = /^\/v1\/stage-sessions\/([\w-]+)$/.exec(url.pathname);
     if (release && req.method === 'DELETE') { const session = sessions.get(release[1]); if (session) { sessions.delete(release[1]); await session.host.close(); } send(res, 200, { ok: true }); return true; }
-    const match = /^\/v1\/projects\/([\w-]+)\/(stage-session|thumbnail|waveform|audio-preview|scene-source|actions|import-asset|cover-sources|article|use-portrait|dubbing-take|interactive-session|audit-scene|audit-audio)$/.exec(url.pathname);
+    const match = /^\/v1\/projects\/([\w-]+)\/(stage-session|thumbnail|waveform|audio-preview|scene-source|actions|import-asset|cover-sources|article|use-portrait|dubbing-take|interactive-session|audit-scene|audit-audio|promote-steps)$/.exec(url.pathname);
     if (!match) return false;
     const dir = projectPath(match[1]), resource = match[2], info = readProject(dir);
     if (resource === 'thumbnail' && req.method === 'GET') {
@@ -232,6 +236,11 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
       if (!Number.isInteger(input.expectedRevision)) throw new Error('expectedRevision is required.');
       const options = { ...input.args, expectedRevision: input.expectedRevision, configDir, updatedBy: 'studio' };
       const result = await ACTIONS[input.tool](dir, options); send(res, 200, result); return true;
+    }
+    if (resource === 'promote-steps' && req.method === 'POST') {
+      const input = await body(req);
+      send(res, 200, await autoRecorder.promoteStepsToCaptures(dir, { ...input, updatedBy: 'studio' }));
+      return true;
     }
     if (resource === 'import-asset' && req.method === 'POST') {
       const input = await body(req), data = /^data:((?:image|audio|video)\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9,._+-]+)?;base64,([\s\S]+)$/i.exec(input.dataUrl || '');

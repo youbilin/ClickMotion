@@ -63,3 +63,27 @@ test('HTML and article jobs produce downloadable bytes and preserve private conf
     if (kind === 'article') assert.equal(bytes.readUInt32LE(), 0x04034b50); const asset = await request(`/v1/projects/studio_test/assets/${view.result.src}`); assert.equal(asset.status, 200);
   }
 });
+test('Bridge exposes V9 doctor diagnostics and promote_steps to serve V9 capture assets', async (t) => {
+  const { request, project } = await setup(t);
+  const docRes = await request('/v1/doctor');
+  assert.equal(docRes.status, 200);
+  const doc = await docRes.json();
+  assert.equal(doc.node.ok, true);
+  assert.ok(doc.mcpConfigSnippet?.mcpServers?.clickvideo);
+  assert.equal(JSON.stringify(doc).includes('secretRef'), false);
+
+  const promoteRes = await request('/v1/projects/studio_test/actions', 'POST', {
+    expectedRevision: project().revision,
+    tool: 'promote_steps',
+    args: { prefix: 'promoted' },
+  });
+  assert.equal(promoteRes.status, 200);
+  const promoted = await promoteRes.json();
+  assert.equal(promoted.promotedCount, 1);
+
+  const updated = project();
+  assert.equal(updated.captures.length, 1);
+  assert.ok(updated.captures[0].src.startsWith('assets/captures/'));
+  const assetRes = await request(`/v1/projects/studio_test/assets/${updated.captures[0].src}`);
+  assert.equal(assetRes.status, 200);
+});

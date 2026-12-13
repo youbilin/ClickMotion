@@ -1,4 +1,4 @@
-import type { Runtime, Project, ProjectRow, VisualSkill, StyleSkill, BgmTrack, BridgeEvent, RenderJob } from './types';
+import type { Runtime, Project, ProjectRow, VisualSkill, StyleSkill, BgmTrack, BridgeEvent, RenderJob, DoctorReport } from './types';
 export class BridgeApi {
   runtime: Runtime | null = null;
   get baseUrl() { if (!this.runtime) throw new Error('请先连接本机工作台。'); return `http://127.0.0.1:${this.runtime.port}`; }
@@ -43,6 +43,8 @@ export class BridgeApi {
     return this.request<{ track: BgmTrack; tracks: BgmTrack[] }>('/v1/bgm/import', { method: 'POST', body: JSON.stringify({ dataUrl, name: file.name }) });
   }
   presets() { return this.request('/v1/settings/presets'); }
+  doctor() { return this.request<DoctorReport>('/v1/doctor'); }
+  promoteSteps(projectId: string, expectedRevision: number, stepIds?: string[]) { return this.action(projectId, expectedRevision, 'promote_steps', stepIds?.length ? { stepIds } : {}); }
   jobs() { return this.request<{ jobs: RenderJob[] }>('/v1/render/jobs'); }
   submitJob(projectId: string, kind: string, options: any = {}) { return this.request<{ id: string }>('/v1/render/jobs', { method: 'POST', body: JSON.stringify({ projectId, kind, options }) }); }
   async subscribe(handler: (event: BridgeEvent) => void, status: (online: boolean) => void) {

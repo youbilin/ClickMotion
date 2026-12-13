@@ -8,8 +8,62 @@ export interface SceneTransition { type: TransitionType; durationMs?: number; ea
 export interface BrandOverride { enabled: boolean; accent?: string; secondaryAccent?: string; primary?: string; surface?: string; logoSrc?: string; brandName?: string; watermarkCorner?: string }
 export interface ScoreConfig { enabled: boolean; preset?: string; key?: string; bpm?: number; intensity?: number; seed?: number; chapterArc?: boolean; transitionSfxMode?: 'musical-restrained' | 'musical-full' | 'legacy' | 'none'; maxImpacts?: number; baseVolume?: number; duckingDb?: number }
 export interface StyleSkill { id: string; name: string; tagline?: string; source?: 'builtin' | 'user'; bestFor?: string[]; grounds: Record<string, { bg: string; surface: string; ink: string; muted: string; accent: string; line: string }>; music?: { key?: string; bpm?: number; mood?: string }; [key: string]: any }
+export interface CaptureInteraction {
+  id: string;
+  kind: 'click' | 'hover' | 'type' | 'scroll';
+  label?: string;
+  region?: string;
+  point?: { nx: number; ny: number };
+  beforeSrc?: string;
+  afterSrc?: string;
+  typedText?: string;
+  cue?: string;
+  atMs?: number;
+  durationMs?: number;
+  [key: string]: any;
+}
+export interface CaptureCrop { src: string; rect?: { x: number; y: number; w: number; h: number }; label?: string; [key: string]: any }
+export interface WebCapture {
+  id: string;
+  kind?: string;
+  pageUrl?: string;
+  title?: string;
+  label?: string;
+  width?: number;
+  height?: number;
+  src: string;
+  afterSrc?: string;
+  clipSrc?: string;
+  clipDurationMs?: number;
+  regions?: Record<string, { x: number; y: number; w: number; h: number }>;
+  crops?: Record<string, CaptureCrop>;
+  interactions?: CaptureInteraction[];
+  [key: string]: any;
+}
+export interface ProductionState {
+  mode: 'legacy' | 'draft' | 'streamlined' | 'strict';
+  genreId?: string;
+  stateHash?: string;
+  gateStatus?: Record<string, string>;
+  [key: string]: any;
+}
+export interface DoctorReport {
+  ok: boolean;
+  root: string;
+  node: { version: string; major: number; ok: boolean };
+  dependencies: { engineNodeModules: boolean; mcpNodeModules: boolean; ok: boolean };
+  media: { ffmpeg: { available: boolean; path: string }; ffprobe: { available: boolean; path: string } };
+  encoders: { selected: string; available: string[]; platform?: string };
+  browser: { available: boolean; path: string | null; kind: string | null };
+  config: { workspaceDir?: string; tts?: { activeProvider: string; hasCredential: boolean; model?: string | null; voice?: string | null } } | null;
+  skills: { totalSkills: number; allSynced: boolean; targets: { target: string; installedCount: number; totalCount: number; synced: boolean }[] };
+  issues: string[];
+  recommendations: string[];
+  mcpConfigSnippet: { mcpServers: Record<string, { command: string; args: string[] }> };
+}
 export interface VisualScene { id: string; type: SceneType; durationMs: number; holdMs?: number | null; startMs?: number; label?: string; kind?: string;
   entry?: string; src?: string; skillId?: string; props?: Record<string, any>; theme?: string; input?: InputPayload | null; transition?: SceneTransition | null;
+  captureRefs?: string[]; sfxTriggers?: any[];
   groundVariant?: GroundVariant; energyLevel?: EnergyLevel; chapterId?: string; chapterTitle?: string; audioLeadMs?: number; audioTailMs?: number;
   frame?: { before?: string; after?: string; viewport?: { width: number; height: number } }; target?: any; nRect?: any; regions?: any[]; [key: string]: any }
 export interface CameraBlock { id: string; source: 'auto' | 'manual'; startMs: number; endMs: number; keyframes: { timeMs: number; fx: number; fy: number; scale: number; easing?: string }[]; [key: string]: any }
@@ -20,6 +74,8 @@ export interface ScriptBlock { id: string; sceneId: string; text: string; cueNot
 export interface StoryBrief { topic?: string; audience?: 'general-public' | 'tech-curious' | 'engineer'; tone?: string; maxOnScreenChars?: number; jargonPolicy?: string; artDirection?: string; analogyMap?: { term: string; analogy: string; showTermOnScreen?: boolean }[]; facts?: { claim: string; source?: string; schematic?: boolean }[] }
 export interface Project { id: string; projectId: string; revision: number; updatedBy: string; updatedAt: number; title: string; description: string;
   brief?: StoryBrief;
+  production?: ProductionState;
+  captures?: WebCapture[];
   canvas: { width: number; height: number; fps: number; aspectRatio: string; theme: string; brandOverride?: BrandOverride }; director: any;
   tracks: { visual: VisualScene[]; camera: CameraBlock[]; webcam: MediaTrack[]; captions: CaptionCue[]; audio: { voiceovers: MediaTrack[]; bgm: MediaTrack[]; sfx: MediaTrack[]; score?: ScoreConfig } };
   script: { blocks: ScriptBlock[]; teleprompter: any; gapBetweenBlocksMs: number; pacingMode: string }; steps: VisualScene[]; coverRef?: string; [key: string]: any }

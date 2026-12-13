@@ -60,6 +60,27 @@ export const GROUND_VARIANTS = ['auto', 'primary', 'alt', 'contrast', 'accent'];
 export const ENERGY_LEVELS = ['intro', 'lead', 'deep-dive', 'climax', 'outro'];
 export const AUDIENCE_PROFILES = ['general-public', 'tech-curious', 'engineer'];
 export const ART_DIRECTIONS = ['clay-diorama', 'editorial-gouache', 'isometric-studio', 'ink-cutout'];
+export const FILM_DIAL_CLOCKS = Object.freeze(['voice', 'music', 'reads']);
+export const FILM_DIAL_CONTINUITIES = Object.freeze(['chaptered', 'one-shape', 'journey', 'morph-chain', 'cut-on-beat']);
+export const FILM_DIAL_REGISTERS = Object.freeze(['editorial', 'clean', 'handmade', 'kinetic']);
+export const FILM_DIAL_TEXT_POLICIES = Object.freeze(['in-world', 'hero', 'none']);
+export const SCRIPT_BLOCK_ROLES = Object.freeze([
+  'hook', 'pain', 'tour', 'mechanism', 'contrast', 'turn', 'action', 'callback', 'outro', 'bridge',
+]);
+
+export function normalizeFilmDials(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clock = FILM_DIAL_CLOCKS.includes(raw.clock) ? raw.clock : 'voice';
+  const continuity = FILM_DIAL_CONTINUITIES.includes(raw.continuity) ? raw.continuity : 'chaptered';
+  const register = FILM_DIAL_REGISTERS.includes(raw.register) ? raw.register : 'editorial';
+  const textPolicy = FILM_DIAL_TEXT_POLICIES.includes(raw.textPolicy) ? raw.textPolicy : 'in-world';
+  return { clock, continuity, register, textPolicy };
+}
+
+function normalizeStringList(raw, maxItems = 24, maxLen = 120) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim().slice(0, maxLen)))].slice(0, maxItems);
+}
 
 export function normalizeBrief(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -69,7 +90,12 @@ export function normalizeBrief(raw) {
     ? raw.jargonPolicy
     : (audience === 'general-public' ? 'analogy-first' : audience === 'tech-curious' ? 'dual-label' : 'direct-technical');
   const artDirection = ART_DIRECTIONS.includes(raw.artDirection) ? raw.artDirection : undefined;
-  const analogyMap = (Array.isArray(raw.analogyMap) ? raw.analogyMap : [])
+  const rawAnalogy = Array.isArray(raw.analogyMap)
+    ? raw.analogyMap
+    : (raw.analogyMap && typeof raw.analogyMap === 'object'
+      ? Object.entries(raw.analogyMap).map(([term, analogy]) => ({ term, analogy }))
+      : []);
+  const analogyMap = rawAnalogy
     .slice(0, 40)
     .filter((item) => item && typeof item.term === 'string' && typeof item.analogy === 'string')
     .map((item) => ({
@@ -85,6 +111,14 @@ export function normalizeBrief(raw) {
       source: typeof item.source === 'string' ? item.source.trim().slice(0, 200) : '',
       schematic: Boolean(item.schematic),
     }));
+  const thesis = typeof raw.thesis === 'string' && raw.thesis.trim() ? raw.thesis.trim().slice(0, 200) : '';
+  const endingTakeaway = typeof raw.endingTakeaway === 'string' && raw.endingTakeaway.trim() ? raw.endingTakeaway.trim().slice(0, 200) : '';
+  const coreMetaphor = typeof raw.coreMetaphor === 'string' && raw.coreMetaphor.trim() ? raw.coreMetaphor.trim().slice(0, 100) : '';
+  const outOfScope = normalizeStringList(raw.outOfScope, 24, 140);
+  const spokenTerms = normalizeStringList(raw.spokenTerms, 24, 80);
+  const mustInclude = normalizeStringList(raw.mustInclude, 24, 120);
+  const mustAvoid = normalizeStringList(raw.mustAvoid, 24, 120);
+  const dials = normalizeFilmDials(raw.dials);
   return {
     topic: typeof raw.topic === 'string' ? raw.topic.trim().slice(0, 200) : '',
     audience,
@@ -92,6 +126,15 @@ export function normalizeBrief(raw) {
     maxOnScreenChars: Math.round(clamp(raw.maxOnScreenChars ?? defaultMaxChars, 6, 80)),
     jargonPolicy,
     ...(artDirection ? { artDirection } : {}),
+    ...(thesis ? { thesis } : {}),
+    ...(endingTakeaway ? { endingTakeaway } : {}),
+    ...(coreMetaphor ? { coreMetaphor } : {}),
+    ...(outOfScope.length ? { outOfScope } : {}),
+    ...(spokenTerms.length ? { spokenTerms } : {}),
+    ...(mustInclude.length ? { mustInclude } : {}),
+    ...(mustAvoid.length ? { mustAvoid } : {}),
+    ...(raw.strictScriptCoverage === true ? { strictScriptCoverage: true } : {}),
+    ...(dials ? { dials } : {}),
     analogyMap,
     facts,
   };
@@ -848,12 +891,33 @@ export function normalizeScript(raw = {}) {
         delete cloned[field];
       }
       const speaker = projectKey(block.speaker);
+      const role = SCRIPT_BLOCK_ROLES.includes(block.role) ? block.role : undefined;
+      const question = typeof block.question === 'string' && block.question.trim() ? block.question.trim().slice(0, 200) : '';
+      const visualAnchor = typeof block.visualAnchor === 'string' && block.visualAnchor.trim() ? block.visualAnchor.trim().slice(0, 240) : '';
+      const breathAfterMs = Number.isFinite(Number(block.breathAfterMs)) && Number(block.breathAfterMs) > 0
+        ? Math.round(clamp(block.breathAfterMs, 0, 4000))
+        : undefined;
+      const designedHolds = Array.isArray(block.designedHolds)
+        ? block.designedHolds
+            .filter((h) => h && Number.isFinite(Number(h.startMs)) && Number.isFinite(Number(h.endMs)) && Number(h.endMs) > Number(h.startMs))
+            .slice(0, 12)
+            .map((h) => ({
+              startMs: Math.max(0, Math.round(Number(h.startMs))),
+              endMs: Math.round(Number(h.endMs)),
+              ...(typeof h.reason === 'string' && h.reason.trim() ? { reason: h.reason.trim().slice(0, 120) } : {}),
+            }))
+        : [];
       return {
         ...cloned,
         id: projectKey(block.id) || createId('blk'),
         sceneId: projectKey(block.sceneId),
         text: String(block.text || '').slice(0, 16000),
         cueNote: String(block.cueNote || '').slice(0, 600),
+        ...(role ? { role } : {}),
+        ...(question ? { question } : {}),
+        ...(visualAnchor ? { visualAnchor } : {}),
+        ...(breathAfterMs ? { breathAfterMs } : {}),
+        ...(designedHolds.length ? { designedHolds } : {}),
         ...(speaker ? { speaker } : {}),
         ...normalizeVoiceFields(block),
         dubbingStatus: ['pending', 'recorded', 'retaken'].includes(block.dubbingStatus) ? block.dubbingStatus : 'pending',

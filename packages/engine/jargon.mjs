@@ -31,6 +31,38 @@ export const JARGON_ANALOGY_DICT = Object.freeze({
   sdk: { analogy: '打包好的现成开发工具箱', category: 'software' },
 });
 
+export const COMMON_ACRONYM_ALLOWLIST = new Set([
+  'AI', 'UI', 'UX', '2D', '3D', '4K', 'HD', 'MP4', 'PNG', 'PDF', 'URL', 'APP', 'PC',
+  'OK', 'VS', 'TV', 'ID', 'VIP', 'FPS', 'BPM', 'CTA', 'QA', 'PR', 'IT', 'OS', 'FAQ', 'CEO', 'CTO',
+]);
+
+/**
+ * Scans free-form text (outside URLs) for domain acronyms or compound code-like tokens
+ * that were not explicitly explained in `analogyMap` or declared in `spokenTerms`.
+ */
+export function scanDynamicJargon(text, {
+  explainedTerms = new Set(),
+  spokenTerms = new Set(),
+  allowlist = COMMON_ACRONYM_ALLOWLIST,
+} = {}) {
+  const cleaned = String(text || '').replace(/https?:\/\/[^\s)]+/gi, ' ');
+  const found = [];
+  const seen = new Set();
+  const acronymRe = /\b([A-Z][A-Z0-9]{1,7})\b/g;
+  let m;
+  while ((m = acronymRe.exec(cleaned)) !== null) {
+    const token = m[1];
+    const lower = token.toLowerCase();
+    if (allowlist.has(token) || seen.has(lower)) continue;
+    const isCovered = [...explainedTerms, ...spokenTerms].some((et) => et === lower || et.includes(lower));
+    if (!isCovered) {
+      seen.add(lower);
+      found.push(token);
+    }
+  }
+  return found;
+}
+
 /**
  * Audits a project's script blocks and scene props against its target audience profile.
  */
@@ -39,6 +71,9 @@ export function auditBriefJargon(project) {
   const audience = brief.audience;
   const explainedTerms = new Set(
     (brief.analogyMap || []).map((item) => item.term.toLowerCase()),
+  );
+  const spokenTerms = new Set(
+    (brief.spokenTerms || []).map((item) => item.toLowerCase()),
   );
 
   // Collect all spoken narration + visible scene title/subtitle text
@@ -56,6 +91,7 @@ export function auditBriefJargon(project) {
   }
 
   const hits = [];
+  const dynamicHits = [];
   for (const { where, text } of texts) {
     const lower = text.toLowerCase();
     for (const [term, info] of Object.entries(JARGON_ANALOGY_DICT)) {
@@ -74,6 +110,18 @@ export function auditBriefJargon(project) {
         });
       }
     }
+    if (audience === 'general-public' && where.startsWith('script:')) {
+      for (const token of scanDynamicJargon(text, { explainedTerms, spokenTerms })) {
+        if (!hits.some((h) => h.where === where && h.term.toLowerCase() === token.toLowerCase())) {
+          dynamicHits.push({
+            term: token,
+            where,
+            severity: 'warn',
+            message: `Unexplained acronym "${token}" in ${where}. Translate it into everyday Chinese or register it in brief.analogyMap / brief.spokenTerms.`,
+          });
+        }
+      }
+    }
   }
 
   return {
@@ -82,6 +130,7 @@ export function auditBriefJargon(project) {
     maxOnScreenChars: brief.maxOnScreenChars,
     unexplainedJargonCount: hits.length,
     jargonWarnings: hits,
+    dynamicJargonWarnings: dynamicHits,
     ok: audience !== 'general-public' || hits.length === 0,
   };
 }

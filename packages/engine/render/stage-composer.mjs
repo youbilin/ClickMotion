@@ -343,15 +343,48 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
       });
     }
 
+    // Gather designed hold intervals (reads/breaths) so deliberate pauses aren't penalized as dead freezes
+    const designedHolds = [];
+    if (scene.props?.shot?.designedHold === true) {
+      designedHolds.push({ startMs: 0, endMs: spanMs });
+    }
+    for (const h of [...(scene.props?.shot?.designedHolds || []), ...(scene.designedHolds || [])]) {
+      if (h && Number.isFinite(Number(h.startMs)) && Number.isFinite(Number(h.endMs))) {
+        designedHolds.push({ startMs: Number(h.startMs), endMs: Number(h.endMs) });
+      }
+    }
+    for (const block of stage.project.script?.blocks || []) {
+      if (block.sceneId !== scene.id) continue;
+      for (const h of block.designedHolds || []) {
+        if (h && Number.isFinite(Number(h.startMs)) && Number.isFinite(Number(h.endMs))) {
+          designedHolds.push({ startMs: Number(h.startMs), endMs: Number(h.endMs) });
+        }
+      }
+      if (Number(block.breathAfterMs) > 0 && spanMs > Number(block.breathAfterMs)) {
+        designedHolds.push({ startMs: spanMs - Number(block.breathAfterMs), endMs: spanMs });
+      }
+    }
+    const inDesignedHold = (t0, t1) => {
+      if (!designedHolds.length) return false;
+      const mid = (t0 + t1) * 0.5;
+      return designedHolds.some((h) => mid >= h.startMs && mid <= h.endMs);
+    };
+
     // Mid-section static deadness check (30%..85% span)
-    const midSamples = samples.filter((s) => s.progress >= 0.30 && s.progress <= 0.88 && s.deltaMae !== null);
+    const midSamples = [];
+    for (let i = 1; i < samples.length; i += 1) {
+      const s = samples[i];
+      if (s.progress >= 0.30 && s.progress <= 0.88 && s.deltaMae !== null && !inDesignedHold(samples[i - 1].localMs, s.localMs)) {
+        midSamples.push(s);
+      }
+    }
     const staticMidPairs = midSamples.filter((s) => s.deltaMae < 0.0015).length;
     const midStaticFraction = midSamples.length ? staticMidPairs / midSamples.length : 0;
     if (midSamples.length >= 2 && midStaticFraction > 0.35) {
       issues.push({
         severity: 'warn',
         code: 'static-mid-section',
-        message: `Mid-section appears static across ${Math.round(midStaticFraction * 100)}% of sampled intervals (MAE < 0.15%). Add ongoing mechanism, cue progression, or beat motion.`,
+        message: `Mid-section appears static across ${Math.round(midStaticFraction * 100)}% of sampled intervals (MAE < 0.15%). Add ongoing mechanism, cue progression, or declared designedHold.`,
       });
     }
 
@@ -378,11 +411,15 @@ export async function auditSceneMotion(projectPath, { sceneId, outputDir, ...opt
       });
     }
 
-    // Action cadence check: flag >= 4.0s continuous span with minimal visual change (MAE < 0.8%)
+    // Action cadence check: flag >= 4.0s continuous span with minimal visual change (MAE < 0.8%) outside designedHolds
     let stagnantRunMs = 0;
     let maxStagnantMs = 0;
     for (let i = 1; i < samples.length; i += 1) {
       const dt = Math.max(0, samples[i].localMs - samples[i - 1].localMs);
+      if (inDesignedHold(samples[i - 1].localMs, samples[i].localMs)) {
+        stagnantRunMs = 0;
+        continue;
+      }
       if ((samples[i].deltaMae ?? 1) < 0.008) {
         stagnantRunMs += dt;
         maxStagnantMs = Math.max(maxStagnantMs, stagnantRunMs);

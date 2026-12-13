@@ -10,6 +10,7 @@ import {
   submitGateArtifact,
 } from './production.mjs';
 import { planStoryboard } from './storyboard-planner.mjs';
+import { auditScriptGovernance } from './script-audit.mjs';
 
 const CHECKPOINT_GATES = Object.freeze({
   plan: ['G0', 'G1', 'G2', 'G3'],
@@ -159,6 +160,13 @@ export async function streamlinedPlan(projectPath, payload = {}) {
     }
   }
 
+  const afterPlan = readProject(projectPath).project;
+  const scriptAudit = auditScriptGovernance({
+    brief: afterPlan.brief,
+    script: afterPlan.script,
+    storyboard: board,
+  });
+
   return {
     checkpoint: 'plan',
     stage: 'G3',
@@ -166,6 +174,12 @@ export async function streamlinedPlan(projectPath, payload = {}) {
     awaitingApproval: status.gates.G3.status === 'machine-passed',
     issues,
     storyboard: board,
+    scriptAudit: {
+      ok: scriptAudit.ok,
+      warnings: scriptAudit.warnings,
+      metrics: scriptAudit.metrics,
+      reviewPath: 'production/script-review.md',
+    },
     captures: status.captures,
     status,
     revision: status.revision,

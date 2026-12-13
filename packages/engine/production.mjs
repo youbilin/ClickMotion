@@ -10,6 +10,7 @@ import { defaultFfmpegBinary, probeMedia, runMediaCommand } from './render/media
 import { captureInventory, captureKind, checkVisualPlan, frameInputs, isEnhancedCaptureShot, planVisuals } from './visual-plan.mjs';
 import { creativeBriefIssues, narrativeIssues, newCreative, reviseCreative, selected, validateCreative } from './creative.mjs';
 import { createQaReport, qaPolicy, sceneReadings } from './production-qa.mjs';
+import { auditScriptGovernance } from './script-audit.mjs';
 import { checkWorkflow, planSources, sourceKinds } from './production-planner.mjs';
 
 const paths = {
@@ -279,9 +280,20 @@ function editable(path, options) {
 function briefArtifact(raw, project, genre) {
   const { schema = 'clickvideo.brief/2', topic, genreId = genre.id, subStyle = genre.defaultSubStyle,
     audience, durationTargetSec, aspectRatio = project.canvas.aspectRatio, tone, keyQuestion,
-    mustInclude = [], mustAvoid = [], sensitivity, deliverables, visualMode, captureGoals } = raw;
-  return { schema, topic, genreId, subStyle, audience, durationTargetSec, aspectRatio, tone, keyQuestion,
-    mustInclude, mustAvoid, sensitivity, deliverables, visualMode, captureGoals, outcome: raw.outcome, purposes: raw.purposes, workflow: raw.workflow };
+    mustInclude = [], mustAvoid = [], sensitivity, deliverables, visualMode, captureGoals,
+    thesis, endingTakeaway, coreMetaphor, outOfScope, spokenTerms, dials, strictScriptCoverage } = raw;
+  return {
+    schema, topic, genreId, subStyle, audience, durationTargetSec, aspectRatio, tone, keyQuestion,
+    mustInclude, mustAvoid, sensitivity, deliverables, visualMode, captureGoals,
+    outcome: raw.outcome, purposes: raw.purposes, workflow: raw.workflow,
+    ...(thesis ? { thesis } : {}),
+    ...(endingTakeaway ? { endingTakeaway } : {}),
+    ...(coreMetaphor ? { coreMetaphor } : {}),
+    ...(Array.isArray(outOfScope) && outOfScope.length ? { outOfScope } : {}),
+    ...(Array.isArray(spokenTerms) && spokenTerms.length ? { spokenTerms } : {}),
+    ...(dials ? { dials } : {}),
+    ...(strictScriptCoverage === true ? { strictScriptCoverage: true } : {}),
+  };
 }
 
 export function previewBrief(project, raw, creative) {
@@ -319,7 +331,8 @@ export function prepareProductionScene(info, props, source) {
 }
 
 export function sceneFingerprint(scene, dir, project = null) {
-  const base = [scene.props, scene.theme, scene.durationMs, digest(resolveProjectAsset(dir, scene.entry)), sceneAssets(dir, scene.assetsBase)];
+  // Normalize via redactMetadata so persisted sanitized project props match preflight hashing.
+  const base = [redactMetadata(scene.props), scene.theme, scene.durationMs, digest(resolveProjectAsset(dir, scene.entry)), sceneAssets(dir, scene.assetsBase)];
   if (!Array.isArray(scene.captureRefs) || !scene.captureRefs.length) return hash(base);
   const packById = new Map((project?.captures || []).map(c => [c.id, c]));
   const stepById = new Map((project?.tracks?.visual || []).filter(captureKind).map(s => [s.id, s]));
@@ -511,15 +524,24 @@ export async function submitGateArtifact(path, options = {}) {
       human = state.mode === 'streamlined' ? false : (genre.id !== 'product-demo' || facts.some(f => ['event','number','date'].includes(f?.type)));
       break;
     }
-    case 'G2':
-      issues = checkScript(p, load(dir, 'facts.json'), load(dir, 'gazetteer.json'), brief);
+    case 'G2': {
+      const ledger = load(dir, 'facts.json');
+      const gaz = load(dir, 'gazetteer.json');
+      issues = checkScript(p, ledger, gaz, brief);
       issues.push(...narrativeIssues(state.creative, p));
+      const gov = auditScriptGovernance({ brief: { ...p.brief, ...brief }, script: p.script, ledger });
+      atomicWrite(file(dir, 'script-review.md'), gov.reviewMarkdown);
       break;
+    }
     case 'G3': {
       const board = { schema: 'clickvideo.storyboard/1', fps: p.canvas.fps, ...a };
       files['storyboard.json'] = board;
-      issues = checkStoryboard(board, p, genre, load(dir, 'facts.json'));
-      if (Array.isArray(board.shots)) issues.push(...checkVisualPlan(board, brief, p), ...narrativeIssues(state.creative, p, board));
+      issues = checkStoryboard(board, p, genre, load(dir, 'facts.json'), brief);
+      if (Array.isArray(board.shots)) {
+        issues.push(...checkVisualPlan(board, brief, p), ...narrativeIssues(state.creative, p, board));
+        const gov = auditScriptGovernance({ brief: { ...p.brief, ...brief }, script: p.script, ledger: load(dir, 'facts.json'), storyboard: board });
+        atomicWrite(file(dir, 'script-review.md'), gov.reviewMarkdown);
+      }
       break;
     }
     case 'G4': {

@@ -1,28 +1,32 @@
 {
-  "name": "click-demo-ext",
-  "version": "1.1.0",
-  "description": "Zero-backend interactive product demo Chrome extension (MV3 + IndexedDB): click-to-zoom recording, destructive PII redaction, single-file HTML / GIF / MP4 export.",
+  "name": "click-video",
+  "version": "1.0.0",
+  "description": "Local-first AI product demo, interactive walkthrough, and technical explainer video studio (Chrome MV3 + Tauri Desktop + Studio 2.0 + MCP v3).",
   "license": "MIT",
   "type": "module",
   "private": false,
+  "bin": {
+    "clickvideo": "packages/engine/cli.mjs"
+  },
   "keywords": [
+    "click-video",
+    "clickvideo",
+    "product-demo",
+    "ai-video-studio",
+    "mcp",
     "chrome-extension",
     "manifest-v3",
-    "product-demo",
     "screen-recording",
-    "indexeddb",
-    "privacy",
-    "gif-encoder",
-    "webcodecs"
+    "privacy"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/youbilin/click-demo-ext.git"
+    "url": "git+https://github.com/youbilin/click-video.git"
   },
   "bugs": {
-    "url": "https://github.com/youbilin/click-demo-ext/issues"
+    "url": "https://github.com/youbilin/click-video/issues"
   },
-  "homepage": "https://youbilin.github.io/click-demo-ext/",
+  "homepage": "https://youbilin.github.io/click-video/",
   "engines": {
     "node": ">=20"
   },

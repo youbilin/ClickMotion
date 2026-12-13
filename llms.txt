@@ -1,0 +1,40 @@
+# ClickVideo (`click-video` v1.0.0) — Agent Index
+
+> Local-first AI product demo, interactive walkthrough, and technical explainer video studio.
+> Repository: https://github.com/youbilin/click-video
+
+## Quick Commands
+- Setup + Doctor + Skills + MCP config: `node packages/engine/cli.mjs setup`
+- Compact Project Snapshot: `node packages/engine/cli.mjs snapshot <projectDir>`
+- Script Anti-Drift Audit: `node packages/engine/cli.mjs script-audit <projectDir>`
+- Telemetry Auto-Zoom & Speed-Ramp: `node packages/engine/cli.mjs telemetry <projectDir>`
+- Portable 20s HTML Sample Player: `node packages/engine/cli.mjs sample <projectDir>`
+- Render MP4: `node packages/engine/cli.mjs render <projectDir> --preset master`
+- Export Publish Pack: `node packages/engine/cli.mjs publish-pack <projectDir>`
+
+## MCP v3 Tools (Exact 12 Tools in `mcp/server.mjs`)
+- `project_inspect`: list, project, diagnose, doctor, catalog, snapshot, review_notes, checkpoint_create, checkpoint_restore
+- `project_configure`: create/init, dials, referenceImages style-clone, brandOverride, director, score/BGM, camera, webcam, reviewNote, resolveReviewNoteId, deleteReviewNoteId, telemetryPlan, transcriptCuts
+- `production_plan`: read-only planning, brief preview/submit, auditScript, storyboard drafting
+- `production_gate`: status, audit, streamlined checkpoints (plan, preview, release), strict gates (G0..G8)
+- `web_capture`: 16:9 semantic DOM capture packs (`pack`), `promote_steps`, `flow`, `step`, `auth`
+- `desktop_capture`: native Windows recorder control + live flow guidance
+- `scene_upsert`: code/preset/rework/blender scenes with `sourcePath`, `captureRefs`, 3-frame preflight
+- `media_assets`: list, document, search, reuse, generate_art, import_3d
+- `voice_produce`: script blocks + cast, cached TTS + alignTimeline, one-take `split_take`, transcribe, teleprompter
+- `inspect_visuals`: keyframes, step, shot_review, motion_audit, transition_strip, audio_audit (100ms dynamics), cold_read, delivered_qa, style_compare
+- `render_deliverable`: video (`clipRange`, `motionBlurSamples`), rough_cut, capture_preview, html, sample_html, remux_audio, publish_pack, remotion
+- `cover_studio`: select_frames, plan_assets, attach_asset, compose
+
+## 5 Canonical Agent Skills (`packages/visual-skills/skills/`)
+- `clickvideo-workflow` (with 4 Archetype Playbooks: `archetype-repo-launch`, `archetype-saas-demo`, `archetype-tech-explainer`, `archetype-raw-take-polish` + Blind Critic Protocol)
+- `clickvideo-story`
+- `clickvideo-style`
+- `clickvideo-motion`
+- `clickvideo-sound`
+
+## 9 Built-In Style Skills (`packages/visual-skills/styles/`)
+apple-ceramic, blueprint-chalk, broadcast-data, cyber-terminal, editorial-paper, kinetic-punch, obsidian-glass, painted-ink, warm-studio
+
+## 25 Built-In Visual Scene Skills (`packages/visual-skills/scenes/`)
+bento-feature-grid, chaos-to-order-hook, chapter-divider, chart-story, code-diff-spotlight, code-magic-move, device-3d-stage, flow-architecture, github-repo-showcase, hero-title, kinetic-headline-reel, kinetic-quote-card, metric-counter, news-editorial, outro-cta, problem-solution-split, product-spotlight-card, ranking-board, split-compare, terminal-replay, timeline-roadmap, ui-callout-tour, web-evidence-cards, web-interactive-tour, web-split-mechanism

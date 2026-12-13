@@ -149,7 +149,7 @@ jobs:
           import zipfile, json, sys
           from pathlib import Path
           source_manifest = json.loads(Path('apps/extension/manifest.json').read_text())
-          z = zipfile.ZipFile(f"dist/click-demo-ext-{source_manifest['version']}.zip")
+          z = zipfile.ZipFile(f"dist/clickvideo-extension-{source_manifest['version']}.zip")
           names = set(z.namelist())
           required = {
               'manifest.json',
@@ -176,7 +176,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: click-demo-ext-zip
+          name: click-video-extension-zip
           path: dist/*.zip
 
   pages-build:

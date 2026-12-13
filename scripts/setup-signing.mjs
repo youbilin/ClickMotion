@@ -24,7 +24,7 @@ config.bundle.createUpdaterArtifacts = true;
 config.plugins ||= {};
 config.plugins.updater = {
   ...config.plugins.updater, pubkey, requireSignedVersion: true,
-  endpoints: ['https://github.com/youbilin/click-demo-ext/releases/latest/download/latest.json'],
+  endpoints: ['https://github.com/youbilin/click-video/releases/latest/download/latest.json'],
 };
 writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`);
 console.log(`Configured the update public key. Private key retained outside Git: ${key}`);

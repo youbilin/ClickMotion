@@ -15,7 +15,7 @@ export function makeUpdateManifest(version, filename, signature, now = new Date(
   if (signedVersion !== version) throw new Error('The update signature must be bound to the release version.');
   const update = {
     signature: signature.trim(),
-    url: `https://github.com/youbilin/click-demo-ext/releases/download/v${version}/${encodeURIComponent(filename)}`,
+    url: `https://github.com/youbilin/click-video/releases/download/v${version}/${encodeURIComponent(filename)}`,
   };
   return { version, notes: `ClickVideo ${version}`, pub_date: now.toISOString(), platforms: {
     'windows-x86_64': update, 'windows-x86_64-nsis': update,

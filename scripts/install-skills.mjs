@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Cross-Agent Skill Installer for ClickVideo v4.
+ * Cross-Agent Skill Installer for ClickVideo v1.0.0 (V12).
  *
- * Installs the 4 modular ClickVideo Agent Skills (`clickvideo-workflow`, `clickvideo-style`,
- * `clickvideo-motion`, `clickvideo-sound`) into detected local Agent skill directories:
+ * Installs the 5 modular ClickVideo Agent Skills (`clickvideo-workflow`, `clickvideo-story`,
+ * `clickvideo-style`, `clickvideo-motion`, `clickvideo-sound`) into detected local Agent skill directories:
  *   - ~/.claude/skills
  *   - ~/.codex/skills
  *   - ~/.gemini/config/skills

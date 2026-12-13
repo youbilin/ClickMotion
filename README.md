@@ -1,62 +1,69 @@
-# ClickVideo (`click-demo-ext`)
+# ClickVideo (`click-video`)
 
-**ClickVideo V10** is an AI-native product demo & technical explainer video studio that combines **real interactive browser capture**, **25 built-in Canvas2D/WebGL/3D presets**, **timeline-synced AI voiceover + interaction SFX**, and a **local Chrome MV3 / Desktop Studio workbench** — controllable end-to-end by coding agents via **12 high-cohesion MCP v3 tools** or CLI.
+> **Release v1.0.0 (V12 Architecture)** — Local-first AI product demo, interactive walkthrough & technical explainer video studio.
+
+ClickVideo combines **real interactive browser & desktop capture**, **25 built-in Canvas2D / WebGL / 3D Visual Skills**, **9 Style Skills + Reference Style Cloning**, **timeline-synced voiceover & procedural Score Engine**, a **zero-flicker React Studio 2.0 workbench**, and a **12-tool MCP v3 server** controllable end-to-end by coding agents (`Claude Code`, `Codex`, `Gemini CLI`, `Cursor`, `Antigravity`).
 
 ---
 
-## What's New in V9 & V10
+## Key Capabilities
 
-1. **Streamlined 12-Tool MCP v3 & 3-Checkpoint Workflow**: Consolidated 75 fine-grained RPCs into **12 high-cohesion tools** (`mcp/v3-tools.mjs`, default `mode: 'streamlined'` with `plan -> preview -> release`, internal legacy dispatch compatibility, plus one-command `doctor` environment diagnostics & `withCover: true` release cover export).
-2. **16:9 Interactive Web Capture Engine (`web_capture`)**: Captures live websites at `1440x810@2x` (`2880x1620`), auto-declutters overlays, extracts DOM `targets` + redacted element `crops`, executes chained real DOM `interactions` (`click`/`hover`/`type`/`scroll` capturing `before -> after` UI states & coordinates), and unifies Extension/`flow` steps via `promote_steps`.
-3. **V10 Interactive Web & Code Presets (`cv/web-stage` + 25 Built-in Skills)**: Adds 5 parametric V10 presets (`chaos-to-order-hook`, `web-interactive-tour`, `web-split-mechanism`, `web-evidence-cards`, `code-diff-spotlight`) alongside freeform `code-scene` authoring, rendering curved vector cursors, click ripples, typing overlays, and cue-synced click/typing SFX.
-4. **Incremental Segment Render Cache & Studio V9/V10 Sync**: Per-scene SHA-256 segment caching (`.cache/render-segments`, `--no-cache` bypass) skips re-rendering unchanged scenes; Studio UI adds header checkpoint status, `CapturesPanel` visual click-point retargeting + step promotion, and Settings Environment Doctor.
+1. **Streamlined 12-Tool MCP v3 & 3-Checkpoint Workflow**: High-cohesion agent surface (`plan -> preview -> release`) with compact ~2 KB `snapshot` digests, Clean-Context Blind Critic visual QA, and human-in-the-loop `review_notes`.
+2. **Real 16:9 Interactive Web Capture & Destructive PII Redaction**: Playwright `web_capture` (`1440x810@2x`, auto-declutter, DOM ROIs, redacted element crops, `before -> after` interactions) alongside Chrome MV3 Extension & Tauri Windows WGC capture with pixel-destructive redaction (`blur` / `pixelate` / `solid`).
+3. **Telemetry Auto-Zoom & Edit-by-Transcript**: Converts desktop `events.json` telemetry into smooth camera zoom keyframes and idle speed-ramps (`speedRamps`); click caption words in Studio to toggle reversible `timelineCuts`.
+4. **Zero-Flicker Studio 2.0 Workbench**: Live `clickvideo.stage.patch` preview hot-patching, direct canvas redaction & review-note pinning, Per-Film Dials (`clock`, `continuity`, `register`, `textPolicy`), one-click reference style cloning, one-take `split_take` dubbing, and a dedicated Delivered QA workspace (`hook_sheet.png`, `phone_360_sheet.png`, 100ms audio dynamics).
+5. **Fast Iteration & Multi-Format Delivery**: Incremental SHA-256 segment cache, `motionBlurSamples`, `clipRange` slices, stream-copy `remux_audio`, portable 20s `sample_html` player, 60fps MP4, self-contained interactive HTML, GIF, multi-ratio covers, and `publish_pack` (`captions.srt`, `chapters.txt`, `publish.md`).
 
 ---
 
 ## Quick Start
 
-### 1. Install Engine & MCP Dependencies (Root has Zero Runtime Dependencies)
+### 1. Install Engine, MCP & Studio Dependencies (Root has Zero Runtime Dependencies)
 
 ```bash
 npm ci --prefix mcp
 npm ci --prefix packages/engine
+npm ci --prefix packages/studio-app
 ```
 
 Requires **Node.js 20.3+**, **FFmpeg / FFprobe**, and local **Chrome / Edge** (or Engine Playwright Chromium).
 
-### 2. Run Verification & Tests
+### 2. One-Command Environment Doctor & Cross-Agent Skill Sync
 
 ```bash
-node scripts/test.mjs --test-concurrency=1
-npm run check
-```
-
-### 3. Install Agent Visual Skills (`Claude / Codex / Gemini / Antigravity`)
-
-```bash
+node packages/engine/cli.mjs setup
+# Or install skills directly:
 npm run install:skills
 ```
 
-### 4. Load the Chrome MV3 Extension (Optional Manual DOM Capture)
+### 3. Run Verification & Full Test Suite
 
-1. Run `node scripts/build-ext.mjs` (writes unpacked extension files to `dist/ext/`).
-2. Open `chrome://extensions` in Chrome or Edge, enable **Developer mode**, and click **Load unpacked** selecting the folder with `manifest.json`.
+```bash
+npm run check
+node scripts/test.mjs --test-concurrency=1
+```
+
+### 4. Load the Chrome MV3 Extension (Optional Browser Tab Capture)
+
+1. Run `node scripts/build-ext.mjs` (writes unpacked files + `manifest.json` to `dist/ext/`).
+2. Open `chrome://extensions` in Chrome or Edge, enable **Developer mode**, and click **Load unpacked** selecting `dist/ext/`.
 
 ### 5. Connect the MCP v3 Server
 
-See [docs/MCP.md](docs/MCP.md) for full Claude Desktop / Cursor / Codex / Antigravity configuration. Default `tools/list` advertises the 12 core v3 tools (`project_inspect`, `project_configure`, `production_plan`, `production_gate`, `web_capture`, `desktop_capture`, `scene_upsert`, `media_assets`, `voice_produce`, `inspect_visuals`, `render_deliverable`, `cover_studio`).
+Run `node packages/engine/cli.mjs mcp-config` or follow [docs/MCP.md](docs/MCP.md) to connect the 12 core v3 tools (`project_inspect`, `project_configure`, `production_plan`, `production_gate`, `web_capture`, `desktop_capture`, `scene_upsert`, `media_assets`, `voice_produce`, `inspect_visuals`, `render_deliverable`, `cover_studio`).
 
-### 6. CLI Parity (`packages/engine/cli.mjs`)
+### 6. Unified CLI Parity (`packages/engine/cli.mjs`)
 
 ```bash
 node packages/engine/cli.mjs doctor
-node packages/engine/cli.mjs create "GitHub Intro" --dir /path/to/workspace --genre tech-explainer
-node packages/engine/cli.mjs capture-web /path/to/workspace --id gh_main --url https://github.com/facebook/react --privacy public-site --declutter
-node packages/engine/cli.mjs plan /path/to/workspace --confirm
-node packages/engine/cli.mjs voice /path/to/workspace --synthesize --align
-node packages/engine/cli.mjs preview /path/to/workspace --confirm
-node packages/engine/cli.mjs release /path/to/workspace --confirm --render --preset master --out /path/to/out.mp4
-node packages/engine/cli.mjs render /path/to/workspace --preset master [--no-cache]
+node packages/engine/cli.mjs init /path/to/workspace "GitHub Launch" tech-explainer
+node packages/engine/cli.mjs capture-web /path/to/workspace spec.json
+node packages/engine/cli.mjs telemetry /path/to/workspace
+node packages/engine/cli.mjs script-audit /path/to/workspace
+node packages/engine/cli.mjs snapshot /path/to/workspace
+node packages/engine/cli.mjs sample /path/to/workspace
+node packages/engine/cli.mjs render /path/to/workspace --preset master
+node packages/engine/cli.mjs publish-pack /path/to/workspace
 ```
 
 ---
@@ -64,22 +71,23 @@ node packages/engine/cli.mjs render /path/to/workspace --preset master [--no-cac
 ## Project Architecture
 
 | Module | Purpose |
-|--------|---------|
-| `packages/core/` | Zero-dependency engine logic: `model.js` (canonical v4/V9 schema + `captures`/`streamlined` mode), `motion-engine.js` (C1 camera + spring cursor physics), `pii-redactor.js` (regex + OCR pixel redaction), `storage.js` (bundle & asset helpers), `html-exporter.js` (single-file interactive tour), `gif-encoder.js` & `mp4-muxer.js` (local encoders). |
-| `packages/extension/` | MV3 extension capture layer: `manifest.json`, `service-worker.js`, `recorder.js` (DOM + mouse/keystroke + tab capture), popup & bridge pairing. |
-| `packages/studio/` & `packages/studio-app/` | Local Studio timeline editor, React workbench (`CapturesPanel` click-point retargeting, `Settings` Doctor card, 3-checkpoint header) & Web/Tauri adapter, with director overlays, step editing, and preview playback. |
-| `packages/scene-runtime/` | Deterministic headless Chromium stage runtime: `cv/kit`, `cv/web-stage`, `cv/stage-3d`, `cv/craft-3d`, `cv/stage25d`, `cv/carto`, `cv/models-3d`. |
-| `packages/engine/` | Headless Node orchestration: `auto-recorder/` (`1440x810@2x` interactive capture + `promoteStepsToCaptures`), `doctor.mjs` diagnostics, `production.mjs`, `streamlined-workflow.mjs`, `production-qa.mjs`, `render/` (incremental `segment-cache.mjs` + Playwright/FFmpeg mastering), `cli.mjs`. |
-| `packages/visual-skills/` | Agent skills (`clickvideo-workflow`, `clickvideo-story`, `clickvideo-style`, `clickvideo-motion`, `clickvideo-sound`) installed via `npm run install:skills`. |
-| `mcp/` | Stdio JSON-RPC 2.0 MCP Server v3 (`server.mjs`, `v3-tools.mjs`, `v2-tools.mjs`, `schema.mjs`, `raster.mjs`). |
+|---|---|
+| `packages/core/` | Zero-dependency pure logic: `model.js`, `motion-engine.js`, `time-edits.js`, `pii-redactor.js`, `storage.js` (IndexedDB/memory store), `html-exporter.js` (self-contained tour), `gif-encoder.js` & `mp4-muxer.js`. |
+| `packages/engine/` | Local orchestration: Bridge HTTP/WS server, `web_capture`, `project-snapshot.mjs`, `review-notes.mjs`, `telemetry-planner.mjs`, `script-audit.mjs`, `style-clone.mjs`, `split-take.mjs`, `pixel-qa.mjs`, `audio-audit.mjs`, `sample-player.mjs`, `segment-cache.mjs`, `cli.mjs`. |
+| `packages/scene-runtime/` | Deterministic Chromium stage (`stage.js` with `patch()`, `cv/kit`, `cv/web-stage`, `cv/stage-3d`, `cv/craft-3d`, `cv/stage-25d`, `cv/carto`, `cv/models-3d`). |
+| `packages/studio/` & `packages/studio-app/` | Zero-dep extension shell (`packages/studio/`) + React 19 + TypeScript Studio 2.0 workbench (`Preview`, `Timeline`, `ScriptPanel`, `PropsPanel`, `CapturesPanel`, `ExportPanel`, `QaReview`, `CoverWorkshop`, `Dubbing`, `Settings`). |
+| `packages/visual-skills/` | 5 canonical Agent Skills + 4 Archetype Playbooks, 9 Style Skills, 3 Genres, and 25 Scene Skills. |
+| `apps/extension/` & `apps/desktop/` | Chrome MV3 extension (`manifest.json`, `service-worker.js`, `recorder.js`) + Tauri v2 / Rust Windows native recorder & Studio host. |
+| `mcp/` | Stdio JSON-RPC 2.0 MCP v3 server (`server.mjs`, `v3-tools.mjs`). |
 
 ---
 
 ## Documentation
 
-- [docs/MCP.md](docs/MCP.md) — MCP v3 12-tool reference & JSON-RPC transport setup
-- [docs/FINAL_V8_PLAN.md](docs/FINAL_V8_PLAN.md) — Current implementation status (V8 -> V10)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Core/Engine/Studio boundaries & data flow
-- [docs/PRIVACY.md](docs/PRIVACY.md) — PII redaction, `public-site` vs `authenticated` modes, & credential isolation
-- [docs/USAGE.md](docs/USAGE.md) — Extension, Studio & export usage guide
-- [ROADMAP.md](ROADMAP.md) & [LICENSE](LICENSE)
+- [docs/V12_PLAN.md](docs/V12_PLAN.md) — V12 Architecture & Execution Plan (Release `v1.0.0`)
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, hot-patch stage, telemetry & QA pipelines
+- [docs/MCP.md](docs/MCP.md) — MCP v3 12-tool specification & streamlined workflow
+- [docs/USAGE.md](docs/USAGE.md) — CLI, Studio 2.0 workbench, Extension, Desktop & Playbooks
+- [docs/PRIVACY.md](docs/PRIVACY.md) — Destructive redaction, extension permission boundaries & credential vault
+- [llms.txt](llms.txt) — Compact machine-readable index for coding agents
+- [ROADMAP.md](ROADMAP.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [LICENSE](LICENSE)

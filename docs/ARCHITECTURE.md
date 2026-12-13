@@ -1,119 +1,70 @@
-# ClickVideo Architecture
+# ClickVideo Architecture (`v1.0.0`)
 
-## 1. Data flow
+ClickVideo (`click-video`) is a local-first AI product demo, technical explainer, and interactive walkthrough studio. It combines a deterministic browser/Canvas/WebGL/3D stage runtime, Playwright-powered interactive web capture, a Windows Desktop native recorder, an MV3 Chrome extension, a React Studio 2.0 workbench, and a 12-tool MCP v3 server.
 
-```text
-[Any web app in Chrome]
-   │  (activeTab, injected on demand — no <all_urls>)
-   ▼
-[Content recorder]  apps/extension/src/content/recorder.js
-   │  click (x, y) + viewport + DPR + stable selector + PII rects
-   ▼
-[Service worker]    apps/extension/src/background/service-worker.js
-   │  state machine in chrome.storage.session (survives the 30 s idle kill)
-   │  chrome.tabs.captureVisibleTab → OffscreenCanvas → destructive redaction
-   │  → WebP 0.82 → IndexedDB (sessions + frames stores)
-   ▼
-[Studio]            packages/studio/ (via adapter.js)
-   ├─ timeline edit (add / reorder / delete / caption / zoom / duration)
-   ├─ drag-to-redact (pixelate · blur · solid)
-   └─ export
-        ├─ single-file interactive HTML  (core/html-exporter.js)
-        ├─ embeddable card HTML          (same exporter, mode: 'embed')
-        ├─ animated GIF                  (core/gif-encoder.js)
-        ├─ MP4                           (core/mp4-muxer.js + WebCodecs)
-        └─ session JSON                  (text already redacted)
-```
+---
 
-## 2. Module responsibilities
+## 1. Repository Layout & Dependency Boundaries
 
-| Module | Responsibility | Pure? |
-| --- | --- | --- |
-| `packages/core/model.js` | Session/step/region/annotation model (schema v3), normalization, CRUD, `MAX_STEPS` guard | ✅ |
-| `packages/core/motion-engine.js` | Camera math, cubic-bezier easing, cursor spline, playback timeline | ✅ |
-| `packages/core/pii-redactor.js` | Regex PII detection + pixel-level redaction on `{data,width,height}` | ✅ |
-| `packages/core/storage.js` | IndexedDB / pluggable custom backend + in-memory test backend + base64 helpers | ✅ |
-| `packages/core/html-exporter.js` | Self-contained HTML, embed card, gallery, JSON, size report | ✅ |
-| `packages/core/gif-encoder.js` | GIF89a: fixed palette, 32³ LUT quantizer, LZW writer | ✅ |
-| `packages/core/mp4-muxer.js` | ISO-BMFF muxer + `renderMp4` (WebCodecs) + shared frame painter | mostly ✅ |
-| `packages/core/frame-tools.js` | Frame decoding, destructive redaction, WebP canvas pipeline | browser |
-| `packages/studio/adapter.js` | Host abstraction (`chrome-extension`, standalone `web`, desktop bridge) | browser |
-| `packages/studio/studio.js` | Workbench UI, canvas preview, export orchestration | browser |
-| `apps/extension/src/background/service-worker.js` | State machine, capture orchestration, message API | browser |
-| `apps/extension/src/content/recorder.js` | Click/Enter capture, selector building, visible-PII scanning | browser |
+| Package / App | Role | Runtime Deps |
+|---|---|---|
+| `packages/core/` | Pure, platform-agnostic schema (`model.js`), C1 camera & spring cursor math (`motion-engine.js`), non-destructive cut/ramp timing (`time-edits.js`), destructive PII redaction (`pii-redactor.js`), single-file HTML/GIF/MP4 encoders, and immutable editing operations (`editor-operations.js`). | **Zero** (`chrome.*`-free) |
+| `packages/engine/` | Node.js orchestration: Bridge HTTP/WS server (`bridge/`), Playwright web capture (`auto-recorder/`), script anti-drift auditor (`script-audit.mjs`), compact context snapshots (`project-snapshot.mjs`), review notes (`review-notes.mjs`), telemetry auto-zoom/speed-ramp planner (`telemetry-planner.mjs`), TTS/ASR/split-take AI router (`ai-router/`), reference style cloner (`style-clone.mjs`), cover engine, pixel/audio QA, and multi-worker MP4/HTML/publish-pack mastering (`render/`). | Isolated in `packages/engine/package.json` |
+| `packages/scene-runtime/` | Deterministic headless Chromium stage (`stage.js`, `stage-embed.js`, `kit/`, `web-stage`, `stage-3d`, `craft-3d`, `stage-25d`, `carto`, `models-3d`). Supports `init`, `seek`, and zero-flicker `patch`. | Built static bundle |
+| `packages/studio-app/` | React 19 + TypeScript Studio 2.0 workbench (`Hub`, `Editor`, `Preview`, `Timeline`, `ScriptPanel`, `PropsPanel`, `CapturesPanel`, `ExportPanel`, `QaReview`, `CoverWorkshop`, `Dubbing`, `Settings`). | React / Vite (`packages/studio-app`) |
+| `packages/studio/` | Lightweight zero-dep standalone Studio shell for extension-only workflows (`chrome.*`-free except `adapter.js`). | **Zero** |
+| `packages/visual-skills/` | 5 modular Agent Skills (`clickvideo-*`), 9 built-in Style Skills, 3 Genres, and 25 built-in Scene Skills. | Static assets |
+| `apps/extension/` | Chrome MV3 extension (`activeTab`, `storage`, `scripting`, `unlimitedStorage`) for on-demand DOM click/typing capture and local IndexedDB storage. | **Zero** |
+| `apps/desktop/` | Tauri v2 + Rust native Windows recorder (WGC 60fps capture + global input `events.json` telemetry + WASAPI audio + Windows OCR + invisible teleprompter overlay + WebView2 hosting Studio 2.0). | Rust / Tauri |
+| `mcp/` | Stdio JSON-RPC 2.0 MCP v3 server exposing 12 high-cohesion tools over local project bundles. | `@napi-rs/canvas` only |
 
-"Pure" means it runs unchanged under Node.js, which is why 32 of the tests can run
-with `node scripts/test.mjs` and zero dependencies.
+---
 
-## 3. Coordinate model
-
-Every click is stored twice:
-
-- **raw** `x`, `y` in CSS pixels — used by the inspector and for debugging;
-- **normalized** `nx`, `ny` in `0..1` — the single source of truth for rendering.
-
-`captureVisibleTab` returns *physical* pixels while `event.clientX` is in *CSS*
-pixels, so the two only agree at DPR = 1. Storing normalized fractions removes the
-entire class of High-DPI hotspot drift described in ROADMAP §4.2.
-
-## 4. Camera model
-
-A scene's camera is `translate(tx, ty) scale(s)` with `transform-origin: 0 0` over
-a box that fills the stage. For a focus at fraction `fx`:
+## 2. Core Data Flow
 
 ```text
-tx = clamp(0.5 - s * fx, 1 - s, 0)
+[Sources: Extension Recorder | Playwright web_capture | Desktop WGC + events.json | Code Scenes]
+                                         │
+                                         ▼
+                        [Local Workspace: project.json + assets]
+                    ┌────────────────────┼────────────────────┐
+                    ▼                    ▼                    ▼
+        [Studio 2.0 Workbench]    [MCP v3 Server]       [Unified CLI]
+         • Hot-patch Preview       • 12 core tools       • clickvideo setup
+         • Canvas Overlay Edit     • snapshot (low-tok)  • snapshot / telemetry
+         • Edit-by-Transcript      • Blind Critic QA     • sample / render
+                    └────────────────────┼────────────────────┘
+                                         ▼
+           [Deterministic Outputs: MP4 (60fps) · 20s Sample HTML ·
+            Interactive Tour HTML · GIF · Covers · Publish Pack]
 ```
 
-The clamp keeps the screenshot glued to the stage edges so a click near a corner
-never reveals empty background. Because everything is a fraction, the same numbers
-drive the 360 px embed card and a 1600 px MP4 render.
+---
 
-## 5. Redaction
+## 3. V12 Key Mechanisms
 
-Two independent layers:
+### 3.1 Zero-Flicker Live Stage Hot-Patching
+Studio separates **structural scene changes** (adding/removing scenes, swapping HTML entry paths, resizing canvas) from **metadata/property updates** (titles, `props`, transitions, `dials`, captions, camera keyframes, `reviewNotes`):
+1. `POST /v1/stage-sessions/:id/sync` reloads the latest project from disk and calls `host.update(safeSession, safeFrames)` in `packages/engine/render/asset-host.mjs` without recreating the capability server.
+2. Studio sends `postMessage({ type: 'clickvideo.stage.patch', timeMs })` to `stage-embed.js`.
+3. `window.__CV_STAGE__.patch(input)` selectively unmounts only code-scene iframes whose `entry`, `virtualSkill`, `theme`, `props`, or `captureRefs` changed, updates the timeline, and immediately re-seeks to `timeMs`.
 
-1. **Text** — `detectPiiMatches` runs on step labels, notes, page titles and the
-   recorder's snippets before anything is persisted.
-2. **Pixels** — `applyRedactions` rewrites the RGBA buffer of the captured frame.
-   The redaction is applied *before* the WebP encode, so the encoded frame simply
-   does not contain the original pixels. Re-opening the export and deleting a DOM
-   overlay cannot restore them (ROADMAP §4.4).
+### 3.2 Canonical V11/V12 Project Schema (`packages/core/model.js`)
+- **`brief`**: `topic`, `audience`, `thesis`, `endingTakeaway`, `coreMetaphor`, `outOfScope[]`, `spokenTerms[]`, `mustInclude[]`, `mustAvoid[]`, `strictScriptCoverage`, and **Per-Film Dials** (`dials: { clock, continuity, register, textPolicy }`).
+- **`script.blocks[]`**: spoken narration with `[cue:id]` tags, `role` (`hook`, `pain`, `tour`, `mechanism`, `contrast`, `turn`, `action`, `callback`, `outro`, `bridge`), `question`, `visualAnchor`, `breathAfterMs`, and `designedHolds: [{ startMs, endMs, reason }]`.
+- **`captures[]`**: semantic `1440x810@2x` browser packs with `regions`, element `crops`, and chained `before -> after` `interactions`.
+- **`tracks.visual[]` (`video-clip`)**: supports `eventsSrc` telemetry linkage and `speedRamps: [{ id, startMs, endMs, rate, reason }]`.
+- **`director.timelineCuts[]`**: reversible non-destructive source-time cuts shared across visuals, captions, and audio PCM (`cutPcm`).
+- **`reviewNotes[]`**: human/critic annotations `{ id, sceneId, timeMs, rect, author, text, status, createdAt, resolvedAt }` with automatic metadata PII redaction.
 
-`redactionCoverage()` returns `{ total, changed, ratio }`, and the Studio surfaces
-that number in the export toast — a visible proof the rewrite really happened.
+### 3.3 Telemetry-Driven Auto-Zoom & Idle Speed-Ramp
+When `apps/desktop` records a continuous window/region video (`clips/*.mp4`), it saves synchronized mouse/keyboard events to `clips/*.events.json`. `telemetry-planner.mjs` clusters nearby clicks/keystrokes into smooth `tracks.camera` blocks and detects idle intervals (`>= idleThresholdMs`) to emit `speedRamps` (or reversible `timelineCuts`).
 
-## 6. State machine (MV3)
+### 3.4 Compact Context Snapshots (`project-snapshot.md`)
+Instead of reading multi-kilobyte raw `project.json` payloads on every agent iteration, `buildProjectSnapshotMarkdown()` compiles a ~2 KB digest containing project metadata, `dials`, thesis, open `reviewNotes`, per-scene timeline/role/anchor table, telemetry/cut counts, and script/pixel QA alerts.
 
-```text
-idle ──START_RECORDING──▶ recording ──STOP_RECORDING──▶ idle
-          │                    │
-          │                    ├─ RECORD_STEP → capture frame → persist
-          │                    └─ tab closed / navigated → auto stop
-          └─ session row created immediately, so a worker restart loses nothing
-```
-
-All mutable state lives in `chrome.storage.session`; the worker never keeps
-`let steps = []` in module scope, which is the single most common MV3 recording bug.
-
-## 7. Export formats
-
-| Format | Writer | Notes |
-| --- | --- | --- |
-| HTML | `exportInteractiveHtml` | Frames inlined as `data:` URLs, runtime inlined as a stringified function, JSON payload escaped (`<`, `>`, U+2028/9) so it cannot break out of `<script>`. |
-| HTML (embed) | same, `mode: 'embed'` | Header/chips/footer markup omitted entirely, controls float over the stage. |
-| GIF | `GifEncoder` | 216-colour web-safe cube + 40-step grey ramp; one nearest-colour LUT computed once and shared by every frame. |
-| MP4 | `muxMp4` | `ftyp` → `mdat` → `moov`, single video track, `avcC` taken verbatim from WebCodecs. |
-
-## 8. Testing strategy
-
-`tests/core.test.js` covers:
-
-- manifest shape and a no-broad-permissions assertion;
-- coordinate round-trips and CRUD limits;
-- easing monotonicity, camera clamping, trail bounds, timeline ordering;
-- PII detection for 8 categories, overlap resolution, deep redaction;
-- pixel redaction: coverage ratio, untouched-outside guarantee, mode mixing;
-- storage round-trip through the in-memory backend;
-- exporter: self-containment, XSS escaping, frame inlining, embed size delta;
-- GIF byte layout and MP4 box order/mdat contents.
+### 3.5 Deterministic Rendering & Delivered QA
+- **Incremental Segment Cache**: Per-scene SHA-256 segment caching under `.cache/render-segments`.
+- **Subframe Motion Blur**: Deterministic `motionBlurSamples` (`1..8`) + `shutterAngle` frame averaging.
+- **Fast Iteration**: `sample_html` (portable 20s HTML scrubber with `?t=` deep-links), `clipRange: [startMs, endMs]` slice rendering, and `remux_audio` (`-c:v copy` audio swap).
+- **Delivered-Pixel & Audio Audit**: `pixel-qa.mjs` extracts `hook_sheet.png` (0–3s muted feed), `phone_360_sheet.png` (360px mobile legibility), and `critic_pack.json`, scanning for blank frame 0, black frames, flashes, and unplanned freezes; `audio-audit.mjs` checks LUFS, True Peak, SNR, and 100ms RMS dynamics (`hasPreHeroBreath`, `silenceSpans`, `dynamicSpreadDb`).

@@ -117,7 +117,8 @@
       "ink-bleed",
       "paper-burn",
       "match-cut",
-      "cut"
+      "cut",
+      "shape-morph"
     ]
   },
   "score": {

@@ -39,7 +39,8 @@
       "grid",
       "push",
       "ink-wipe",
-      "glitch-cut"
+      "glitch-cut",
+      "shape-morph"
     ]
   }
 }

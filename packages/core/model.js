@@ -40,6 +40,7 @@ export const TRANSITION_TYPES = [
   'push',
   'ink-wipe',
   'glitch-cut',
+  'shape-morph',
 ];
 export const TRANSITION_DIRECTIONS = ['left', 'right', 'up', 'down'];
 export const TRANSITION_SFX = [
@@ -158,7 +159,7 @@ export function normalizeTransition(raw) {
     : type === 'zoom-through' || type === 'slats' ? 480
     : type === 'iris' ? 460
     : type === 'grid' ? 500
-    : type === 'ink-wipe' ? 520
+    : type === 'ink-wipe' || type === 'shape-morph' ? 520
     : type === 'push' ? 420
     : 320;
   return {

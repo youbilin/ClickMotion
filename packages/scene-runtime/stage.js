@@ -708,11 +708,12 @@ function applySceneTransition(inEl, outEl, tr, prevAnchor = null) {
     const cyPct = (anchor.cy * 100).toFixed(2);
     const maxR = Math.hypot(Math.max(anchor.cx, 1 - anchor.cx), Math.max(anchor.cy, 1 - anchor.cy)) * 115;
     const rad = (p * maxR).toFixed(2);
+    const irisAccent = runtimeMeta?.style?.activeGround?.accent || runtimeMeta?.style?.grounds?.primary?.accent || '#E8C568';
     inEl.style.clipPath = `circle(${rad}% at ${cxPct}% ${cyPct}%)`;
     inEl.style.transform = `scale(${(1.04 - 0.04 * p).toFixed(4)})`;
     const bell = Math.sin(Math.PI * raw);
     fxOverlay.style.opacity = (bell * 0.45).toFixed(3);
-    fxOverlay.style.background = `radial-gradient(circle at ${cxPct}% ${cyPct}%, transparent ${Math.max(0, Number(rad) - 3).toFixed(1)}%, rgba(125,211,252,0.55) ${rad}%, transparent ${(Number(rad) + 4).toFixed(1)}%)`;
+    fxOverlay.style.background = `radial-gradient(circle at ${cxPct}% ${cyPct}%, transparent ${Math.max(0, Number(rad) - 3).toFixed(1)}%, color-mix(in srgb, ${irisAccent} 55%, transparent) ${rad}%, transparent ${(Number(rad) + 4).toFixed(1)}%)`;
   } else if (tr.type === 'whip-pan') {
     const signX = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
     const signY = dir === 'down' ? 1 : dir === 'up' ? -1 : 0;
@@ -784,6 +785,32 @@ function applySceneTransition(inEl, outEl, tr, prevAnchor = null) {
     inEl.style.filter = `brightness(${(1 + bell * 0.28).toFixed(3)})`;
     if (outEl) outEl.style.filter = `brightness(${(1 + bell * 0.22).toFixed(3)})`;
     glowVeil.style.opacity = (bell * 0.72).toFixed(4);
+  } else if (tr.type === 'shape-morph') {
+    const aW = Math.max(0.12, Math.min(0.9, Number(anchor.w ?? 0.32)));
+    const aH = Math.max(0.12, Math.min(0.9, Number(anchor.h ?? 0.32)));
+    const aLeft = Math.max(0, Math.min(0.45, Number(anchor.x ?? (anchor.cx - aW * 0.5))));
+    const aTop = Math.max(0, Math.min(0.45, Number(anchor.y ?? (anchor.cy - aH * 0.5))));
+    const aRight = Math.max(0, Math.min(0.45, 1 - (aLeft + aW)));
+    const aBottom = Math.max(0, Math.min(0.45, 1 - (aTop + aH)));
+    const topPct = ((1 - p) * aTop * 100).toFixed(2);
+    const rightPct = ((1 - p) * aRight * 100).toFixed(2);
+    const bottomPct = ((1 - p) * aBottom * 100).toFixed(2);
+    const leftPct = ((1 - p) * aLeft * 100).toFixed(2);
+    const radPx = Math.round((1 - p) * 28);
+    const origin = `${(anchor.cx * 100).toFixed(1)}% ${(anchor.cy * 100).toFixed(1)}%`;
+    inEl.style.clipPath = `inset(${topPct}% ${rightPct}% ${bottomPct}% ${leftPct}% round ${radPx}px)`;
+    inEl.style.opacity = Math.min(1, 0.25 + p * 0.75).toFixed(4);
+    inEl.style.transformOrigin = origin;
+    inEl.style.transform = `scale(${(0.92 + 0.08 * p).toFixed(4)})`;
+    if (outEl) {
+      outEl.style.transformOrigin = origin;
+      outEl.style.transform = `scale(${(1 + 0.08 * p).toFixed(4)})`;
+      outEl.style.opacity = Math.max(0, 1 - p * 1.15).toFixed(4);
+    }
+    const bell = Math.sin(Math.PI * raw);
+    const morphAccent = runtimeMeta?.style?.activeGround?.accent || runtimeMeta?.style?.grounds?.primary?.accent || '#E8C568';
+    fxOverlay.style.opacity = (bell * 0.28).toFixed(3);
+    fxOverlay.style.background = `radial-gradient(circle at ${origin}, color-mix(in srgb, ${morphAccent} 35%, transparent), transparent 62%)`;
   }
 }
 

@@ -122,6 +122,124 @@ async function renderAnnotatedSpectrogram(wavPath, { timeline, energyLevels, met
 }
 
 /**
+ * Computes sliding 100ms RMS dynamics: silence spans, loudest payoff window, non-voice peak, and dynamic spread.
+ */
+export function analyzeAudioDynamics(stereo, sampleRate = 48000, { voiceSamples = null, bgmSamples = null, heroTimeMs = null } = {}) {
+  const sr = Math.max(8000, Number(sampleRate) || 48000);
+  const frames = Math.floor((stereo?.length || 0) / 2);
+  if (!frames) {
+    return {
+      loudest100msMs: 0,
+      loudest100msDb: -96,
+      nonVoicePeakMs: 0,
+      nonVoicePeakDb: -96,
+      silenceSpans: [],
+      hasPreHeroBreath: false,
+      dynamicSpreadDb: 0,
+    };
+  }
+  const hasVoiceBed = voiceSamples && voiceSamples.length >= frames;
+  const hasBgm = bgmSamples && bgmSamples.length >= frames * 2;
+  const winFrames = Math.max(1, Math.round(sr * 0.1));
+  const hopFrames = Math.max(1, Math.round(sr * 0.05));
+
+  const windows = [];
+  let loudest100msMs = 0;
+  let loudest100msDb = -96;
+  let nonVoicePeakMs = 0;
+  let nonVoicePeakDb = -96;
+
+  for (let start = 0; start < frames; start += hopFrames) {
+    const end = Math.min(frames, start + winFrames);
+    const n = end - start;
+    if (n <= 0) break;
+    let sumSq = 0;
+    let nvSumSq = 0;
+    for (let i = start; i < end; i += 1) {
+      const l = stereo[i * 2];
+      const r = stereo[i * 2 + 1];
+      sumSq += (l * l + r * r) * 0.5;
+      if (hasBgm) {
+        const bl = bgmSamples[i * 2];
+        const br = bgmSamples[i * 2 + 1];
+        nvSumSq += (bl * bl + br * br) * 0.5;
+      } else if (hasVoiceBed) {
+        const v = voiceSamples[i];
+        const dl = l - v;
+        const dr = r - v;
+        nvSumSq += (dl * dl + dr * dr) * 0.5;
+      } else {
+        nvSumSq += (l * l + r * r) * 0.5;
+      }
+    }
+    const rms = Math.sqrt(sumSq / n);
+    const nvRms = Math.sqrt(nvSumSq / n);
+    const rmsDb = rms > 1e-6 ? 20 * Math.log10(rms) : -96;
+    const nvDb = nvRms > 1e-6 ? 20 * Math.log10(nvRms) : -96;
+    const tMs = Math.round((start / sr) * 1000);
+    windows.push({ tMs, endMs: Math.round((end / sr) * 1000), rmsDb, nvDb });
+    if (rmsDb > loudest100msDb) {
+      loudest100msDb = rmsDb;
+      loudest100msMs = tMs;
+    }
+    if (nvDb > nonVoicePeakDb) {
+      nonVoicePeakDb = nvDb;
+      nonVoicePeakMs = tMs;
+    }
+  }
+
+  const silenceSpans = [];
+  let silStart = null;
+  for (let i = 0; i < windows.length; i += 1) {
+    if (windows[i].rmsDb < -36) {
+      if (silStart === null) silStart = windows[i].tMs;
+    } else if (silStart !== null) {
+      const endMs = windows[i].tMs;
+      if (endMs - silStart >= 400) {
+        silenceSpans.push({ startMs: silStart, endMs, durationMs: endMs - silStart });
+      }
+      silStart = null;
+    }
+  }
+  if (silStart !== null && windows.length) {
+    const endMs = windows[windows.length - 1].endMs;
+    if (endMs - silStart >= 400) {
+      silenceSpans.push({ startMs: silStart, endMs, durationMs: endMs - silStart });
+    }
+  }
+
+  let hasPreHeroBreath = false;
+  if (Number.isFinite(Number(heroTimeMs))) {
+    const hMs = Number(heroTimeMs);
+    const preSilence = silenceSpans.some((sp) => sp.endMs >= hMs - 4000 && sp.startMs <= hMs + 100);
+    const preWin = windows.filter((w) => w.tMs >= hMs - 4000 && w.tMs < hMs - 100);
+    const heroWin = windows.filter((w) => w.tMs >= hMs - 200 && w.tMs <= hMs + 1500);
+    if (preSilence) {
+      hasPreHeroBreath = true;
+    } else if (preWin.length && heroWin.length) {
+      const minPre = Math.min(...preWin.map((w) => w.rmsDb));
+      const maxHero = Math.max(...heroWin.map((w) => w.rmsDb));
+      hasPreHeroBreath = (maxHero - minPre) >= 6.0;
+    }
+  }
+
+  const activeDb = windows.filter((w) => w.rmsDb > -60).map((w) => w.rmsDb).sort((a, b) => a - b);
+  const dynamicSpreadDb = activeDb.length >= 4
+    ? Math.round((activeDb[activeDb.length - 1] - activeDb[Math.floor(activeDb.length * 0.2)]) * 10) / 10
+    : 0;
+
+  return {
+    loudest100msMs,
+    loudest100msDb: Math.round(loudest100msDb * 10) / 10,
+    nonVoicePeakMs,
+    nonVoicePeakDb: Math.round(nonVoicePeakDb * 10) / 10,
+    silenceSpans,
+    hasPreHeroBreath,
+    dynamicSpreadDb,
+  };
+}
+
+/**
  * Mixes and quantifies project audio quality + generates an annotated spectrogram PNG.
  */
 export async function auditProjectAudio(projectPath, options = {}) {
@@ -222,6 +340,14 @@ export async function auditProjectAudio(projectPath, options = {}) {
     }
   }
 
+  const heroScene = sections.find((s) => s.energyLevel === 'climax');
+  const heroTimeMs = heroScene ? heroScene.startMs : null;
+  const dynamics = analyzeAudioDynamics(stereo, sr, {
+    voiceSamples: hasVoice ? voice : null,
+    bgmSamples: bgm.length ? bgm : null,
+    heroTimeMs,
+  });
+
   const outDir = options.outputDir || resolveProjectAsset(projectDir, 'exports');
   mkdirSync(outDir, { recursive: true });
   const specFile = join(outDir, `audit_spectrogram_${randomUUID().slice(0, 8)}.png`);
@@ -252,6 +378,7 @@ export async function auditProjectAudio(projectPath, options = {}) {
     voiceRmsDb,
     bgmRmsDb,
     voiceToBgmSnrDb,
+    dynamics,
     beatGrid: mix.beatGrid,
     score: mix.score,
     transitionSfx: trStats,

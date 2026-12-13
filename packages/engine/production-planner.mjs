@@ -1,7 +1,7 @@
 import { captureKinds, planVisuals } from './visual-plan.mjs';
 
 const routes = {
-  browser: ['操作和结果需要真实界面', '确认页面和权限，用 record_browser_step 探索，auto_record_web_flow 采集，get_step_screenshot 核对脱敏帧', 'capture-step'],
+  browser: ['操作和结果需要真实界面', '用 web_capture (pack) 采集 16:9 网页与 DOM 区域/局部裁切，并在 code-scene 中通过 cv/web-stage 联动动效与原理拆解。', 'capture-step'],
   desktop: ['桌面交互需要原生操作前后帧', '用 desktop_recording 的 selector 打开选择器，由用户确认范围和步骤模式。用 status 核对会话，录完在生成的工程执行 init_production 并检查脱敏帧。', 'capture-step'],
   continuous: ['连续动作需要真实时间轨迹', '用 desktop_recording 的 selector 打开选择器，由用户确认范围、视频模式和音频。用 status 核对会话，录完在生成的工程执行 init_production，保留 MP4 和事件文件并复核隐私。', 'video-clip'],
   supplied: ['优先使用用户提供的原始证据', '确认文件、授权和隐私；静态素材可作为 add_code_scene 资源，不替代 captureId', 'code-scene'],
@@ -92,8 +92,8 @@ export function planRequest({ request, requirements = {}, purposes, interpretati
   if (!sourcePlan && !desktop && !continuous && !web && /实操|演示|walkthrough|demo/i.test(request)) sources.push('desktop');
   const real = !sourcePlan && (web || /实操|实际操作|真实界面|演示|walkthrough|demo/i.test(request));
   const demo = real || requirements.captureGoals?.length || sources.some(k => captureKinds.includes(k)) || ['mixed','capture'].includes(requirements.visualMode);
-  const genreId = requirements.genreId ?? (demo ? 'product-demo' : 'tech-explainer');
-  const explanation = sources.some(k => routes[k][2] === 'code-scene') || (!sourcePlan && /讲解|介绍|解释|explain/i.test(request));
+  const explanation = sources.some(k => routes[k][2] === 'code-scene') || (!sourcePlan && /讲解|介绍|科普|原理|解释|explain|intro|overview/i.test(request));
+  const genreId = requirements.genreId ?? ((web && explanation) ? 'tech-explainer' : (demo ? 'product-demo' : 'tech-explainer'));
   const visualMode = requirements.visualMode ?? (demo || genreId === 'product-demo' ? explanation ? 'mixed' : 'capture' : 'illustration');
   const outcome = requirements.outcome ?? interpretation?.outcome ?? workflow?.at(-1).result ?? (visualMode === 'illustration' ? '能用自己的话解释关键关系' : '能复现操作并辨认成功或失败的结果');
   const proposal = { topic: subject, genreId, audience: interpretation?.audience ?? 'general-public', durationTargetSec: 60,
@@ -104,7 +104,10 @@ export function planRequest({ request, requirements = {}, purposes, interpretati
   if (!requirements.audience) questions.push('audience: 谁会看？他们已经知道什么？');
   if (!requirements.outcome && !requirements.keyQuestion) questions.push('outcome: 观众看完最应该能做什么或回答什么？');
   if (!requirements.mustInclude) questions.push('scope: 哪些内容必须讲，哪些可以略过？');
-  const materials = planSources(proposal, web && !sourcePlan && !desktop && !continuous ? [...sources, 'browser'] : sources);
+  const defaultWebPurposes = web && !sourcePlan && !desktop && !continuous
+    ? (explanation ? [...sources, 'browser', 'diagram'] : [...sources, 'browser'])
+    : sources;
+  const materials = planSources(proposal, defaultWebPurposes);
   for (const item of materials) if (['desktop','continuous'].includes(item.kind)) {
     item.suggestedScope = interpretation?.scope ?? (display ? 'display' : /局部|区域|region/i.test(request) ? 'region' : 'window');
     if (!interpretation?.scope) questions.push('确认录制范围（显示器、窗口或区域），检查通知、敏感内容和系统音频。');

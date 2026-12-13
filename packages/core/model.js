@@ -353,6 +353,94 @@ export function normalizeStepAudio(audio) {
   };
 }
 
+function normalizeCaptureRegionEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const x = round(clamp(raw.x, 0, 1));
+  const y = round(clamp(raw.y, 0, 1));
+  const w = round(clamp(raw.w, 0.002, Math.max(0.002, 1 - x)));
+  const h = round(clamp(raw.h, 0.002, Math.max(0.002, 1 - y)));
+  return {
+    x,
+    y,
+    w,
+    h,
+    ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 120) } : {}),
+    ...(typeof raw.selector === 'string' && raw.selector.trim() ? { selector: raw.selector.trim().slice(0, 400) } : {}),
+    ...(typeof raw.text === 'string' && raw.text.trim() ? { text: raw.text.trim().slice(0, 240) } : {}),
+  };
+}
+
+export function normalizeCaptureRegionMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(raw).slice(0, 64)) {
+    const k = projectKey(key);
+    const entry = normalizeCaptureRegionEntry(val);
+    if (k && entry) out[k] = entry;
+  }
+  return out;
+}
+
+export function normalizeCaptureCropMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(raw).slice(0, 32)) {
+    const k = projectKey(key);
+    const src = safeAssetSource(val?.src);
+    if (!k || !src) continue;
+    const x = round(clamp(val.x, 0, 1));
+    const y = round(clamp(val.y, 0, 1));
+    const w = round(clamp(val.w, 0.002, Math.max(0.002, 1 - x)));
+    const h = round(clamp(val.h, 0.002, Math.max(0.002, 1 - y)));
+    out[k] = {
+      src,
+      width: Math.max(2, Math.round(Number(val.width) || 2)),
+      height: Math.max(2, Math.round(Number(val.height) || 2)),
+      x,
+      y,
+      w,
+      h,
+      ...(typeof val.label === 'string' && val.label.trim() ? { label: val.label.trim().slice(0, 120) } : {}),
+    };
+  }
+  return out;
+}
+
+export function normalizeWebCapture(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const src = safeAssetSource(raw.src);
+  const clipSrc = safeAssetSource(raw.clipSrc);
+  const regions = normalizeCaptureRegionMap(raw.regions);
+  const crops = normalizeCaptureCropMap(raw.crops);
+  if (!src && !clipSrc && !Object.keys(crops).length) return null;
+  const id = projectKey(raw.id) || createId('cap');
+  const kind = ['web-page', 'web-clip', 'element-crop'].includes(raw.kind)
+    ? raw.kind
+    : (clipSrc && !src ? 'web-clip' : 'web-page');
+  const vw = Math.max(2, Math.round(Number(raw.viewport?.width || raw.width) || 1440));
+  const vh = Math.max(2, Math.round(Number(raw.viewport?.height || raw.height) || 810));
+  return {
+    id,
+    kind,
+    pageUrl: typeof raw.pageUrl === 'string' ? raw.pageUrl.slice(0, 500) : '',
+    title: typeof raw.title === 'string' ? raw.title.slice(0, 240) : '',
+    label: typeof raw.label === 'string' ? raw.label.slice(0, 240) : '',
+    ...(src ? { src } : {}),
+    width: Math.max(2, Math.round(Number(raw.width) || vw)),
+    height: Math.max(2, Math.round(Number(raw.height) || vh)),
+    viewport: { width: vw, height: vh },
+    devicePixelRatio: clamp(raw.devicePixelRatio ?? 2, 0.5, 4),
+    colorScheme: ['dark', 'light', 'no-preference'].includes(raw.colorScheme) ? raw.colorScheme : 'no-preference',
+    privacyMode: raw.privacyMode === 'public-site' ? 'public-site' : 'authenticated',
+    regions,
+    crops,
+    ...(clipSrc ? { clipSrc } : {}),
+    ...(Number.isFinite(Number(raw.clipDurationMs)) && Number(raw.clipDurationMs) > 0 ? { clipDurationMs: Math.round(clamp(raw.clipDurationMs, 100, 600000)) } : {}),
+    ...(typeof raw.sha256 === 'string' && /^sha256:[a-f0-9]{64}$/i.test(raw.sha256) ? { sha256: raw.sha256.toLowerCase() } : {}),
+    capturedAt: timestampMs(raw.capturedAt) || Date.now(),
+  };
+}
+
 export function createStep(input = {}) {
   const id = input.id || createId('step');
   const viewport = {
@@ -422,6 +510,7 @@ export function createStep(input = {}) {
     annotations: Array.isArray(input.annotations) ? input.annotations.map(normalizeAnnotation) : [],
     audio: normalizeStepAudio(input.audio),
     ocrStatus: OCR_STATUSES.includes(input.ocrStatus) ? input.ocrStatus : 'skipped',
+    ...(input.semanticRegions && Object.keys(input.semanticRegions).length ? { semanticRegions: normalizeCaptureRegionMap(input.semanticRegions) } : {}),
   };
 }
 
@@ -484,6 +573,11 @@ export function createSession(input = {}) {
   session.script = normalizeScript(input.script);
   session.tracks = normalizeTracks(steps, input.tracks);
   session.coverRef = safeAssetSource(input.coverRef);
+  const captures = (Array.isArray(input.captures) ? input.captures : [])
+    .slice(0, 120)
+    .map(normalizeWebCapture)
+    .filter(Boolean);
+  if (captures.length) session.captures = captures;
   const brief = normalizeBrief(input.brief);
   if (Array.isArray(input.assetCredits)) {
     session.assetCredits = input.assetCredits.filter(row => row && typeof row.src === 'string' && /^sha256:[a-f0-9]{64}$/.test(row.digest)
@@ -773,8 +867,12 @@ export function normalizeTracks(steps, raw = {}) {
     } else if (VISUAL_SCENE_TYPES.includes(scene?.type)) {
       const transition = normalizeTransition(scene.transition);
       const v4Meta = normalizeSceneV4Meta(scene);
+      const captureRefs = Array.isArray(scene.captureRefs)
+        ? [...new Set(scene.captureRefs.map(projectKey).filter(Boolean))].slice(0, 32)
+        : [];
       visual.push({ ...structuredClone(scene), id: projectKey(scene.id) || createId('scn'),
         ...(scene.type === 'code-scene' ? { entry: safeAssetSource(scene.entry) } : { src: safeAssetSource(scene.src) }),
+        ...(captureRefs.length ? { captureRefs } : {}),
         ...(transition ? { transition } : {}),
         ...v4Meta,
         durationMs: clamp(scene.durationMs ?? 4000, 1, 3600000), holdMs: 0 });

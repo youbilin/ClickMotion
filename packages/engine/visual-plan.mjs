@@ -38,13 +38,35 @@ export function planVisuals(brief, genre) {
 }
 
 export function captureInventory(project) {
-  return project.tracks.visual.filter(captureKind).map(s => {
+  const timelineCaptures = project.tracks.visual.filter(captureKind).map(s => {
     const kind = captureKind(s);
     const clip = kind === 'continuous';
     return { sceneId: s.id, kind, durationMs: clip ? s.durationMs : s.durationMs + (s.holdMs ?? 1400),
       status: clip ? (text(s.src) ? 'ready' : 'missing') : s.captureStatus,
       ...(s.desktop?.captureMode ? { scope: s.desktop.captureMode } : {}) };
   });
+  const packCaptures = (project.captures || []).map(cap => ({
+    sceneId: cap.id,
+    source: 'capture-pack',
+    kind: 'browser',
+    packKind: cap.kind || 'web-page',
+    durationMs: cap.clipDurationMs || null,
+    status: text(cap.src) || text(cap.clipSrc) ? 'ready' : 'missing',
+    pageUrl: cap.pageUrl || '',
+    title: cap.title || '',
+    regions: Object.keys(cap.regions || {}),
+    crops: Object.keys(cap.crops || {}),
+    hasClip: Boolean(cap.clipSrc),
+  }));
+  return [...timelineCaptures, ...packCaptures];
+}
+
+export function isEnhancedCaptureShot(shot, capturesMap = null) {
+  if (!shot || typeof shot !== 'object') return false;
+  if (shot.presentation === 'code-scene') return true;
+  if (Array.isArray(shot.captureRefs) && shot.captureRefs.length > 0) return true;
+  if (shot.captureId && capturesMap?.get(shot.captureId)?.source === 'capture-pack') return true;
+  return false;
 }
 
 export function checkVisualPlan(board, brief, project) {
@@ -56,10 +78,42 @@ export function checkVisualPlan(board, brief, project) {
   let animated = 0;
   for (const shot of board.shots || []) {
     if (!shot) continue;
-    if (shot.captureId == null && shot.captureGoal == null) {
+    const enhanced = isEnhancedCaptureShot(shot, captures);
+    if (!enhanced && shot.captureId == null && shot.captureGoal == null) {
       if (captureKinds.includes(shot.kind)) issues.push(shot.id + ': missing capture binding.');
       animated++;
       if (brief.visualMode === 'capture') issues.push(shot.id + ': capture-only requires captureId and captureGoal.');
+      continue;
+    }
+    if (enhanced) {
+      const refs = [...new Set([...(Array.isArray(shot.captureRefs) ? shot.captureRefs : []), ...(shot.captureId ? [shot.captureId] : [])].filter(Boolean))];
+      if (!refs.length) {
+        issues.push(shot.id + ': enhanced capture shot requires captureRefs or captureId.');
+        continue;
+      }
+      let primaryScene = null;
+      for (const refId of refs) {
+        const scene = captures.get(refId);
+        if (!scene || scene.status !== 'ready') {
+          issues.push(shot.id + ': bind a ready captureRef from gate_status.captures.');
+        } else {
+          if (!primaryScene) primaryScene = scene;
+          kinds.add(scene.kind);
+          if (required.length && !required.includes(scene.kind)) issues.push(shot.id + ': capture source mismatch.');
+        }
+      }
+      if (shot.captureGoal != null) {
+        const index = covered.has(shot.captureGoal) ? covered.size - 1 : covered.size;
+        const step = brief.workflow?.[index];
+        if (brief.workflow && primaryScene && (step?.kind !== primaryScene.kind || step?.result !== shot.captureGoal)) {
+          issues.push(shot.id + ': workflow source or order mismatch.');
+        }
+        if (!goals.includes(shot.captureGoal) || !['capture', 'mixed'].includes(brief.visualMode)) {
+          issues.push(shot.id + ': unplanned captureGoal.');
+        }
+        covered.add(shot.captureGoal);
+      }
+      animated++;
       continue;
     }
     const scene = captures.get(shot.captureId);

@@ -13,3 +13,4 @@ export * from './models-3d.js';
 export * from './post-fx.js';
 export * from './painted-ink.js';
 export * from './surface.js';
+export * from './web-stage.js';

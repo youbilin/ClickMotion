@@ -1,12 +1,196 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
-import { createProject, createStep, createSession, MAX_STEPS } from '../../core/model.js';
+import { createProject, createStep, createSession, normalizeCaptureRegionMap, normalizeWebCapture, projectKey, MAX_STEPS } from '../../core/model.js';
 import { redactMetadata, sanitizePublicUrl } from '../../core/privacy-metadata.js';
 import { detectPiiMatches } from '../../core/pii-redactor.js';
 import { launchBrowser } from '../browser.mjs';
-import { readProject, writeProject, writeAsset } from '../workspace.mjs';
+import { readProject, writeProject, writeAsset, resolveProjectAsset } from '../workspace.mjs';
+import { defaultFfmpegBinary, probeMedia, runMediaCommand } from '../render/media.mjs';
 import { createAuthStore } from './auth-store.mjs';
 import { createPixelScanner, safeScreenshot } from './privacy.mjs';
+
+const requireEngine = createRequire(new URL('../package.json', import.meta.url));
+const { createCanvas, loadImage } = requireEngine('@napi-rs/canvas');
+
+const DEFAULT_DECLUTTER_SELECTORS = [
+  '#onetrust-banner-sdk',
+  '.onetrust-pc-dark-filter',
+  '[id*="cookie-consent" i]',
+  '[id*="cookie-banner" i]',
+  '[class*="cookie-banner" i]',
+  '[class*="cookie-consent" i]',
+  '[aria-label*="cookie" i][role="dialog"]',
+  '.js-signup-prompt',
+  '.signup-prompt',
+];
+
+async function declutterPage(page, { declutter = true, hideSelectors = [] } = {}) {
+  const selectors = [...(declutter ? DEFAULT_DECLUTTER_SELECTORS : []), ...(Array.isArray(hideSelectors) ? hideSelectors : []).filter((s) => typeof s === 'string' && s.trim())];
+  if (!selectors.length) return;
+  const css = selectors.map((sel) => `${sel} { display: none !important; visibility: hidden !important; pointer-events: none !important; }`).join('\n');
+  await page.evaluate((styleText) => {
+    let el = document.querySelector('style[data-cv-declutter]');
+    if (!el) {
+      el = document.createElement('style');
+      el.setAttribute('data-cv-declutter', '1');
+      (document.head || document.documentElement).appendChild(el);
+    }
+    el.textContent = styleText;
+    return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }, css).catch(() => {});
+}
+
+async function extractTargets(page, targets = [], viewport) {
+  const rawRegions = {};
+  const cropSpecs = [];
+  const warnings = [];
+  const vw = Math.max(1, Number(viewport?.width) || 1440);
+  const vh = Math.max(1, Number(viewport?.height) || 810);
+
+  for (const [idx, item] of (Array.isArray(targets) ? targets : []).entries()) {
+    const key = projectKey(item?.name || item?.id) || `target_${idx}`;
+    const selector = typeof item?.selector === 'string' ? item.selector.trim() : '';
+    if (!selector) { warnings.push(`Target "${key}" missing selector.`); continue; }
+    try {
+      const loc = page.locator(selector).first();
+      if ((await loc.count()) === 0) { warnings.push(`Target "${key}" (${selector}) not found.`); continue; }
+      const visible = await loc.isVisible().catch(() => false);
+      if (!visible) { warnings.push(`Target "${key}" (${selector}) is not visible.`); continue; }
+      const box = await loc.boundingBox();
+      if (!box || box.width < 2 || box.height < 2) { warnings.push(`Target "${key}" has empty bounding box.`); continue; }
+      const x1 = Math.max(0, Math.min(vw, box.x));
+      const y1 = Math.max(0, Math.min(vh, box.y));
+      const x2 = Math.max(x1 + 1, Math.min(vw, box.x + box.width));
+      const y2 = Math.max(y1 + 1, Math.min(vh, box.y + box.height));
+      if (x2 <= 0 || y2 <= 0 || x1 >= vw || y1 >= vh) { warnings.push(`Target "${key}" is outside current viewport.`); continue; }
+      const rawText = (await loc.innerText().catch(() => '')) || '';
+      const cleanText = redactMetadata(rawText.replace(/\s+/g, ' ').trim().slice(0, 200));
+      const label = typeof item?.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 120) : key;
+      const norm = {
+        x: Math.round((x1 / vw) * 100000) / 100000,
+        y: Math.round((y1 / vh) * 100000) / 100000,
+        w: Math.round(((x2 - x1) / vw) * 100000) / 100000,
+        h: Math.round(((y2 - y1) / vh) * 100000) / 100000,
+        label,
+        selector,
+        ...(cleanText ? { text: cleanText } : {}),
+      };
+      rawRegions[key] = norm;
+      if (item?.crop) {
+        cropSpecs.push({
+          key,
+          label,
+          norm,
+          padding: Math.max(0, Math.min(64, Number(item.padding ?? 12))),
+        });
+      }
+    } catch (err) {
+      warnings.push(`Target "${key}" extraction error: ${String(err?.message || err).slice(0, 120)}`);
+    }
+  }
+  return { regions: normalizeCaptureRegionMap(rawRegions), cropSpecs, warnings };
+}
+
+async function cropRedactedTargets(redactedBytes, viewport, cropSpecs) {
+  if (!cropSpecs.length) return [];
+  const img = await loadImage(redactedBytes);
+  const scaleX = img.width / Math.max(1, viewport.width);
+  const scaleY = img.height / Math.max(1, viewport.height);
+  const out = [];
+  for (const spec of cropSpecs) {
+    const padX = spec.padding * scaleX;
+    const padY = spec.padding * scaleY;
+    const sx = Math.max(0, Math.floor(spec.norm.x * img.width - padX));
+    const sy = Math.max(0, Math.floor(spec.norm.y * img.height - padY));
+    const ex = Math.min(img.width, Math.ceil((spec.norm.x + spec.norm.w) * img.width + padX));
+    const ey = Math.min(img.height, Math.ceil((spec.norm.y + spec.norm.h) * img.height + padY));
+    const cw = Math.max(2, ex - sx);
+    const ch = Math.max(2, ey - sy);
+    const canvas = createCanvas(cw, ch);
+    canvas.getContext('2d').drawImage(img, sx, sy, cw, ch, 0, 0, cw, ch);
+    out.push({
+      key: spec.key,
+      label: spec.label,
+      bytes: await canvas.encode('png'),
+      width: cw,
+      height: ch,
+      x: spec.norm.x,
+      y: spec.norm.y,
+      w: spec.norm.w,
+      h: spec.norm.h,
+    });
+  }
+  return out;
+}
+
+async function downscalePreview(pngBytes, maxW = 960) {
+  const img = await loadImage(pngBytes);
+  const scale = Math.min(1, maxW / Math.max(1, img.width));
+  const w = Math.max(2, Math.round(img.width * scale));
+  const h = Math.max(2, Math.round(img.height * scale));
+  const canvas = createCanvas(w, h);
+  canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+  return await canvas.encode('png');
+}
+
+async function recordSmoothClip(browser, projectDir, capId, pageSpec, { storageState, viewport, colorScheme, signal }) {
+  const clipSpec = typeof pageSpec.clip === 'object' ? pageSpec.clip : {};
+  const durationMs = Math.max(1500, Math.min(15000, Number(clipSpec.durationMs) || 4000));
+  const scrollY = Number.isFinite(Number(clipSpec.scrollY)) ? Number(clipSpec.scrollY) : 640;
+  const tmpDir = mkdtempSync(join(tmpdir(), 'cv-webclip-'));
+  let context = null;
+  try {
+    context = await browser.newContext({
+      viewport,
+      deviceScaleFactor: 1,
+      ...(colorScheme && colorScheme !== 'no-preference' ? { colorScheme } : {}),
+      storageState,
+      acceptDownloads: false,
+      recordVideo: { dir: tmpDir, size: viewport },
+    });
+    const page = await context.newPage();
+    await page.goto(webUrl(pageSpec.url), { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.evaluate(() => document.fonts.ready).catch(() => {});
+    await declutterPage(page, { declutter: pageSpec.declutter !== false, hideSelectors: pageSpec.hideSelectors });
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('input[type="password"]')) el.style.visibility = 'hidden';
+    }).catch(() => {});
+    const video = page.video();
+    await page.waitForTimeout(350);
+    const steps = Math.max(12, Math.min(90, Math.round(durationMs / 45)));
+    const startScroll = Number(pageSpec.scrollY) || 0;
+    if (startScroll) await page.evaluate((y) => window.scrollTo(0, y), startScroll);
+    const moveMs = Math.max(600, durationMs - 800);
+    for (let i = 1; i <= steps; i += 1) {
+      signal?.throwIfAborted?.();
+      const t = i / steps;
+      const eased = t * t * (3 - 2 * t);
+      await page.evaluate((y) => window.scrollTo(0, y), Math.round(startScroll + scrollY * eased));
+      await page.waitForTimeout(Math.max(16, Math.round(moveMs / steps)));
+    }
+    await page.waitForTimeout(450);
+    const webmPath = await video.path();
+    await context.close();
+    context = null;
+
+    const relPath = `clips/${capId}.mp4`;
+    const outPath = resolveProjectAsset(projectDir, relPath);
+    mkdirSync(resolveProjectAsset(projectDir, 'clips'), { recursive: true });
+    await runMediaCommand(defaultFfmpegBinary(), [
+      '-v', 'error', '-y', '-i', webmPath,
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', '-an', '-movflags', '+faststart', outPath,
+    ], { signal, timeoutMs: 120000 });
+    const probed = await probeMedia(outPath, { signal });
+    return { clipSrc: relPath, clipDurationMs: probed.durationMs };
+  } finally {
+    if (context) await context.close().catch(() => {});
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
 
 function webUrl(value) { const url = new URL(value); if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Use an HTTP(S) product URL without credentials.'); return url.href; }
 function cdpEndpoint(value) { const url = new URL(value); if (!['http:', 'ws:', 'wss:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('CDP must use a local loopback endpoint.'); return url.href; }
@@ -16,13 +200,20 @@ export class AutoRecorder {
   async open(options = {}) {
     const browser = options.cdpUrl ? await chromium.connectOverCDP(cdpEndpoint(options.cdpUrl), { timeout: 10000 }) : await launchBrowser({ ...options, headless: options.headless !== false });
     try {
+      const viewport = options.viewport || { width: 1440, height: 810 };
       const storageState = options.authProfile ? await this.auth.load(options.authProfile) : undefined;
-      const context = options.cdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport: options.viewport || { width: 1280, height: 800 }, deviceScaleFactor: 2, storageState, acceptDownloads: false });
+      const context = options.cdpUrl ? browser.contexts()[0] : await browser.newContext({
+        viewport,
+        deviceScaleFactor: 2,
+        ...(options.colorScheme && options.colorScheme !== 'no-preference' ? { colorScheme: options.colorScheme } : {}),
+        storageState,
+        acceptDownloads: false,
+      });
       const page = options.cdpUrl ? context.pages().find((page) => !options.url || page.url() === options.url) : await context.newPage();
       if (!page) throw new Error('No matching CDP tab. Provide its exact URL or open a tab first.');
       if (options.url && !options.cdpUrl) await page.goto(webUrl(options.url), { waitUntil: 'domcontentloaded', timeout: 30000 });
       const sessionId = id(), session = { browser, context, page, owned: !options.cdpUrl, profile: options.authProfile, busy: false, scanner: null };
-      this.sessions.set(sessionId, session); return { sessionId, status: 'ready', pageUrl: sanitizePublicUrl(page.url()), authProfile: options.authProfile || null, deviceScaleFactor: options.cdpUrl ? 'existing-browser' : 2 };
+      this.sessions.set(sessionId, session); return { sessionId, status: 'ready', pageUrl: sanitizePublicUrl(page.url()), authProfile: options.authProfile || null, deviceScaleFactor: options.cdpUrl ? 'existing-browser' : 2, viewport };
     } catch (error) { await browser.close(); throw error; }
   }
   get(sessionId) { const session = this.sessions.get(sessionId); if (!session) throw new Error('Browser session not found. Open a new session.'); return session; }
@@ -47,7 +238,8 @@ export class AutoRecorder {
       if (!['navigate', 'click', 'type', 'wait', 'scroll', 'capture_result'].includes(type)) throw new Error('Unsupported browser action.');
       let info = readProject(projectPath); if (options.expectedRevision !== undefined && info.project.revision !== options.expectedRevision) throw new Error('The project changed. Reload before recording.');
       if (info.project.steps.length >= MAX_STEPS) throw new Error('Project step limit reached.');
-      if (!session.scanner) session.scanner = this.options.scannerFactory ? await this.options.scannerFactory() : await createPixelScanner(this.options);
+      const privacyMode = options.privacyMode === 'public-site' ? 'public-site' : 'authenticated';
+      if (privacyMode !== 'public-site' && !session.scanner) session.scanner = this.options.scannerFactory ? await this.options.scannerFactory() : await createPixelScanner(this.options);
       const page = session.page, locator = action.selector ? page.locator(action.selector) : null;
       if (['click', 'type'].includes(type) && !locator) throw new Error('Click/type actions require a selector.');
       if (locator && await locator.count() !== 1) throw new Error('The selector must match exactly one element.');
@@ -63,7 +255,9 @@ export class AutoRecorder {
         delete input.sensitive;
         if (masked && rect) protectedRegion = { x: rect.x / viewport.width, y: rect.y / viewport.height, w: rect.width / viewport.width, h: rect.height / viewport.height, mode: 'solid', piiTypes: ['sensitive_input'] };
       }
-      const before = ['click', 'type'].includes(type) ? await safeScreenshot(page, session.scanner, protectedRegion ? [protectedRegion] : []) : null;
+      if (action.declutter) await declutterPage(page, { declutter: true, hideSelectors: action.hideSelectors });
+      const semantic = Array.isArray(action.targets) && action.targets.length ? await extractTargets(page, action.targets, viewport) : null;
+      const before = ['click', 'type'].includes(type) ? await safeScreenshot(page, session.scanner, protectedRegion ? [protectedRegion] : [], { privacyMode, redactionMode: options.redactionMode }) : null;
       const start = performance.now();
       if (type === 'navigate') await page.goto(webUrl(action.url), { waitUntil: 'domcontentloaded', timeout: 30000 });
       else if (type === 'click') await locator.click({ timeout: 10000 });
@@ -77,7 +271,7 @@ export class AutoRecorder {
       else if (type === 'wait' && action.selector) await locator.waitFor({ state: action.state || 'visible', timeout: Math.min(30000, action.timeoutMs || 10000) });
       if (action.waitMs) await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(10000, action.waitMs))));
       await page.evaluate(() => document.fonts.ready);
-      const after = await safeScreenshot(page, session.scanner, protectedRegion ? [protectedRegion] : []), stepId = `step_${randomUUID().replaceAll('-', '')}`;
+      const after = await safeScreenshot(page, session.scanner, protectedRegion ? [protectedRegion] : [], { privacyMode, redactionMode: options.redactionMode }), stepId = `step_${randomUUID().replaceAll('-', '')}`;
       const frame = writeAsset(info.projectDir, 'frames', (before || after).bytes, 'png', 'capture');
       const afterFrame = before ? writeAsset(info.projectDir, 'frames', after.bytes, 'png', 'capture') : null;
       const region = rect ? { x: rect.x / viewport.width, y: rect.y / viewport.height, w: rect.width / viewport.width, h: rect.height / viewport.height } : null;
@@ -86,6 +280,7 @@ export class AutoRecorder {
         label: String(action.label || (type === 'type' ? 'Enter text' : type === 'click' ? 'Click' : 'Result overview')), viewport, devicePixelRatio: after.width / viewport.width,
         selector: action.selector || '', pageUrl: sanitizePublicUrl(page.url()), nx: region ? region.x + region.w / 2 : .5, ny: region ? region.y + region.h / 2 : .5, rect, nRect: region,
         input, frameId: stepId, afterFrameId: afterFrame ? `${stepId}_after` : null, frame: { before: frame, after: afterFrame }, captureStatus: 'ready',
+        ...(semantic?.regions && Object.keys(semantic.regions).length ? { semanticRegions: semantic.regions } : {}),
         regions: [...(before?.regions || []), ...after.regions], scroll, zoomEnabled: ['click', 'type'].includes(type), timestamp: Date.now() });
       info.project.steps.push(step); info.project = createSession(info.project);
       const saved = writeProject(info.projectDir, createProject(info.project), { expectedRevision: info.project.revision, updatedBy: 'auto-recorder' });
@@ -103,6 +298,101 @@ export class AutoRecorder {
     const opened = options.sessionId ? { sessionId: options.sessionId } : await this.open(options), results = [];
     try { for (const action of options.actions) { options.signal?.throwIfAborted(); const result = await this.recordStep(projectPath, { sessionId: opened.sessionId, action }); results.push({ sceneId: result.sceneId, revision: result.revision, privacy: result.privacy }); options.onProgress?.({ done: results.length, total: options.actions.length }); } return { sessionId: opened.sessionId, projectPath, steps: results, revision: results.at(-1).revision }; }
     finally { if (!options.sessionId && options.keepOpen !== true) await this.close(opened.sessionId); }
+  }
+  async captureWebPack(projectPath, options = {}) {
+    const pages = Array.isArray(options.pages) && options.pages.length
+      ? options.pages
+      : (options.url ? [{ id: options.id, url: options.url, label: options.label, targets: options.targets, clip: options.clip, waitMs: options.waitMs, scrollY: options.scrollY, scrollToSelector: options.scrollToSelector, hideSelectors: options.hideSelectors, declutter: options.declutter }] : []);
+    if (!pages.length || pages.length > 24) throw new Error('Provide 1 to 24 pages (or url) for captureWebPack.');
+    const info = readProject(projectPath);
+    if (options.expectedRevision !== undefined && info.project.revision !== options.expectedRevision) throw new Error('The project changed. Reload before capturing.');
+    const privacyMode = options.privacyMode || ((options.authProfile || options.cdpUrl) ? 'authenticated' : 'public-site');
+    const redactionMode = options.redactionMode || 'blur';
+    const viewport = options.viewport || { width: 1440, height: 810 };
+    const colorScheme = ['dark', 'light', 'no-preference'].includes(options.colorScheme) ? options.colorScheme : 'no-preference';
+    const opened = options.sessionId ? { sessionId: options.sessionId } : await this.open({ ...options, viewport, colorScheme, url: undefined });
+    const session = this.get(opened.sessionId);
+    if (session.busy) throw new Error('This browser is processing another step.');
+    session.busy = true;
+    const warnings = [], captured = [], images = [];
+    try {
+      if (privacyMode !== 'public-site' && !session.scanner) {
+        session.scanner = this.options.scannerFactory ? await this.options.scannerFactory() : await createPixelScanner(this.options);
+      }
+      const storageState = options.authProfile ? await this.auth.load(options.authProfile) : undefined;
+      for (const [idx, pageSpec] of pages.entries()) {
+        options.signal?.throwIfAborted?.();
+        const page = session.page;
+        if (pageSpec.url) {
+          await page.goto(webUrl(pageSpec.url), { waitUntil: 'domcontentloaded', timeout: 30000 });
+          await page.waitForLoadState('networkidle', { timeout: 3500 }).catch(() => {});
+        }
+        await page.evaluate(() => document.fonts.ready).catch(() => {});
+        await declutterPage(page, {
+          declutter: pageSpec.declutter !== undefined ? pageSpec.declutter : options.declutter !== false,
+          hideSelectors: [...(options.hideSelectors || []), ...(pageSpec.hideSelectors || [])],
+        });
+        if (pageSpec.scrollToSelector) {
+          await page.locator(pageSpec.scrollToSelector).first().scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => warnings.push(`Page ${idx}: scrollToSelector not found.`));
+        } else if (Number.isFinite(Number(pageSpec.scrollY)) && Number(pageSpec.scrollY) !== 0) {
+          await page.evaluate((y) => window.scrollTo(0, y), Number(pageSpec.scrollY));
+        }
+        if (pageSpec.waitMs) await page.waitForTimeout(Math.max(0, Math.min(10000, Number(pageSpec.waitMs))));
+        const currentVp = page.viewportSize() || viewport;
+        const targetData = await extractTargets(page, pageSpec.targets || [], currentVp);
+        warnings.push(...targetData.warnings);
+        const shot = await safeScreenshot(page, session.scanner, [], { privacyMode, redactionMode });
+        const src = writeAsset(info.projectDir, 'assets/captures', shot.bytes, 'png', 'web');
+        const sha256 = 'sha256:' + createHash('sha256').update(shot.bytes).digest('hex');
+        const cropEntries = await cropRedactedTargets(shot.bytes, currentVp, targetData.cropSpecs);
+        const crops = {};
+        for (const crop of cropEntries) {
+          const cropSrc = writeAsset(info.projectDir, 'assets/captures', crop.bytes, 'png', `crop_${crop.key}`);
+          crops[crop.key] = { src: cropSrc, width: crop.width, height: crop.height, x: crop.x, y: crop.y, w: crop.w, h: crop.h, label: crop.label };
+        }
+        const capId = projectKey(pageSpec.id) || `cap_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+        let clipMeta = null;
+        if (pageSpec.clip && pageSpec.url && !options.cdpUrl) {
+          try {
+            clipMeta = await recordSmoothClip(session.browser, info.projectDir, capId, { ...pageSpec, declutter: pageSpec.declutter ?? options.declutter, hideSelectors: [...(options.hideSelectors || []), ...(pageSpec.hideSelectors || [])] }, {
+              storageState, viewport: currentVp, colorScheme, signal: options.signal,
+            });
+          } catch (err) {
+            warnings.push(`Clip recording skipped for "${capId}": ${String(err?.message || err).slice(0, 160)}`);
+          }
+        }
+        const record = normalizeWebCapture({
+          id: capId,
+          kind: clipMeta ? 'web-clip' : 'web-page',
+          pageUrl: sanitizePublicUrl(page.url()),
+          title: redactMetadata(await page.title().catch(() => '')),
+          label: typeof pageSpec.label === 'string' && pageSpec.label.trim() ? pageSpec.label.trim() : redactMetadata(await page.title().catch(() => '')) || `Web page ${idx + 1}`,
+          src,
+          width: shot.width,
+          height: shot.height,
+          viewport: currentVp,
+          devicePixelRatio: shot.width / Math.max(1, currentVp.width),
+          colorScheme,
+          privacyMode,
+          regions: targetData.regions,
+          crops,
+          ...(clipMeta || {}),
+          sha256,
+          capturedAt: Date.now(),
+        });
+        const existing = Array.isArray(info.project.captures) ? info.project.captures.filter((c) => c.id !== record.id) : [];
+        info.project.captures = [...existing, record];
+        captured.push({ ...record, privacy: shot.privacy });
+        images.push({ id: record.id, label: record.label, mimeType: 'image/png', bytes: await downscalePreview(shot.bytes) });
+      }
+      const saved = writeProject(info.projectDir, createProject(info.project), { expectedRevision: info.project.revision, updatedBy: 'auto-recorder' });
+      return { projectPath: info.projectDir, revision: saved.revision, captures: captured, warnings, images };
+    } catch (error) {
+      throw new Error(redactMetadata(String(error?.message || error).split('\n')[0]).slice(0, 800));
+    } finally {
+      session.busy = false;
+      if (!options.sessionId && options.keepOpen !== true) await this.close(opened.sessionId).catch(() => {});
+    }
   }
 }
 export const autoRecorder = new AutoRecorder();

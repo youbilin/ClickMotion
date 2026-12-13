@@ -7,7 +7,7 @@ import { atomicWrite, readProject, resolveProjectAsset, writeProject } from './w
 import { resolveGenre } from './genre-resolver.mjs';
 import { checkBrief, checkColdRead, checkFacts, checkLookdev, checkReport, checkSceneSource, checkScript, checkStoryboard, requiredMetrics, sizes } from './production-checks.mjs';
 import { defaultFfmpegBinary, probeMedia, runMediaCommand } from './render/media.mjs';
-import { captureInventory, captureKind, checkVisualPlan, frameInputs, planVisuals } from './visual-plan.mjs';
+import { captureInventory, captureKind, checkVisualPlan, frameInputs, isEnhancedCaptureShot, planVisuals } from './visual-plan.mjs';
 import { creativeBriefIssues, narrativeIssues, newCreative, reviseCreative, selected, validateCreative } from './creative.mjs';
 import { createQaReport, qaPolicy, sceneReadings } from './production-qa.mjs';
 import { checkWorkflow, planSources, sourceKinds } from './production-planner.mjs';
@@ -58,6 +58,18 @@ function trackMedia(dir, tracks) {
   return [...sources].sort().map(src => [src, digest(resolveProjectAsset(dir, src))]);
 }
 
+function capturePackDigest(pack, dir) {
+  if (!pack) return null;
+  return [
+    pack.id,
+    pack.src ? digest(resolveProjectAsset(dir, pack.src)) : null,
+    pack.clipSrc ? digest(resolveProjectAsset(dir, pack.clipSrc)) : null,
+    Object.entries(pack.crops || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => [k, v?.src ? digest(resolveProjectAsset(dir, v.src)) : null]),
+    pack.regions || {},
+  ];
+}
+
 // Only inputs consumed by a gate belong here. Binding a narration block to a
 // scene during construction must not invalidate the previously approved script.
 function inputs({ project: p, projectDir: dir }, gate) {
@@ -70,10 +82,15 @@ function inputs({ project: p, projectDir: dir }, gate) {
       if (!existsSync(file(dir, 'storyboard.json'))) return p.canvas.fps;
       let shots;
       try { shots = load(dir, 'storyboard.json').shots; } catch { return null; }
-      const ids = Array.isArray(shots) ? shots.filter(s => s?.captureId).map(s => s.captureId) : [];
+      const ids = Array.isArray(shots)
+        ? [...new Set(shots.flatMap(s => [...(Array.isArray(s?.captureRefs) ? s.captureRefs : []), ...(s?.captureId ? [s.captureId] : [])]).filter(Boolean))]
+        : [];
       if (!ids.length) return p.canvas.fps;
       const byId = new Map(p.tracks.visual.filter(captureKind).map(s => [s.id, s]));
+      const packById = new Map((p.captures || []).map(c => [c.id, c]));
       return [p.canvas.fps, ids.map(id => {
+        const pack = packById.get(id);
+        if (pack) return capturePackDigest(pack, dir);
         const scene = byId.get(id);
         if (!scene) return null;
         if (captureKind(scene) === 'continuous') return [id, scene.src, scene.eventsSrc, scene.durationMs,
@@ -85,16 +102,18 @@ function inputs({ project: p, projectDir: dir }, gate) {
     }
     case 'G4': return p.canvas;
     case 'G5': return [p.tracks.audio.voiceovers, trackMedia(dir, p.tracks.audio.voiceovers)];
-    case 'G6': return [p.canvas, p.director, p.tracks, p.script.blocks.map(b => b.sceneId),
-      p.tracks.visual.map(s => s.entry ? sceneFingerprint(s, dir) : null), trackMedia(dir, p.tracks.audio), trackMedia(dir, p.tracks.webcam)];
+    case 'G6': return [p.canvas, p.director, p.tracks, p.captures || [], p.script.blocks.map(b => b.sceneId),
+      p.tracks.visual.map(s => s.entry ? sceneFingerprint(s, dir, p) : null), trackMedia(dir, p.tracks.audio), trackMedia(dir, p.tracks.webcam)];
     default: return null;
   }
 }
-function hasAuthoredShots(dir) {
+function hasAuthoredShots(dir, project = null) {
   if (!dir || !existsSync(file(dir, 'storyboard.json'))) return false;
   try {
     const shots = load(dir, 'storyboard.json')?.shots;
-    return Array.isArray(shots) && shots.some(s => !s?.captureId);
+    if (!Array.isArray(shots)) return false;
+    const capturesMap = project ? new Map(captureInventory(project).map(c => [c.sceneId, c])) : null;
+    return shots.some(s => !s?.captureId || isEnhancedCaptureShot(s, capturesMap));
   } catch { return false; }
 }
 function fingerprint(info, gate) {
@@ -149,7 +168,7 @@ function describe(project, state, dir = null) {
   const gate = firstMissing(state);
   let action = gate && state.gates[gate].status === 'machine-passed' ? 'approve_gate' : 'submit_gate_artifact';
   if (gate === 'G8' && action === 'approve_gate') action = state.mode === 'draft' ? 'render_video' : 'render_video then approve_gate';
-  const g4Lookdev = gate === 'G4' && hasAuthoredShots(dir);
+  const g4Lookdev = gate === 'G4' && hasAuthoredShots(dir, project);
   const nextFiles = g4Lookdev ? [...paths.G4, 'lookdev.json'] : (gate ? paths[gate] : null);
   result.next = gate ? { gate, action, files: nextFiles,
     ...(g4Lookdev ? { schema: 'clickvideo.lookdev/1' } : {}),
@@ -286,22 +305,38 @@ export function prepareProductionScene(info, props, source) {
   if (missing) blocked(missing);
   const shot = load(info.projectDir, 'storyboard.json').shots.find(s => s.id === props.shotId);
   if (!shot) throw new Error('STORY-001: provide props.shotId from the approved storyboard.');
-  if (shot.captureId) throw new Error('This shot requires its recorded capture, not a code scene.');
+  const capturesMap = new Map(captureInventory(info.project).map(c => [c.sceneId, c]));
+  if (shot.captureId && !isEnhancedCaptureShot(shot, capturesMap)) throw new Error('This shot requires its recorded capture, not a code scene.');
   return { ...props, shot };
 }
 
-export function sceneFingerprint(scene, dir) {
-  return hash([scene.props, scene.theme, scene.durationMs, digest(resolveProjectAsset(dir, scene.entry)), sceneAssets(dir, scene.assetsBase)]);
+export function sceneFingerprint(scene, dir, project = null) {
+  const base = [scene.props, scene.theme, scene.durationMs, digest(resolveProjectAsset(dir, scene.entry)), sceneAssets(dir, scene.assetsBase)];
+  if (!Array.isArray(scene.captureRefs) || !scene.captureRefs.length) return hash(base);
+  const packById = new Map((project?.captures || []).map(c => [c.id, c]));
+  const stepById = new Map((project?.tracks?.visual || []).filter(captureKind).map(s => [s.id, s]));
+  const refs = scene.captureRefs.map(id => {
+    const pack = packById.get(id);
+    if (pack) return capturePackDigest(pack, dir);
+    const step = stepById.get(id);
+    if (step) return [id, step.src ? digest(resolveProjectAsset(dir, step.src)) : null, frameInputs(step).map(f => f.src ? digest(resolveProjectAsset(dir, f.src)) : null)];
+    return [id, null];
+  });
+  return hash([...base, refs]);
 }
 async function checkBuild(info, board, genre) {
   const scenes = info.project.tracks.visual, issues = [];
   for (const [src, sha] of trackMedia(info.projectDir, [info.project.tracks.audio, info.project.tracks.webcam])) {
     if (!sha) issues.push('Missing track media: ' + src);
   }
+  const capturesMap = new Map(captureInventory(info.project).map(c => [c.sceneId, c]));
+  const packById = new Map((info.project.captures || []).map(c => [c.id, c]));
+  const stepById = new Map(scenes.filter(captureKind).map(s => [s.id, s]));
   if (board.shots.length !== scenes.length) issues.push('Every shot needs exactly one scene.');
   for (const [i, scene] of scenes.entries()) {
     const shot = board.shots[i];
-    if (shot?.captureId && captureKind(scene) === 'continuous') {
+    const enhanced = isEnhancedCaptureShot(shot, capturesMap);
+    if (shot?.captureId && !enhanced && captureKind(scene) === 'continuous') {
       if (scene.id !== shot.captureId || scene.durationMs !== shot.durationMs) {
         issues.push(shot.id + ': recording order, id or duration mismatch.');
       } else {
@@ -310,7 +345,7 @@ async function checkBuild(info, board, genre) {
       }
       continue;
     }
-    if (shot?.captureId) {
+    if (shot?.captureId && !enhanced) {
       if (scene.type !== 'capture-step' || scene.id !== shot.captureId || scene.captureStatus !== 'ready' ||
           scene.durationMs + (scene.holdMs ?? 1400) !== shot.durationMs) {
         issues.push(shot.id + ': capture order, id, readiness or duration mismatch.');
@@ -332,7 +367,29 @@ async function checkBuild(info, board, genre) {
     if (scene.type !== 'code-scene') { issues.push(scene.id + ': expected a checked storyboard scene.'); continue; }
     if (!scene.entry || !existsSync(resolveProjectAsset(info.projectDir, scene.entry))) { issues.push(scene.id + ': missing scene.'); continue; }
     if (hash(scene.props?.shot) !== hash(shot)) issues.push(scene.id + ': outdated storyboard injection.');
-    if (scene.preflightHash !== sceneFingerprint(scene, info.projectDir)) issues.push(scene.id + ': run checked scene preflight again.');
+    if (scene.preflightHash !== sceneFingerprint(scene, info.projectDir, info.project)) issues.push(scene.id + ': run checked scene preflight again.');
+    if (enhanced) {
+      const expectedRefs = [...new Set([...(Array.isArray(shot.captureRefs) ? shot.captureRefs : []), ...(shot.captureId ? [shot.captureId] : [])].filter(Boolean))];
+      const sceneRefs = new Set(scene.captureRefs || []);
+      if (expectedRefs.some(id => !sceneRefs.has(id))) issues.push(scene.id + ': missing required captureRefs.');
+      const { loadImage } = await import('@napi-rs/canvas');
+      for (const refId of expectedRefs) {
+        const pack = packById.get(refId);
+        if (pack) {
+          for (const rel of [pack.src, ...Object.values(pack.crops || {}).map(c => c.src)].filter(Boolean)) {
+            try {
+              const img = await loadImage(readFileSync(resolveProjectAsset(info.projectDir, rel)));
+              if (!img.width || !img.height) throw new Error();
+            } catch { issues.push(scene.id + ': missing or invalid capture pack image: ' + rel); }
+          }
+          if (pack.clipSrc && !existsSync(resolveProjectAsset(info.projectDir, pack.clipSrc))) {
+            issues.push(scene.id + ': missing capture pack clip: ' + pack.clipSrc);
+          }
+        } else if (!stepById.get(refId)) {
+          issues.push(scene.id + ': unknown captureRef ' + refId);
+        }
+      }
+    }
     const source = readFileSync(resolveProjectAsset(info.projectDir, scene.entry), 'utf8');
     issues.push(...checkSceneSource(source, genre).map(msg => scene.id + ': ' + msg));
   }
@@ -459,7 +516,8 @@ export async function submitGateArtifact(path, options = {}) {
       const afterFrames = hash(paths.G4.map(name => digest(file(dir, name))));
       if (beforeFrames !== afterFrames) throw new Error('Media changed during validation. Resubmit.');
       const board = load(dir, 'storyboard.json');
-      const needsLookdev = Array.isArray(board.shots) && board.shots.some(s => !s?.captureId);
+      const capturesMap = new Map(captureInventory(p).map(c => [c.sceneId, c]));
+      const needsLookdev = Array.isArray(board.shots) && board.shots.some(s => !s?.captureId || isEnhancedCaptureShot(s, capturesMap));
       const hasInline = Object.keys(a).length > 0;
       const lookdev = hasInline
         ? { schema: a.schema ?? 'clickvideo.lookdev/1', ...a }
@@ -537,7 +595,7 @@ const roughCut = Symbol('rough-cut');
 const capturePreview = Symbol('capture-preview');
 function previewBoard(info, state) {
   if (!['machine-passed','approved'].includes(state.gates.G0.status)) blocked('G0');
-  const captures = captureInventory(info.project);
+  const captures = captureInventory(info.project).filter(c => c.source !== 'capture-pack');
   if (!captures.length || captures.length !== info.project.tracks.visual.length || info.project.tracks.webcam.length) {
     throw new Error('Capture preview requires only recorded scenes and no webcam.');
   }

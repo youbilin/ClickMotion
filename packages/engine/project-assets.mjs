@@ -92,6 +92,14 @@ export function inventory(path, { expectedRevision, offset = 0, limit = 100, kin
   for (const [track, clips] of Object.entries({ ...project.tracks.audio, webcam: project.tracks.webcam })) {
     if (Array.isArray(clips)) for (const clip of clips) add(clip.src, { track, sceneId: clip.sceneId });
   }
+  for (const cap of project.captures || []) {
+    const ref = { captureId: cap.id, origin: cap.kind || 'web-page' };
+    add(cap.src, { ...ref, role: 'full-page' });
+    add(cap.clipSrc, { ...ref, role: 'clip' });
+    for (const [cropKey, crop] of Object.entries(cap.crops || {})) {
+      add(crop?.src, { ...ref, role: `crop:${cropKey}` });
+    }
+  }
   add(project.coverRef, { role: 'cover' });
   for (const base of mediaDirs) scan(base);
   const credits = new Map((project.assetCredits || []).map(c => [c.src, c]));

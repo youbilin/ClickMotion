@@ -30,6 +30,7 @@ export function sceneDocument(source, baseUrl, options = {}) {
       'd3-shape': `${runtime}dist/d3-shape.js`,
       shiki: `${runtime}dist/shiki.js`,
       'cv/kit': `${runtime}kit/index.js`,
+      'cv/web-stage': `${runtime}kit/web-stage.js`,
       'cv/carto': `${runtime}kit/carto.js`,
       'cv/camera2d': `${runtime}kit/camera2d.js`,
       'cv/labels': `${runtime}kit/labels.js`,
@@ -55,6 +56,11 @@ export function sceneDocument(source, baseUrl, options = {}) {
 export async function createAssetHost(info, safeFrames = {}) {
   const capability = randomBytes(24).toString('hex'), prefix = `/${capability}/`, safePaths = new Map();
   for (const scene of info.project.tracks.visual.filter((item) => item.type === 'capture-step')) for (const frame of stepFrameAssets(scene)) if (frame.src && safeFrames[frame.key]) safePaths.set(frame.src, safeFrames[frame.key]);
+  for (const cap of info.project.captures || []) {
+    if (cap.src) safePaths.set(cap.src, cap.src);
+    if (cap.clipSrc) safePaths.set(cap.clipSrc, cap.clipSrc);
+    for (const crop of Object.values(cap.crops || {})) if (crop?.src) safePaths.set(crop.src, crop.src);
+  }
   let origin;
   const server = createServer((req, res) => {
     try {
@@ -159,6 +165,7 @@ export async function createAssetHost(info, safeFrames = {}) {
           const safe = safePaths.get(name); if (!safe) throw new Error('Unreviewed frame is unavailable.');
           res.setHeader('Content-Type', `image/${/^data:image\/([^;]+)/.exec(safe)[1]}`); res.end(Buffer.from(safe.split(',')[1], 'base64')); return;
         }
+        if (name.startsWith('assets/captures/') && !safePaths.has(name)) throw new Error('Unregistered capture asset is unavailable.');
         if (!/^(?:scenes|assets|clips|camera|audio|covers)\//.test(name) || !MIME[extname(name).toLowerCase()]) throw new Error('Asset type is not permitted.');
         file = resolveProjectAsset(info.projectDir, name);
       } else throw new Error('Unknown asset route.');

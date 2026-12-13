@@ -28,7 +28,7 @@ export async function reviewShot(path, { shotId, expectedRevision, privacyReview
   if (!savedBoard) throw new Error('Review requires an approved G3 storyboard.');
   const shot = savedBoard.shots.find(s => s.id === shotId);
   if (!shot) throw new Error('Unknown shotId.');
-  const scene = project.tracks.visual.find(s => shot.captureId ? s.id === shot.captureId : s.props?.shotId === shot.id);
+  const scene = project.tracks.visual.find(s => s.props?.shotId === shot.id || (shot.captureId && s.id === shot.captureId));
   if (!scene || scene.durationMs + (scene.type === 'capture-step' ? scene.holdMs ?? 1400 : 0) !== shot.durationMs) throw new Error('Build the matching scene first.');
   const recording = scene.type === 'video-clip';
   if (recording && privacyReviewed !== true) throw new Error('Review recording privacy locally before setting privacyReviewed.');
@@ -53,7 +53,8 @@ export async function reworkShot(path, options) {
   const inputs = planningInputs(path, { expectedRevision });
   const shot = inputs.savedBoard?.shots.find(s => s.id === shotId);
   if (!shot || !issue.trim()) throw new Error('Provide an approved G3 shot and review finding.');
-  if (shot.captureId) return { next: 'recapture', captureId: shot.captureId, expected: shot.captureGoal, revision: expectedRevision };
+  const targetScene = inputs.project.tracks.visual.find(s => s.props?.shotId === shotId || (shot.captureId && s.id === shotId));
+  if (shot.captureId && targetScene?.type !== 'code-scene') return { next: 'recapture', captureId: shot.captureId, expected: shot.captureGoal, revision: expectedRevision };
   const scenes = inputs.project.tracks.visual.filter(s => s.props?.shotId === shotId);
   if (scenes.length !== 1 || scenes[0].type !== 'code-scene' || !source) throw new Error('Provide a complete replacement for one existing code scene.');
   const before = await reviewShot(path, { shotId, expectedRevision, signal, configDir });

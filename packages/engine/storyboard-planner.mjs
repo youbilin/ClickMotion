@@ -2,7 +2,7 @@ import { parseNarrationMarkup } from '../core/captions.js';
 import { checkFacts, checkScript, checkStoryboard, sizes } from './production-checks.mjs';
 import { narrativeIssues, selected } from './creative.mjs';
 import { planSources } from './production-planner.mjs';
-import { captureKinds, checkVisualPlan } from './visual-plan.mjs';
+import { captureKinds, checkVisualPlan, isEnhancedCaptureShot } from './visual-plan.mjs';
 
 function draft(inputs, bindings, materials, issues) {
   const { project, status, brief } = inputs;
@@ -11,10 +11,23 @@ function draft(inputs, bindings, materials, issues) {
   const assignments = new Map(), used = new Set();
   const illustrations = materials.filter(m => m.sceneType === 'code-scene').map(m => m.kind);
   for (const b of bindings) {
-    const capture = captures.get(b.captureId);
+    const captureRefs = Array.isArray(b.captureRefs) ? [...new Set(b.captureRefs.filter(Boolean))] : [];
+    const primaryCaptureId = b.captureId || captureRefs[0];
+    const capture = primaryCaptureId ? captures.get(primaryCaptureId) : null;
+    const isPack = capture?.source === 'capture-pack' || captureRefs.length > 0 || b.presentation === 'code-scene';
     if (!blocks.some(block => block.id === b.blockId) || assignments.has(b.blockId)) issues.push(`Unknown or repeated block: ${b.blockId}`);
     if (b.kind && !captureKinds.includes(b.kind)) {
-      if (!illustrations.includes(b.kind) || b.captureId || b.captureGoal) issues.push(`${b.blockId}: incompatible source.`);
+      if (!illustrations.includes(b.kind) || b.captureId || b.captureGoal || captureRefs.length) issues.push(`${b.blockId}: incompatible source.`);
+    } else if (isPack) {
+      const refs = [...new Set([...captureRefs, ...(b.captureId ? [b.captureId] : [])])];
+      for (const refId of refs) {
+        const cap = captures.get(refId);
+        if (!cap || cap.status !== 'ready') issues.push(`${b.blockId}: bind a ready captureRef.`);
+        else if (b.kind && b.kind !== cap.kind) issues.push(`${b.blockId}: capture source mismatch.`);
+      }
+      if (b.captureGoal && !brief.captureGoals?.includes(b.captureGoal)) issues.push(`${b.blockId}: unknown captureGoal.`);
+      assignments.set(b.blockId, { ...b, capture, isPack: true, captureRefs: refs });
+      continue;
     } else {
       if (b.kind && b.kind !== capture?.kind) issues.push(`${b.blockId}: capture source mismatch.`);
       if (capture?.status !== 'ready' || used.has(b.captureId)) issues.push(`${b.blockId}: bind a unique ready captureId.`);
@@ -33,29 +46,32 @@ function draft(inputs, bindings, materials, issues) {
     return { block, binding, plainText, cues, weight: Math.max(1, plainText.replace(/\s/g, '').length) };
   });
   if (issues.length || !rows.length) return null;
-  const flexible = rows.filter(r => !r.binding?.capture);
-  const budget = Math.round(brief.durationTargetSec * 1000) - rows.reduce((sum, r) => sum + (r.binding?.capture?.durationMs ?? 0), 0);
+  const fixedCapture = r => r.binding?.capture && !r.binding?.isPack;
+  const flexible = rows.filter(r => !fixedCapture(r));
+  const budget = Math.round(brief.durationTargetSec * 1000) - rows.reduce((sum, r) => sum + (fixedCapture(r) ? (r.binding.capture.durationMs ?? 0) : 0), 0);
   if (budget < flexible.length) { issues.push('Captures exceed duration budget. Revise timing or scope.'); return null; }
   const weight = flexible.reduce((sum, r) => sum + r.weight, 0);
   let cumulative = 0, allocated = 0;
   const shots = rows.map(({ block, binding, plainText, cues, weight: length }, index) => {
+    const isFixed = binding?.capture && !binding?.isPack;
     const capture = binding?.capture;
-    let durationMs = capture?.durationMs;
-    if (!capture) {
+    let durationMs = isFixed ? capture?.durationMs : undefined;
+    if (!isFixed) {
       cumulative += length;
       const end = Math.round((budget - flexible.length) * cumulative / weight);
       durationMs = 1 + end - allocated;
       allocated = end;
     }
     const shotSize = sizes[index % sizes.length];
-    const op = capture?.kind === 'continuous' ? 'hold' : capture ? 'follow' : shotSize === 'close' ? 'pushIn' : 'pan';
+    const op = isFixed && capture?.kind === 'continuous' ? 'hold' : isFixed ? 'follow' : shotSize === 'close' ? 'pushIn' : 'pan';
     const camera = cues.map(c => ({ cue: c.id, at: Math.round(durationMs * c.charOffset / Math.max(1, plainText.length)), op }));
     const purpose = binding?.purpose || binding?.captureGoal || plainText.slice(0, 120);
     const beat = selected(status.creative, 'content')?.beats.find(b => b.blockIds.includes(block.id));
     return { id: `s${index}`, blockId: block.id, purpose, shotSize, durationMs, camera,
       ...(beat ? { beatId: beat.id } : {}),
       kind: capture?.kind ?? binding?.kind ?? illustrations[0],
-      ...(capture ? { captureId: capture.sceneId, captureGoal: binding.captureGoal } : {}) };
+      ...(binding?.isPack ? { presentation: 'code-scene', captureRefs: binding.captureRefs, ...(binding.captureGoal ? { captureGoal: binding.captureGoal } : {}) } : {}),
+      ...(isFixed ? { captureId: capture.sceneId, captureGoal: binding.captureGoal } : {}) };
   });
   return { schema: 'clickvideo.storyboard/1', fps: project.canvas.fps, shots };
 }
@@ -71,8 +87,10 @@ function review(inputs, board, materials, issues) {
   }
   if (board) {
     issues.push(...checkStoryboard(board, project, genre, ledger), ...checkVisualPlan(board, brief, project));
-    const order = shots.filter(s => s.captureId).map(s => s.captureId);
-    if (JSON.stringify(order) !== JSON.stringify(status.captures.map(c => c.sceneId))) issues.push('Capture order or count differs from timeline.');
+    const capturesMap = new Map(status.captures.map(c => [c.sceneId, c]));
+    const timelineCaptures = status.captures.filter(c => c.source !== 'capture-pack');
+    const order = shots.filter(s => s.captureId && !isEnhancedCaptureShot(s, capturesMap)).map(s => s.captureId);
+    if (JSON.stringify(order) !== JSON.stringify(timelineCaptures.map(c => c.sceneId))) issues.push('Capture order or count differs from timeline.');
     const total = shots.reduce((n, s) => n + (Number.isInteger(s.durationMs) ? s.durationMs : 0), 0);
     if (Math.abs(total - brief.durationTargetSec * 1000) > 200) issues.push(`Duration: ${total}ms vs target ${brief.durationTargetSec * 1000}ms.`);
     const seen = new Set();
@@ -96,9 +114,13 @@ function review(inputs, board, materials, issues) {
     manual.push(`确认未涉及：${phrase}`);
   }
   for (const m of materials) {
-    const matches = shots.filter(s => captureKinds.includes(m.kind)
-      ? status.captures.some(c => c.sceneId === s.captureId && c.kind === m.kind) && (!m.goal || s.captureGoal === m.goal)
-      : !s.captureId && s.kind === m.kind);
+    const matches = shots.filter(s => {
+      if (captureKinds.includes(m.kind)) {
+        const refs = [...new Set([...(Array.isArray(s.captureRefs) ? s.captureRefs : []), ...(s.captureId ? [s.captureId] : [])])];
+        return refs.some(id => status.captures.some(c => c.sceneId === id && c.kind === m.kind)) && (!m.goal || s.captureGoal === m.goal);
+      }
+      return !s.captureId && !(Array.isArray(s.captureRefs) && s.captureRefs.length) && s.kind === m.kind;
+    });
     m.shotIds = matches.map(s => s.id);
     if (!matches.length && board && brief.purposes?.includes(m.kind)) issues.push(`Missing planned source: ${m.kind}`);
     if (matches.length) m.status = 'planned-not-verified';

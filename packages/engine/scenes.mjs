@@ -64,6 +64,20 @@ export function prepareCodeScene(projectPath, { source, props = {}, durationMs =
     const bytes = Buffer.from(match[2], 'base64'); if (bytes.length > 48 * 1024 * 1024) throw new Error('Scene asset exceeds 48MB.');
     atomicWrite(resolveProjectAsset(projectDir, `${folder}/assets/${name}`), bytes);
   }
+  const rawRefs = [...new Set([
+    ...(Array.isArray(options.captureRefs) ? options.captureRefs : []),
+    ...(Array.isArray(props?.shot?.captureRefs) ? props.shot.captureRefs : []),
+    ...(props?.shot?.captureId ? [props.shot.captureId] : []),
+  ].map(projectKey).filter(Boolean))];
+  if (rawRefs.length) {
+    const knownIds = new Set([
+      ...(project.captures || []).map((c) => c.id),
+      ...(project.tracks?.visual || []).map((s) => s.id),
+    ]);
+    for (const refId of rawRefs) {
+      if (!knownIds.has(refId)) throw new Error(`Unknown captureRef "${refId}". Capture it before adding the scene.`);
+    }
+  }
   const transition = normalizeTransition(options.transition);
   const scene = {
     id,
@@ -73,6 +87,7 @@ export function prepareCodeScene(projectPath, { source, props = {}, durationMs =
     durationMs: Math.max(1, Math.min(3600000, Number(durationMs) || 4000)),
     assetsBase: `${folder}/assets/`,
     theme: isValidThemeId(theme) ? theme : project.canvas.theme,
+    ...(rawRefs.length ? { captureRefs: rawRefs } : {}),
     ...(options.skillId ? { skillId: options.skillId } : {}),
     ...(transition ? { transition } : {}),
     ...(options.groundVariant ? { groundVariant: options.groundVariant } : {}),
@@ -136,7 +151,7 @@ export async function addCodeSceneChecked(projectPath, options) {
     if (stage.blockedRequests.length) throw new Error('Scene attempted to load unapproved external assets.');
     if (prepared.project.production.mode !== 'legacy') {
       const scene = prepared.project.tracks.visual.find(s => s.id === prepared.sceneId);
-      scene.preflightHash = sceneFingerprint(scene, prepared.projectDir);
+      scene.preflightHash = sceneFingerprint(scene, prepared.projectDir, prepared.project);
     }
     if (options.beforeCommit) await options.beforeCommit(prepared);
     options.signal?.throwIfAborted();

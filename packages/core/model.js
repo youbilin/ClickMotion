@@ -635,6 +635,63 @@ function normalizeRectInput(rect) {
  * IndexedDB (frames live in their own object store) but may be attached in
  * memory by the Studio and the exporter.
  */
+export function normalizeReviewNote(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.trim().slice(0, 500) : '';
+  if (!text) return null;
+  let rect = null;
+  if (raw.rect && typeof raw.rect === 'object' && Number(raw.rect.w) > 0 && Number(raw.rect.h) > 0) {
+    const x = clamp(raw.rect.x ?? 0, 0, 0.995);
+    const y = clamp(raw.rect.y ?? 0, 0, 0.995);
+    rect = {
+      x: round(x),
+      y: round(y),
+      w: round(clamp(raw.rect.w, 0.005, Math.max(0.005, 1 - x))),
+      h: round(clamp(raw.rect.h, 0.005, Math.max(0.005, 1 - y))),
+    };
+  }
+  const status = raw.status === 'resolved' ? 'resolved' : 'open';
+  const createdAt = timestampMs(raw.createdAt) || Date.now();
+  return {
+    id: projectKey(raw.id) || createId('note'),
+    sceneId: projectKey(raw.sceneId),
+    timeMs: Math.max(0, Math.round(Number(raw.timeMs) || 0)),
+    rect,
+    author: ['human', 'critic', 'agent'].includes(raw.author) ? raw.author : 'human',
+    text,
+    status,
+    createdAt,
+    resolvedAt: status === 'resolved' ? (timestampMs(raw.resolvedAt) || createdAt) : null,
+  };
+}
+
+export function normalizeReviewNotes(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 200).map(normalizeReviewNote).filter(Boolean);
+}
+
+export function normalizeSpeedRamps(raw) {
+  if (!Array.isArray(raw)) return [];
+  const parsed = raw
+    .filter((r) => r && Number.isFinite(Number(r.startMs)) && Number.isFinite(Number(r.endMs)) && Number(r.endMs) > Number(r.startMs))
+    .map((r) => ({
+      id: projectKey(r.id) || createId('ramp'),
+      startMs: Math.max(0, Math.round(Number(r.startMs))),
+      endMs: Math.round(Number(r.endMs)),
+      rate: round(clamp(r.rate ?? 2, 0.25, 8), 2),
+      ...(typeof r.reason === 'string' && r.reason.trim() ? { reason: r.reason.trim().slice(0, 64) } : {}),
+    }))
+    .sort((a, b) => a.startMs - b.startMs);
+  const out = [];
+  for (const item of parsed) {
+    const prev = out.at(-1);
+    const startMs = prev ? Math.max(prev.endMs, item.startMs) : item.startMs;
+    if (item.endMs > startMs) out.push({ ...item, startMs });
+    if (out.length >= 120) break;
+  }
+  return out;
+}
+
 export function createSession(input = {}) {
   const now = Date.now();
   const id = input.id || projectKey(input.projectId) || createId('session');
@@ -691,6 +748,8 @@ export function createSession(input = {}) {
       && typeof row.source === 'string' && typeof row.license === 'string').map(({ src, digest, source, license }) => ({ src, digest, source, license }));
   }
   if (brief) session.brief = brief;
+  const reviewNotes = normalizeReviewNotes(input.reviewNotes);
+  if (reviewNotes.length) session.reviewNotes = reviewNotes;
   session.compat = { v3StepsAvailable: true };
   return session;
 }
@@ -999,10 +1058,12 @@ export function normalizeTracks(steps, raw = {}) {
         ? [...new Set(scene.captureRefs.map(projectKey).filter(Boolean))].slice(0, 32)
         : [];
       const sfxTriggers = normalizeSfxTriggers(scene.sfxTriggers);
+      const speedRamps = scene.type === 'video-clip' ? normalizeSpeedRamps(scene.speedRamps) : [];
       visual.push({ ...structuredClone(scene), id: projectKey(scene.id) || createId('scn'),
         ...(scene.type === 'code-scene' ? { entry: safeAssetSource(scene.entry) } : { src: safeAssetSource(scene.src) }),
         ...(captureRefs.length ? { captureRefs } : {}),
         ...(sfxTriggers.length ? { sfxTriggers } : {}),
+        ...(speedRamps.length ? { speedRamps } : {}),
         ...(transition ? { transition } : {}),
         ...v4Meta,
         durationMs: clamp(scene.durationMs ?? 4000, 1, 3600000), holdMs: 0 });

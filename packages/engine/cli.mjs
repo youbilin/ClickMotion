@@ -13,6 +13,13 @@ import { planCoverAssets } from './ai-router/image.mjs';
 import { autoRecorder } from './auto-recorder/index.mjs';
 import { transcribeAudioTrack } from './ai-router/asr.mjs';
 import { runDoctor } from './doctor.mjs';
+import { buildProjectSnapshotMarkdown } from './project-snapshot.mjs';
+import { auditScriptGovernance, renderScriptReviewMarkdown } from './script-audit.mjs';
+import { exportStageSamplePlayer } from './render/sample-player.mjs';
+import { exportPublishPack } from './render/deliverables.mjs';
+import { applyTelemetryPlan } from './telemetry-planner.mjs';
+import { atomicWrite, readProject, resolveProjectAsset } from './workspace.mjs';
+import { installClickVideoSkills } from '../../scripts/install-skills.mjs';
 
 const [command = 'help', ...args] = process.argv.slice(2);
 try {
@@ -24,6 +31,64 @@ try {
     case 'tts': result = await synthesizeVoiceover(args[0], { configDir: args[1] }); break;
     case 'mix-audio': result = await mixProjectAudio(args[0], { outputPath: args[1] }); break;
     case 'mux-audio': result = await exportMuxedVideo(args[0], args[1], args[2]); break;
+    case 'setup': {
+      const configDir = args[0] && !args[0].startsWith('--') ? args[0] : undefined;
+      const doctor = await runDoctor({ configDir });
+      const skillsInstalled = installClickVideoSkills();
+      result = { ok: doctor.ok, doctor, skillsInstalled, mcpConfigSnippet: doctor.mcpConfigSnippet };
+      break;
+    }
+    case 'init': {
+      const project = initProduction(args[0], {
+        title: args[1] || 'New video',
+        genreId: args[2] || 'tech-explainer',
+        mode: 'streamlined',
+        expectedRevision: 0,
+      });
+      const snapshot = buildProjectSnapshotMarkdown(args[0]);
+      result = { project, snapshot };
+      break;
+    }
+    case 'snapshot': {
+      result = buildProjectSnapshotMarkdown(args[0]);
+      break;
+    }
+    case 'script-audit': {
+      const { project, projectDir } = readProject(args[0]);
+      const audit = auditScriptGovernance({ brief: project.brief || {}, script: project.script || {} });
+      const markdown = renderScriptReviewMarkdown({
+        brief: project.brief || {},
+        script: project.script || {},
+        errors: audit.errors,
+        warnings: audit.warnings,
+        metrics: audit.metrics,
+      });
+      const outPath = resolveProjectAsset(projectDir, 'production/script-review.md');
+      atomicWrite(outPath, Buffer.from(markdown, 'utf8'));
+      result = { ok: !audit.errors.length, ...audit, markdown, path: outPath };
+      break;
+    }
+    case 'sample': {
+      result = await exportStageSamplePlayer(args[0], { ...(args[1] && !args[1].startsWith('--') ? { outputDir: args[1] } : {}) });
+      break;
+    }
+    case 'publish-pack': {
+      result = await exportPublishPack(args[0], { ...(args[1] && !args[1].startsWith('--') ? { outputDir: args[1] } : {}) });
+      break;
+    }
+    case 'telemetry': {
+      result = applyTelemetryPlan(args[0], {
+        ...(args[1] && !args[1].startsWith('--') ? { sceneId: args[1] } : {}),
+        ...(args[2] && !args[2].startsWith('--') ? { mode: args[2] } : {}),
+      });
+      break;
+    }
+    case 'mcp-config': {
+      const configDir = args[0] && !args[0].startsWith('--') ? args[0] : undefined;
+      const doctor = await runDoctor({ configDir, probeEncoders: false });
+      result = doctor.mcpConfigSnippet;
+      break;
+    }
     case 'create': result = initProduction(args[0], { title: args[1] || 'New video', genreId: args[2], mode: args[3] || 'streamlined', expectedRevision: 0 }); break;
     case 'gate-status': result = gateStatus(args[0]); break;
     case 'plan': result = await streamlinedPlan(args[0], JSON.parse(readFileSync(args[1], 'utf8'))); break;
@@ -62,7 +127,7 @@ try {
     }
     case 'transcribe': result = await transcribeAudioTrack(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
     case 'doctor': result = await runDoctor({ configDir: args[0] || undefined, projectPath: args[1] || undefined }); break;
-    default: result = { commands: ['presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId] [mode]', 'gate-status projectDir', 'capture-web projectDir spec.json', 'plan projectDir plan.json', 'preview projectDir [opts.json]', 'voice projectDir voice.json [configDir]', 'audit projectDir [opts.json]', 'release projectDir [opts.json]', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force] [--no-cache]', 'doctor [configDir] [projectDir]'] };
+    default: result = { commands: ['setup [configDir]', 'doctor [configDir] [projectDir]', 'init projectDir [title] [genreId]', 'snapshot projectDir', 'script-audit projectDir', 'telemetry projectDir [sceneId] [mode]', 'sample projectDir [outDir]', 'publish-pack projectDir [outDir]', 'mcp-config [configDir]', 'presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId] [mode]', 'gate-status projectDir', 'capture-web projectDir spec.json', 'plan projectDir plan.json', 'preview projectDir [opts.json]', 'voice projectDir voice.json [configDir]', 'audit projectDir [opts.json]', 'release projectDir [opts.json]', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force] [--no-cache]'] };
   }
   console.log(JSON.stringify(result, (key, value) => key === 'previewBytes' ? undefined : value, 2));
 } catch (error) { console.error(JSON.stringify({ error: error.message })); process.exitCode = 1; }

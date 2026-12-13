@@ -28,6 +28,45 @@ export function sourceTimeForOutput(outputMs, cuts = []) {
   return source;
 }
 export function cutContains(timeMs, cuts = []) { return cuts.some((cut) => timeMs >= cut.startMs && timeMs < cut.endMs); }
+
+export function isRangeCut(cuts = [], startMs = 0, endMs = 0) {
+  const s = Math.max(0, Number(startMs) || 0);
+  const e = Math.max(0, Number(endMs) || 0);
+  if (e <= s || !Array.isArray(cuts) || !cuts.length) return false;
+  const mid = (s + e) / 2;
+  if (cutContains(mid, cuts)) return true;
+  let overlap = 0;
+  for (const cut of cuts) {
+    overlap += Math.max(0, Math.min(e, cut.endMs) - Math.max(s, cut.startMs));
+  }
+  return overlap / (e - s) >= 0.6;
+}
+
+export function toggleTimeCut(cuts = [], startMs = 0, endMs = 0, reason = 'transcript') {
+  const s = Math.max(0, Math.round(Number(startMs) || 0));
+  const e = Math.max(0, Math.round(Number(endMs) || 0));
+  const normalized = normalizeTimeCuts(cuts);
+  if (e <= s) return normalized;
+  let overlap = 0;
+  for (const cut of normalized) {
+    overlap += Math.max(0, Math.min(e, cut.endMs) - Math.max(s, cut.startMs));
+  }
+  const mid = (s + e) / 2;
+  if (cutContains(mid, normalized) || overlap / (e - s) >= 0.5) {
+    const remaining = [];
+    for (const cut of normalized) {
+      if (cut.endMs <= s || cut.startMs >= e) {
+        remaining.push(cut);
+      } else {
+        if (cut.startMs < s && s - cut.startMs > 1) remaining.push({ ...cut, endMs: s });
+        if (cut.endMs > e && cut.endMs - e > 1) remaining.push({ ...cut, startMs: e });
+      }
+    }
+    return normalizeTimeCuts(remaining);
+  }
+  return normalizeTimeCuts([...normalized, { startMs: s, endMs: e, reason }]);
+}
+
 export function cutPcm(samples, sampleRate = 48000, channels = 1, cuts = []) {
   const duration = samples.length / channels / sampleRate * 1000;
   const ranges = normalizeTimeCuts(cuts, duration).map((cut) => ({

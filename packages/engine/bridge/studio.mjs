@@ -1,10 +1,12 @@
-import { existsSync, readFileSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, mkdirSync } from 'node:fs';
 import { dirname, extname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { renderProjectWithCards } from '../../core/render-project.js';
 import { prepareExportFrames } from '../../core/export-safety.js';
 import { buildTimeline } from '../../core/motion-engine.js';
+import { normalizeDirector } from '../../core/director.js';
+import { toggleTimeCut } from '../../core/time-edits.js';
 import { readProject, readProjectFrames, resolveProjectAsset, writeAsset, atomicWrite } from '../workspace.mjs';
 import { renderRedactedFrame } from '../raster.mjs';
 import { createAssetHost } from '../render/asset-host.mjs';
@@ -14,7 +16,7 @@ import { probeMedia, runMediaCommand } from '../render/media.mjs';
 import { listVisualSkills, addPresetSceneChecked, addCodeSceneChecked } from '../scenes.mjs';
 import { importUserBgm, importUserSkill, importUserStyleSkill, listAllStyleSkills, listBgmTracks, resolveBgmFile } from '../assets-library.mjs';
 import { applyStylePresetToProject } from '../style-resolver.mjs';
-import { createProject, ENERGY_LEVELS, normalizeScoreConfig } from '../../core/model.js';
+import { createProject, ENERGY_LEVELS, normalizeBrief, normalizeScoreConfig } from '../../core/model.js';
 import { setScriptBlocks, setTeleprompterScript, planCameraClusters, updateInputStep, setWebcamLayout, setBgmAndSfx } from '../editing.mjs';
 import { selectBestCoverFrames } from '../cover-engine/index.mjs';
 import { mattePortrait } from '../cover-engine/matting.mjs';
@@ -28,6 +30,13 @@ import { attachDubbingTake } from '../dubbing.mjs';
 import { exportInteractiveHtml } from '../../core/html-exporter.js';
 import { auditSceneMotion, openStage } from '../render/stage-composer.mjs';
 import { auditProjectAudio } from '../render/audio-audit.mjs';
+import { runDeliveredVideoQa } from '../render/pixel-qa.mjs';
+import { auditScriptGovernance, renderScriptReviewMarkdown } from '../script-audit.mjs';
+import { cloneStyleFromReferences } from '../style-clone.mjs';
+import { applySplitTakeToProject } from '../ai-router/split-take.mjs';
+import { applyTelemetryPlan } from '../telemetry-planner.mjs';
+import { addReviewNote, resolveReviewNote, deleteReviewNote, formatReviewNotesPrompt } from '../review-notes.mjs';
+import { buildProjectSnapshotMarkdown } from '../project-snapshot.mjs';
 import { listArtAssets } from '../art-pipeline.mjs';
 import { list3dAssets } from '../models-3d-library.mjs';
 import { detectBlender } from '../render/blender-runner.mjs';
@@ -57,12 +66,146 @@ function configureScoreAction(dir, options = {}) {
   const saved = writeProject(projectDir, createProject(project), { expectedRevision: options.expectedRevision, updatedBy: options.updatedBy || 'studio' });
   return { project: saved, score: saved.tracks.audio.score };
 }
+function updateBriefDialsAction(dir, options = {}) {
+  const { project, projectDir } = readProject(dir);
+  if (options.expectedRevision !== undefined && options.expectedRevision !== project.revision) {
+    throw new Error('The project changed. Reload before editing.');
+  }
+  const mergedBrief = normalizeBrief({
+    ...(project.brief || {}),
+    ...(options.brief && typeof options.brief === 'object' ? options.brief : {}),
+    ...(options.dials ? { dials: { ...(project.brief?.dials || {}), ...options.dials } } : {}),
+    ...(options.thesis !== undefined ? { thesis: options.thesis } : {}),
+    ...(options.endingTakeaway !== undefined ? { endingTakeaway: options.endingTakeaway } : {}),
+    ...(options.coreMetaphor !== undefined ? { coreMetaphor: options.coreMetaphor } : {}),
+    ...(options.mustInclude !== undefined ? { mustInclude: options.mustInclude } : {}),
+    ...(options.mustAvoid !== undefined ? { mustAvoid: options.mustAvoid } : {}),
+    ...(options.outOfScope !== undefined ? { outOfScope: options.outOfScope } : {}),
+    ...(options.spokenTerms !== undefined ? { spokenTerms: options.spokenTerms } : {}),
+    ...(options.audience !== undefined ? { audience: options.audience } : {}),
+    ...(options.strictScriptCoverage !== undefined ? { strictScriptCoverage: options.strictScriptCoverage } : {}),
+  });
+  const saved = writeProject(projectDir, createProject({ ...project, brief: mergedBrief }), {
+    expectedRevision: project.revision,
+    updatedBy: options.updatedBy || 'studio',
+  });
+  return { project: saved, brief: saved.brief };
+}
+function auditScriptAction(dir) {
+  const { project, projectDir } = readProject(dir);
+  const audit = auditScriptGovernance({ brief: project.brief || {}, script: project.script || {} });
+  const markdown = renderScriptReviewMarkdown({
+    brief: project.brief || {},
+    script: project.script || {},
+    errors: audit.errors,
+    warnings: audit.warnings,
+    metrics: audit.metrics,
+  });
+  atomicWrite(resolveProjectAsset(projectDir, 'production/script-review.md'), Buffer.from(markdown, 'utf8'));
+  return { ok: !audit.errors.length, ...audit, markdown };
+}
+async function cloneStyleAction(dir, options = {}) {
+  const { projectDir } = readProject(dir);
+  const inputs = (Array.isArray(options.images) ? options.images : []).slice(0, 4);
+  if (!inputs.length) throw new Error('Upload 1 to 4 reference images to clone a style.');
+  const refDir = resolveProjectAsset(projectDir, 'production/style-refs');
+  mkdirSync(refDir, { recursive: true });
+  const savedPaths = [];
+  for (let i = 0; i < inputs.length; i += 1) {
+    const item = typeof inputs[i] === 'string' ? { dataUrl: inputs[i] } : inputs[i];
+    const match = /^data:image\/(png|jpe?g|webp);base64,([\s\S]+)$/i.exec(item?.dataUrl || '');
+    if (!match) throw new Error('Reference images must be PNG, JPEG, or WebP.');
+    const bytes = Buffer.from(match[2], 'base64');
+    if (!bytes.length || bytes.length > 12 * 1024 * 1024) throw new Error('Each reference image must be under 12MB.');
+    const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+    const outPath = join(refDir, `ref_${Date.now()}_${i}.${ext}`);
+    atomicWrite(outPath, bytes);
+    savedPaths.push(outPath);
+  }
+  const safeId = String(options.styleId || `cloned-${randomUUID().slice(0, 6)}`)
+    .toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || `cloned-${randomUUID().slice(0, 6)}`;
+  const cloned = await cloneStyleFromReferences(savedPaths, {
+    styleId: safeId,
+    name: options.name || 'Cloned Reference Style',
+    configDir: options.configDir,
+    applyToProjectPath: projectDir,
+  });
+  return {
+    ...cloned,
+    styles: listAllStyleSkills({ configDir: options.configDir }),
+    project: readProject(projectDir).project,
+  };
+}
+async function splitTakeAction(dir, options = {}) {
+  const { projectDir } = readProject(dir);
+  const audioPath = options.audioSrc ? resolveProjectAsset(projectDir, options.audioSrc) : options.audioPath;
+  if (!audioPath) throw new Error('Provide audioSrc from the project workspace.');
+  return applySplitTakeToProject(dir, {
+    audioPath,
+    transcriptWords: options.transcriptWords,
+    alignTimeline: options.alignTimeline !== false,
+  });
+}
+function toggleTranscriptCutAction(dir, options = {}) {
+  const { project, projectDir } = readProject(dir);
+  if (options.expectedRevision !== undefined && options.expectedRevision !== project.revision) {
+    throw new Error('The project changed. Reload before editing.');
+  }
+  const cuts = toggleTimeCut(project.director?.timelineCuts || [], options.startMs, options.endMs, options.reason || 'transcript');
+  const next = createProject({
+    ...project,
+    director: normalizeDirector({ ...(project.director || {}), timelineCuts: cuts }),
+  });
+  const saved = writeProject(projectDir, next, { expectedRevision: project.revision, updatedBy: options.updatedBy || 'studio' });
+  return { project: saved, timelineCuts: saved.director?.timelineCuts || [] };
+}
+function clearTranscriptCutsAction(dir, options = {}) {
+  const { project, projectDir } = readProject(dir);
+  if (options.expectedRevision !== undefined && options.expectedRevision !== project.revision) {
+    throw new Error('The project changed. Reload before editing.');
+  }
+  const cuts = options.onlyTranscript === false
+    ? []
+    : (project.director?.timelineCuts || []).filter((c) => c.reason !== 'transcript');
+  const next = createProject({
+    ...project,
+    director: normalizeDirector({ ...(project.director || {}), timelineCuts: cuts }),
+  });
+  const saved = writeProject(projectDir, next, { expectedRevision: project.revision, updatedBy: options.updatedBy || 'studio' });
+  return { project: saved, timelineCuts: saved.director?.timelineCuts || [] };
+}
+function latestExportMp4(projectDir) {
+  const exportsDir = join(projectDir, 'exports');
+  if (!existsSync(exportsDir)) return null;
+  const candidates = readdirSync(exportsDir)
+    .filter((name) => name.toLowerCase().endsWith('.mp4'))
+    .map((name) => {
+      const full = join(exportsDir, name);
+      return { full, mtimeMs: statSync(full).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.full || null;
+}
+function pngDataUrl(filePath) {
+  if (!existsSync(filePath)) return null;
+  return `data:image/png;base64,${readFileSync(filePath).toString('base64')}`;
+}
 const ACTIONS = { set_script_blocks: setScriptBlocks, set_teleprompter_script: setTeleprompterScript, plan_camera_clusters: planCameraClusters,
   update_input_step: updateInputStep, set_webcam_layout: setWebcamLayout, set_bgm_and_sfx: setBgmAndSfx, add_preset_scene: addPresetSceneChecked, add_code_scene: addCodeSceneChecked,
   apply_style_preset: applyStyleAction, configure_score: configureScoreAction, plan_story_brief: (dir, options) => planStoryBrief(dir, options, options),
   audit_production: auditProduction, update_creative_decision: updateCreativeDecision,
   gate_status: gateStatus, submit_gate_artifact: submitGateArtifact, approve_gate: approveGate,
-  promote_steps: (dir, options) => autoRecorder.promoteStepsToCaptures(dir, options) };
+  promote_steps: (dir, options) => autoRecorder.promoteStepsToCaptures(dir, options),
+  update_brief_dials: updateBriefDialsAction,
+  audit_script: auditScriptAction,
+  clone_style: cloneStyleAction,
+  split_take: splitTakeAction,
+  toggle_transcript_cut: toggleTranscriptCutAction,
+  clear_transcript_cuts: clearTranscriptCutsAction,
+  plan_telemetry: applyTelemetryPlan,
+  add_review_note: (dir, options) => addReviewNote(dir, options.note || options, options),
+  resolve_review_note: (dir, options) => resolveReviewNote(dir, options.noteId || options.id, { resolved: options.resolved !== false, ...options }),
+  delete_review_note: (dir, options) => deleteReviewNote(dir, options.noteId || options.id, options) };
 export function createStudioService({ studioDir = join(ROOT, 'packages/studio-app/dist'), configDir, projectPath }) {
   const sessions = new Map(), audioCache = new Map(), htmlPreviews = new Map(), thumbnails = new Map();
   let thumbnailWork = Promise.resolve();
@@ -158,9 +301,21 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
     const portrait = /^\/v1\/settings\/portraits\/([\w-]+)$/.exec(url.pathname);
     if (portrait && req.method === 'GET') { const row = readUserConfig(configDir).stylePresets.brandKit.portraitLibrary.find((item) => item.id === portrait[1]); if (!row) throw new Error('Portrait not found.'); res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300' }); res.end(readFileSync(resolveProjectAsset(join(configDir, 'portrait-library'), row.src))); return true; }
     if (portrait && req.method === 'DELETE') { const config = readUserConfig(configDir); writeUserConfig({ stylePresets: { brandKit: { portraitLibrary: config.stylePresets.brandKit.portraitLibrary.filter((item) => item.id !== portrait[1]) } } }, { configDir, expectedRevision: config.revision }); send(res, 200, { ok: true }); return true; }
+    const syncStage = /^\/v1\/stage-sessions\/([\w-]+)\/sync$/.exec(url.pathname);
+    if (syncStage && req.method === 'POST') {
+      const session = sessions.get(syncStage[1]);
+      if (!session) throw Object.assign(new Error('Stage session not found.'), { status: 404 });
+      const dir = projectPath(session.projectId), info = readProject(dir), project = renderProjectWithCards(info.project);
+      if (!project.tracks.visual.length) throw new Error('Add a scene before syncing the preview.');
+      const safe = await prepareExportFrames(project, readProjectFrames(info), { renderFrame: renderRedactedFrame, transformAll: true });
+      session.host.update(safe.session, safe.frames);
+      session.expires = Date.now() + 3600000;
+      send(res, 200, { ok: true, revision: info.project.revision, durationMs: buildTimeline(project).totalMs });
+      return true;
+    }
     const release = /^\/v1\/stage-sessions\/([\w-]+)$/.exec(url.pathname);
     if (release && req.method === 'DELETE') { const session = sessions.get(release[1]); if (session) { sessions.delete(release[1]); await session.host.close(); } send(res, 200, { ok: true }); return true; }
-    const match = /^\/v1\/projects\/([\w-]+)\/(stage-session|thumbnail|waveform|audio-preview|scene-source|actions|import-asset|cover-sources|article|use-portrait|dubbing-take|interactive-session|audit-scene|audit-audio|promote-steps)$/.exec(url.pathname);
+    const match = /^\/v1\/projects\/([\w-]+)\/(stage-session|thumbnail|waveform|audio-preview|scene-source|actions|import-asset|cover-sources|article|use-portrait|dubbing-take|interactive-session|audit-scene|audit-audio|promote-steps|script-audit|snapshot|delivered-qa|review-prompt)$/.exec(url.pathname);
     if (!match) return false;
     const dir = projectPath(match[1]), resource = match[2], info = readProject(dir);
     if (resource === 'thumbnail' && req.method === 'GET') {
@@ -191,7 +346,7 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
       const ratio = project.canvas.width / project.canvas.height;
       const width = Math.round(Math.max(240, Math.min(1920, Number(args.width) || 1280)) / 2) * 2, height = Math.round(width / ratio / 2) * 2;
       const host = await createAssetHost({ ...info, configDir, project: safe.session, embed: { parentOrigin: req.headers.origin || origin, width, height } }, safe.frames);
-      const id = `stage_${randomUUID().replaceAll('-', '')}`; sessions.set(id, { host, expires: Date.now() + 3600000 });
+      const id = `stage_${randomUUID().replaceAll('-', '')}`; sessions.set(id, { host, projectId: info.project.projectId, expires: Date.now() + 3600000 });
       send(res, 200, { id, stageUrl: host.stageUrl, origin: host.origin, revision: info.project.revision, durationMs: buildTimeline(project).totalMs }); return true;
     }
     if (resource === 'audit-scene' && req.method === 'GET') {
@@ -210,6 +365,50 @@ export function createStudioService({ studioDir = join(ROOT, 'packages/studio-ap
       send(res, 200, {
         ...rest,
         spectrogramDataUrl: spectrogramBytes ? `data:image/png;base64,${Buffer.from(spectrogramBytes).toString('base64')}` : null,
+      });
+      return true;
+    }
+    if (resource === 'script-audit' && req.method === 'GET') {
+      const audit = auditScriptGovernance({ brief: info.project.brief || {}, script: info.project.script || {} });
+      const markdown = renderScriptReviewMarkdown({
+        brief: info.project.brief || {},
+        script: info.project.script || {},
+        errors: audit.errors,
+        warnings: audit.warnings,
+        metrics: audit.metrics,
+      });
+      send(res, 200, { ok: !audit.errors.length, ...audit, markdown });
+      return true;
+    }
+    if (resource === 'snapshot' && req.method === 'GET') {
+      send(res, 200, buildProjectSnapshotMarkdown(dir, { writeFile: false }));
+      return true;
+    }
+    if (resource === 'review-prompt' && req.method === 'GET') {
+      const openCount = (info.project.reviewNotes || []).filter((n) => n.status !== 'resolved').length;
+      send(res, 200, { prompt: formatReviewNotesPrompt(info.project, { projectPath: dir }), openCount });
+      return true;
+    }
+    if (resource === 'delivered-qa' && req.method === 'GET') {
+      const mp4 = latestExportMp4(dir);
+      let report = null;
+      if (url.searchParams.get('run') === '1' && mp4) {
+        report = await runDeliveredVideoQa(mp4, { project: info.project });
+      }
+      const criticPath = join(dir, 'production', 'critic_pack.json');
+      let criticPack = null;
+      if (existsSync(criticPath)) {
+        try { criticPack = JSON.parse(readFileSync(criticPath, 'utf8')); } catch {}
+      }
+      const hookSheetDataUrl = pngDataUrl(join(dir, 'production', 'hook_sheet.png'));
+      const phone360SheetDataUrl = pngDataUrl(join(dir, 'production', 'phone_360_sheet.png'));
+      send(res, 200, {
+        available: Boolean(mp4 || criticPack || hookSheetDataUrl || phone360SheetDataUrl),
+        videoSrc: mp4 ? relative(dir, mp4).replaceAll('\\', '/') : null,
+        report,
+        criticPack,
+        hookSheetDataUrl,
+        phone360SheetDataUrl,
       });
       return true;
     }

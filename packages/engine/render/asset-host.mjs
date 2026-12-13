@@ -55,17 +55,25 @@ export function sceneDocument(source, baseUrl, options = {}) {
 /** A per-render capability exposes only safe media and scene/runtime files. */
 export async function createAssetHost(info, safeFrames = {}) {
   const capability = randomBytes(24).toString('hex'), prefix = `/${capability}/`, safePaths = new Map();
-  for (const scene of info.project.tracks.visual.filter((item) => item.type === 'capture-step')) for (const frame of stepFrameAssets(scene)) if (frame.src && safeFrames[frame.key]) safePaths.set(frame.src, safeFrames[frame.key]);
-  for (const cap of info.project.captures || []) {
-    if (cap.src) safePaths.set(cap.src, cap.src);
-    if (cap.afterSrc) safePaths.set(cap.afterSrc, cap.afterSrc);
-    if (cap.clipSrc) safePaths.set(cap.clipSrc, cap.clipSrc);
-    for (const crop of Object.values(cap.crops || {})) if (crop?.src) safePaths.set(crop.src, crop.src);
-    for (const it of cap.interactions || []) {
-      if (it?.beforeSrc) safePaths.set(it.beforeSrc, it.beforeSrc);
-      if (it?.afterSrc) safePaths.set(it.afterSrc, it.afterSrc);
+  let currentProject = info.project;
+  let currentFrames = safeFrames || {};
+  function refreshSafePaths(proj, framesObj) {
+    safePaths.clear();
+    for (const scene of (proj?.tracks?.visual || []).filter((item) => item.type === 'capture-step')) {
+      for (const frame of stepFrameAssets(scene)) if (frame.src && framesObj[frame.key]) safePaths.set(frame.src, framesObj[frame.key]);
+    }
+    for (const cap of proj?.captures || []) {
+      if (cap.src) safePaths.set(cap.src, cap.src);
+      if (cap.afterSrc) safePaths.set(cap.afterSrc, cap.afterSrc);
+      if (cap.clipSrc) safePaths.set(cap.clipSrc, cap.clipSrc);
+      for (const crop of Object.values(cap.crops || {})) if (crop?.src) safePaths.set(crop.src, crop.src);
+      for (const it of cap.interactions || []) {
+        if (it?.beforeSrc) safePaths.set(it.beforeSrc, it.beforeSrc);
+        if (it?.afterSrc) safePaths.set(it.afterSrc, it.afterSrc);
+      }
     }
   }
+  refreshSafePaths(currentProject, currentFrames);
   let origin;
   const server = createServer((req, res) => {
     try {
@@ -101,11 +109,11 @@ export async function createAssetHost(info, safeFrames = {}) {
         return;
       }
       if (route === 'stage-input' && info.embed) {
-        const resolvedStyle = resolveProjectStyle(info.project, { configDir: info.configDir });
+        const resolvedStyle = resolveProjectStyle(currentProject, { configDir: info.configDir });
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(redactMetadata({
-          project: info.project,
-          frames: safeFrames,
+          project: currentProject,
+          frames: currentFrames,
           baseUrl: `${origin}${prefix}`,
           width: info.embed.width,
           height: info.embed.height,
@@ -153,10 +161,10 @@ export async function createAssetHost(info, safeFrames = {}) {
         return;
       }
       if (route.startsWith('scene/')) {
-        const scene = info.project.tracks.visual.find((item) => item.id === name);
+        const scene = currentProject.tracks.visual.find((item) => item.id === name);
         if (!scene || scene.type !== 'code-scene') throw new Error('Scene not found.');
         const file = scene.virtualSkill ? localFile(SKILLS_ROOT, `scenes/${scene.virtualSkill}/index.html`) : resolveProjectAsset(info.projectDir, scene.entry);
-        const sceneStyleId = scene.theme || info.project.canvas?.theme || 'obsidian-glass';
+        const sceneStyleId = scene.theme || currentProject.canvas?.theme || 'obsidian-glass';
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(sceneDocument(readFileSync(file, 'utf8'), `${origin}${prefix}`, { styleId: sceneStyleId }));
         return;
@@ -187,5 +195,11 @@ export async function createAssetHost(info, safeFrames = {}) {
   });
   const boundPort = await listenLoopback(server, 0); origin = `http://127.0.0.1:${boundPort}`;
   return { origin, baseUrl: `${origin}${prefix}`, stageUrl: `${origin}${prefix}stage`, server,
+    update(nextProject, nextFrames = {}) {
+      currentProject = nextProject;
+      currentFrames = nextFrames || {};
+      refreshSafePaths(currentProject, currentFrames);
+      return { project: currentProject };
+    },
     async close() { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } };
 }

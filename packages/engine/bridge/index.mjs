@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, mkdirSync, watch, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, watch, unlinkSync } from 'node:fs';
 import { dirname, join, resolve, extname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -9,13 +9,16 @@ import { initProduction } from '../production.mjs';
 import { createProject, projectKey } from '../../core/model.js';
 import { normalizeDirector, resolveAspectViewport } from '../../core/director.js';
 import { redactMetadata } from '../../core/privacy-metadata.js';
+import { zipParts } from '../../core/zip.js';
 import { readUserConfig, writeUserConfig, getUserPresets, DEFAULT_CONFIG_DIR, createSecretStore } from '../config/index.mjs';
-import { atomicWrite, readProject, writeProject, listWorkspaceProjects, importSessionBundle, resolveProjectAsset, readProjectFrames } from '../workspace.mjs';
+import { atomicWrite, readProject, writeProject, writeAsset, listWorkspaceProjects, importSessionBundle, resolveProjectAsset, readProjectFrames } from '../workspace.mjs';
 import { renderRedactedFrame } from '../raster.mjs';
 import { synthesizeVoiceover } from '../ai-router/tts.mjs';
 import { planCoverAssets } from '../ai-router/image.mjs';
 import { composeCover } from '../cover-engine/index.mjs';
-import { renderVideo, renderSceneKeyframes, openStage } from '../render/stage-composer.mjs';
+import { renderVideo, renderSceneKeyframes, openStage, remuxAudio } from '../render/stage-composer.mjs';
+import { exportStageSamplePlayer } from '../render/sample-player.mjs';
+import { runDeliveredVideoQa } from '../render/pixel-qa.mjs';
 import { probeHardwareEncoders } from '../render/hw-encoder.mjs';
 import { detectMediaBinaries } from '../render/media.mjs';
 import { detectBrowserInfo } from '../browser.mjs';
@@ -25,7 +28,7 @@ import { createPixelScanner } from '../auto-recorder/privacy.mjs';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { createStudioService } from './studio.mjs';
 import { transcribeAudioTrack } from '../ai-router/asr.mjs';
-import { exportHtml, exportArticle, exportGif, exportDelivery } from '../render/deliverables.mjs';
+import { exportHtml, exportArticle, exportGif, exportDelivery, exportPublishPack } from '../render/deliverables.mjs';
 import { listenLoopback } from '../net.mjs';
 import { watchAssetsLibrary } from '../assets-library.mjs';
 
@@ -92,14 +95,47 @@ export async function startBridge(options = {}) {
       else if (job.kind === 'article') job.result = await exportArticle(path);
       else if (job.kind === 'gif') job.result = await exportGif(path, settings);
       else if (job.kind === 'delivery') job.result = await exportDelivery(path, settings);
-      else throw new Error('Unsupported job kind.');
+      else if (job.kind === 'sample_html') {
+        const resSample = await exportStageSamplePlayer(path, settings);
+        const sampleDir = resSample.outputDir;
+        const collectDir = (dir, base = dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = join(dir, entry.name);
+          return entry.isDirectory() ? collectDir(full, base) : [{ name: relative(base, full).replaceAll('\\', '/'), data: readFileSync(full) }];
+        });
+        const src = writeAsset(path, 'exports', Buffer.concat(zipParts(collectDir(sampleDir)).map((p) => Buffer.from(p))), 'zip', 'sample_player');
+        job.result = { ...resSample, src, previewSrc: 'exports/sample-player/index.html' };
+      } else if (job.kind === 'remux_audio') {
+        const exportsDir = join(path, 'exports');
+        const latestMp4 = settings.videoPath
+          ? resolveProjectAsset(path, settings.videoPath)
+          : (existsSync(exportsDir) ? readdirSync(exportsDir).filter((n) => n.endsWith('.mp4')).map((n) => ({ full: join(exportsDir, n), m: statSync(join(exportsDir, n)).mtimeMs })).sort((a, b) => b.m - a.m)[0]?.full : null);
+        if (!latestMp4 || !existsSync(latestMp4)) throw new Error('Render an MP4 video before running audio remux.');
+        const outPath = resolveProjectAsset(path, `exports/remuxed_${randomUUID().slice(0, 8)}.mp4`);
+        job.result = await remuxAudio(latestMp4, path, outPath, settings);
+      } else if (job.kind === 'publish_pack') {
+        const pack = await exportPublishPack(path, settings);
+        const entries = ['captions.srt', 'chapters.txt', 'publish.md']
+          .map((name) => ({ name, path: join(pack.outputDir, name) }))
+          .filter((item) => existsSync(item.path))
+          .map((item) => ({ name: item.name, data: readFileSync(item.path) }));
+        const src = writeAsset(path, 'exports', Buffer.concat(zipParts(entries).map((p) => Buffer.from(p))), 'zip', 'publish_pack');
+        job.result = { ...pack, src };
+      } else if (job.kind === 'delivered_qa') {
+        const exportsDir = join(path, 'exports');
+        const latestMp4 = settings.videoPath
+          ? resolveProjectAsset(path, settings.videoPath)
+          : (existsSync(exportsDir) ? readdirSync(exportsDir).filter((n) => n.endsWith('.mp4')).map((n) => ({ full: join(exportsDir, n), m: statSync(join(exportsDir, n)).mtimeMs })).sort((a, b) => b.m - a.m)[0]?.full : null);
+        if (!latestMp4 || !existsSync(latestMp4)) throw new Error('Render an MP4 video before running delivered pixel QA.');
+        const qa = await runDeliveredVideoQa(latestMp4, { project: readProject(path).project, signal: settings.signal });
+        job.result = { ...qa, src: 'production/critic_pack.json' };
+      } else throw new Error('Unsupported job kind.');
       if (job.result?.outputPath && !job.result.src) { const src = relative(path, job.result.outputPath).replaceAll('\\', '/'); if (src.startsWith('exports/') && !src.includes('../')) job.result.src = src; }
       job.status = 'complete'; emit(job.projectId, job.kind === 'tts' ? 'tts.ready' : 'render.completed', { jobId: job.id });
     } catch (error) { job.status = job.controller.signal.aborted ? 'cancelled' : 'failed'; job.error = redactMetadata(error.message).slice(0, 1600); emit(job.projectId, 'render.failed', { jobId: job.id, error: job.error }); }
     finally { delete job.controller; activeJob = null; processJobs(); }
   }
   function submitJob(input) {
-    projectPath(input.projectId); if (!['video', 'cover', 'keyframes', 'tts', 'asr', 'html', 'article', 'gif', 'delivery'].includes(input.kind || 'video')) throw new Error('Unknown job kind.');
+    projectPath(input.projectId); if (!['video', 'cover', 'keyframes', 'tts', 'asr', 'html', 'article', 'gif', 'delivery', 'sample_html', 'remux_audio', 'publish_pack', 'delivered_qa'].includes(input.kind || 'video')) throw new Error('Unknown job kind.');
     if (pendingJobs.length >= 20) throw new Error('The render queue is full.');
     const id = `job_${randomUUID().replaceAll('-', '')}`, job = { id, projectId: input.projectId, kind: input.kind || 'video', options: input.options || {}, status: 'queued', controller: new AbortController() }; jobs.set(id, job); pendingJobs.push(job); processJobs(); return { id, status: job.status };
   }
@@ -154,7 +190,10 @@ export async function startBridge(options = {}) {
         if (resource === 'preview') { if (stagePreview && (stagePreview.dir !== dir || stagePreview.revision !== readProject(dir).project.revision)) { await stagePreview.stage.close(); stagePreview = null; } if (!stagePreview) stagePreview = { dir, revision: readProject(dir).project.revision, stage: await openStage(dir, { width: 960, height: 540 }) }; await stagePreview.stage.seek(Number(url.searchParams.get('timeMs')) || 0); const bytes = await stagePreview.stage.screenshot(); res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }); res.end(bytes); return; }
         if (resource === 'export-html' && req.method === 'POST') { const info = readProject(dir), safe = await prepareExportFrames(info.project, readProjectFrames(info), { renderFrame: renderRedactedFrame }); const src = 'exports/demo.html'; atomicWrite(resolveProjectAsset(dir, src), exportInteractiveHtml(safe.session, { frames: safe.frames })); return send(res, 200, { src }); }
         if (resource?.startsWith('assets/')) {
-          const src = decodeURIComponent(resource.slice(7)); if (!/^(frames|assets\/captures|captures|clips|camera|audio|covers|exports)\//.test(src)) throw new Error('This asset category is private.');
+          const src = decodeURIComponent(resource.slice(7));
+          const allowedAsset = /^(frames|assets\/captures|captures|clips|camera|audio|covers|exports)\//.test(src)
+            || /^production\/(?:hook_sheet\.png|phone_360_sheet\.png|critic_pack\.json|script-review\.md|project-snapshot\.md)$/.test(src);
+          if (!allowedAsset) throw new Error('This asset category is private.');
           if (src.startsWith('frames/')) {
             const info = readProject(dir), safe = await prepareExportFrames(info.project, readProjectFrames(info), { renderFrame: renderRedactedFrame });
             const { stepFrameAssets } = await import('../../core/frame-assets.js');
@@ -163,7 +202,7 @@ export async function startBridge(options = {}) {
             res.writeHead(200, { 'Content-Type': /^data:([^;]+)/.exec(dataUrl)[1], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(Buffer.from(dataUrl.split(',')[1], 'base64')); return;
           }
           const file = resolveProjectAsset(dir, src); if (!existsSync(file)) throw Object.assign(new Error('Asset not found.'), { status: 404 });
-          const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.zip': 'application/zip', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.html': 'text/html', '.json': 'application/json' }[extname(file)] || 'application/octet-stream';
+          const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.zip': 'application/zip', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.srt': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8' }[extname(file)] || 'application/octet-stream';
           res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'private, max-age=60', 'X-Content-Type-Options': 'nosniff' }); res.end(readFileSync(file)); return;
         }
       }

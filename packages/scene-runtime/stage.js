@@ -41,12 +41,22 @@ let commandId = 0;
 let lastSceneId = null;
 let fontsSettled = false;
 
-const loadImage = (src) => new Promise((resolve, reject) => {
+const loadImage = async (src) => new Promise((resolve, reject) => {
   const image = new Image();
-  image.onload = () => resolve(image);
+  image.onload = () => { image.__src = src; resolve(image); };
   image.onerror = () => reject(new Error('Captured frame cannot be decoded.'));
   image.src = src;
 });
+const sceneSignature = (scene) => JSON.stringify([
+  scene?.type || null,
+  scene?.entry || null,
+  scene?.virtualSkill || null,
+  scene?.theme || null,
+  scene?.props || null,
+  scene?.captureRefs || null,
+  scene?.groundVariant || null,
+  scene?.durationMs || null,
+]);
 const assetUrl = (src) => src?.startsWith('data:') ? src : `${baseUrl}asset/${src}`;
 
 window.addEventListener('message', (event) => {
@@ -849,6 +859,56 @@ window.__CV_STAGE__ = {
     fontsSettled = true;
     lastSceneId = null;
     return { durationMs: timeline.totalMs };
+  },
+
+  async patch(input) {
+    const prevProject = project;
+    const prevRuntimeMeta = runtimeMeta;
+    const prevById = new Map((prevProject?.tracks?.visual || []).map((s) => [s.id, s]));
+    const nextProject = input.project;
+    const nextById = new Map((nextProject?.tracks?.visual || []).map((s) => [s.id, s]));
+
+    const globalStyleChanged = (prevProject?.canvas?.theme !== nextProject?.canvas?.theme)
+      || (prevRuntimeMeta?.style?.id !== input.runtimeMeta?.style?.id)
+      || (JSON.stringify(prevProject?.canvas?.brandOverride || null) !== JSON.stringify(nextProject?.canvas?.brandOverride || null));
+
+    const invalidatedScenes = [];
+    for (const [sceneId, entry] of [...sceneFrames.entries()]) {
+      const prevScene = prevById.get(sceneId);
+      const nextScene = nextById.get(sceneId);
+      const changed = globalStyleChanged
+        || !nextScene
+        || sceneSignature(prevScene) !== sceneSignature(nextScene);
+      if (changed) {
+        await sceneCommand(entry.iframe, 'destroy', []).catch(() => {});
+        entry.iframe.remove();
+        sceneFrames.delete(sceneId);
+        sceneAnchors.delete(sceneId);
+        invalidatedScenes.push(sceneId);
+      }
+    }
+
+    project = nextProject;
+    timeline = buildTimeline(project);
+    baseUrl = input.baseUrl || baseUrl;
+    width = input.width ?? width;
+    height = input.height ?? height;
+    runtimeMeta = input.runtimeMeta || runtimeMeta;
+    capture.width = webcam.width = width;
+    capture.height = webcam.height = height;
+
+    const nextFrames = {};
+    for (const [key, url] of Object.entries(input.frames || {})) {
+      if (frames[key]?.__src === url) nextFrames[key] = frames[key];
+      else nextFrames[key] = await loadImage(url);
+    }
+    for (let i = 0; i < timeline.scenes.length; i += 1) {
+      const id = timeline.scenes[i]?.id;
+      if (id && nextFrames[id]) nextFrames[i] = nextFrames[id];
+    }
+    frames = nextFrames;
+    lastSceneId = null;
+    return { durationMs: timeline.totalMs, invalidatedScenes };
   },
 
   async seek(timeMs, frameIndex, audioEnergy = 0, livePreview = false, steady = false) {

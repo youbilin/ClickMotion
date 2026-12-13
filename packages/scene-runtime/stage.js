@@ -342,13 +342,13 @@ async function getScene(scene, sceneIndex) {
   let entry = sceneFrames.get(scene.id);
   if (!entry) {
     const iframe = document.createElement('iframe');
-    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.setAttribute('sandbox', runtimeMeta?.staticSceneSuffix ? 'allow-scripts allow-same-origin' : 'allow-scripts');
     iframe.style.visibility = 'hidden';
     const ready = new Promise((resolve, reject) => {
       iframe.onload = resolve;
       iframe.onerror = () => reject(new Error('Scene page failed to load.'));
     });
-    iframe.src = `${baseUrl}scene/${scene.id}`;
+    iframe.src = `${baseUrl}scene/${scene.id}${runtimeMeta?.staticSceneSuffix || ''}`;
     visualRoot.append(iframe);
     await ready;
     const context = buildSceneContextV2(scene, sceneIndex);

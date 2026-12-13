@@ -10,7 +10,7 @@ import { renderRedactedFrame } from '../raster.mjs';
 import { isGpuRenderEnabled, launchBrowser } from '../browser.mjs';
 import { createAssetHost } from './asset-host.mjs';
 import { mixProjectAudio } from './audio-mixer.mjs';
-import { defaultFfmpegBinary, probeMedia, runMediaCommand } from './media.mjs';
+import { defaultFfmpegBinary, pcmToWav, probeMedia, runMediaCommand } from './media.mjs';
 import { outputTimeForSource } from '../../core/time-edits.js';
 import { renderProjectWithCards } from '../../core/render-project.js';
 import { EncoderRuntimeError, resolveEncoder, videoCodecArgs } from './hw-encoder.mjs';
@@ -794,6 +794,24 @@ export async function renderVideo(projectPath, options = {}) {
   }
   if (options.signal?.aborted) throw new Error('Render cancelled.');
 
+  let clipStartMs = 0;
+  let clipEndMs = durationMs;
+  let hasClipRange = false;
+  if (Array.isArray(options.clipRange) && options.clipRange.length >= 2) {
+    clipStartMs = Math.max(0, Math.min(durationMs - 20, Number(options.clipRange[0]) || 0));
+    clipEndMs = Math.max(clipStartMs + 50, Math.min(durationMs, Number(options.clipRange[1]) || durationMs));
+    hasClipRange = true;
+  } else if (Number.isFinite(Number(options.startSec)) || Number.isFinite(Number(options.endSec))) {
+    clipStartMs = Math.max(0, Math.min(durationMs - 20, (Number(options.startSec) || 0) * 1000));
+    clipEndMs = Math.max(clipStartMs + 50, Math.min(durationMs, (Number(options.endSec) * 1000 || durationMs)));
+    hasClipRange = true;
+  }
+  const sliceStartFrame = hasClipRange ? Math.max(0, Math.floor((clipStartMs / 1000) * fps)) : 0;
+  const sliceEndFrame = hasClipRange ? Math.min(frameCount, Math.max(sliceStartFrame + 1, Math.ceil((clipEndMs / 1000) * fps))) : frameCount;
+  const outputFrameCount = sliceEndFrame - sliceStartFrame;
+  const motionBlurSamples = Math.max(1, Math.min(8, Math.round(Number(options.motionBlurSamples) || 1)));
+  const shutterAngle = Math.max(0, Math.min(360, Number(options.shutterAngle) || 180));
+
   const safe = await prepareExportFrames(project, readProjectFrames(original), {
     renderFrame: renderRedactedFrame,
     transformAll: true,
@@ -805,20 +823,41 @@ export async function renderVideo(projectPath, options = {}) {
   mkdirSync(dirname(outputPath), { recursive: true });
   const temporary = join(dirname(outputPath), `.render_${randomUUID()}.mp4`);
 
-  const mix = options.audio === false
+  let mix = options.audio === false
     ? null
     : await mixProjectAudio({ project: safe.session, projectDir: original.projectDir }, { ...options, durationMs, outputPath: undefined, includeSamples: true });
+  let sliceWavTemp = null;
+  if (hasClipRange && mix?.samples) {
+    const sr = mix.sampleRate || 48000;
+    const s0 = Math.max(0, Math.floor((sliceStartFrame / fps) * sr)) * 2;
+    const s1 = Math.min(mix.samples.length, Math.max(s0 + 2, Math.ceil((sliceEndFrame / fps) * sr)) * 2);
+    sliceWavTemp = join(dirname(outputPath), `.slice_${randomUUID()}.wav`);
+    writeFileSync(sliceWavTemp, pcmToWav(mix.samples.subarray(s0, s1), sr, 2));
+    mix = { ...mix, outputPath: sliceWavTemp };
+  }
   const energy = mix ? energyEnvelope(mix.samples) : [];
 
-  const cacheEnabled = options.cache !== false && options.noCache !== true && pipeline !== 'chromium' && Boolean(original.projectDir);
-  const plan = planRenderSegments(safe.session, safeTimeline, {
-    fps,
-    frameCount,
-    pipeline,
-    maxWorkers,
-    preset,
-    cacheSegments: cacheEnabled,
-  });
+  const cacheEnabled = !hasClipRange && options.cache !== false && options.noCache !== true && pipeline !== 'chromium' && Boolean(original.projectDir);
+  const plan = hasClipRange
+    ? {
+        segments: [{
+          index: 0,
+          track: 'dom',
+          startFrame: sliceStartFrame,
+          endFrame: sliceEndFrame,
+          sceneIndices: safe.session.tracks.visual.map((_, i) => i),
+        }],
+        mode: 'clip-slice',
+        workerCount: 1,
+      }
+    : planRenderSegments(safe.session, safeTimeline, {
+        fps,
+        frameCount,
+        pipeline,
+        maxWorkers,
+        preset,
+        cacheSegments: cacheEnabled,
+      });
   const resolvedStyle = resolveProjectStyle(safe.session, { configDir: options.configDir });
   let activeEncoder = await resolveEncoder(options.encoder, { ffmpeg, signal: options.signal });
   let host = null;
@@ -895,6 +934,8 @@ export async function renderVideo(projectPath, options = {}) {
             segment: false,
             energy,
             runtimeMeta: { style: resolvedStyle, music: mix?.beatGrid || null, renderTier: preset === 'draft' ? 'draft' : 'master', gpuAccelerated: isGpuRenderEnabled(options) },
+            motionBlurSamples,
+            shutterAngle,
             frameTimeoutMs: options.frameTimeoutMs || 2000,
             browserOptions: options,
             signal: options.signal,
@@ -934,6 +975,8 @@ export async function renderVideo(projectPath, options = {}) {
             energy,
             beatGrid: mix?.beatGrid || null,
             gpuAccelerated,
+            motionBlurSamples,
+            shutterAngle,
           });
           const hit = lookupCachedSegment(original.projectDir, key);
           if (hit) {
@@ -1028,6 +1071,8 @@ export async function renderVideo(projectPath, options = {}) {
                 segment: true,
                 energy,
                 runtimeMeta: { style: resolvedStyle, music: mix?.beatGrid || null, renderTier: preset === 'draft' ? 'draft' : 'master', gpuAccelerated },
+                motionBlurSamples,
+                shutterAngle,
                 frameTimeoutMs: options.frameTimeoutMs || (plan.workerCount > 1 ? 5000 : 2000),
                 browserOptions: options,
                 signal: workerSignal,
@@ -1088,17 +1133,19 @@ export async function renderVideo(projectPath, options = {}) {
 
     const measured = await probeMedia(temporary, options);
     const video = measured.streams.find((stream) => stream.codec_type === 'video');
-    if (Number(video?.nb_frames) !== frameCount || (mix && !measured.streams.some((stream) => stream.codec_type === 'audio'))) {
-      throw new Error(`Encoded video failed frame/track verification (expected ${frameCount}, got ${video?.nb_frames}).`);
+    if (Number(video?.nb_frames) !== outputFrameCount || (mix && !measured.streams.some((stream) => stream.codec_type === 'audio'))) {
+      throw new Error(`Encoded video failed frame/track verification (expected ${outputFrameCount}, got ${video?.nb_frames}).`);
     }
     renameSync(temporary, outputPath);
-    const renderHash = recordRender(original, production, outputPath);
+    const renderHash = hasClipRange ? null : recordRender(original, production, outputPath);
     if (renderHash) production.renderHash = renderHash;
     return {
       outputPath, production,
       durationMs: measured.durationMs,
       fps,
-      frameCount,
+      frameCount: outputFrameCount,
+      ...(hasClipRange ? { clipRange: [clipStartMs, clipEndMs] } : {}),
+      ...(motionBlurSamples > 1 ? { motionBlurSamples, shutterAngle } : {}),
       width,
       height,
       elapsedMs: Date.now() - start,
@@ -1114,5 +1161,51 @@ export async function renderVideo(projectPath, options = {}) {
   } finally {
     if (host) await host.close().catch(() => {});
     removeIfExists(temporary);
+    removeIfExists(sliceWavTemp);
   }
+}
+
+/**
+ * Replaces the audio track on an existing rendered MP4 via stream-copy (`-c:v copy`) in seconds without re-rendering frames.
+ */
+export async function remuxAudio(videoPath, projectPath, outputPath, options = {}) {
+  const absVideo = resolve(videoPath);
+  if (!existsSync(absVideo)) throw new Error(`Source MP4 not found: ${absVideo}`);
+  const loaded = typeof projectPath === 'string' ? readProject(projectPath) : projectPath;
+  const probed = await probeMedia(absVideo, options);
+  const absOut = resolve(outputPath || resolveProjectAsset(loaded.projectDir, `exports/remux_${randomUUID().slice(0, 8)}.mp4`));
+  if (absOut === absVideo) throw new Error('remuxAudio outputPath must differ from source videoPath.');
+  mkdirSync(dirname(absOut), { recursive: true });
+
+  const ffmpeg = options.ffmpeg || defaultFfmpegBinary();
+  const mix = await mixProjectAudio(loaded, { ...options, durationMs: probed.durationMs });
+  if (!mix?.outputPath || !existsSync(mix.outputPath)) {
+    throw new Error('Failed to mix project audio for remux.');
+  }
+  await runMediaCommand(ffmpeg, [
+    '-v', 'error', '-y',
+    '-i', absVideo,
+    '-i', mix.outputPath,
+    '-map', '0:v:0',
+    '-map', '1:a:0',
+    '-c:v', 'copy',
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-ar', '48000',
+    '-shortest',
+    '-movflags', '+faststart',
+    absOut,
+  ], { signal: options.signal, timeoutMs: 60000 });
+
+  const verified = await probeMedia(absOut, options);
+  if (!verified.streams.some((s) => s.codec_type === 'audio')) {
+    throw new Error('Remuxed MP4 is missing audio stream.');
+  }
+  return {
+    outputPath: absOut,
+    durationMs: verified.durationMs,
+    normalizedVoices: mix.normalizedVoices,
+    sfxEvents: mix.sfxEvents,
+    limiterGain: mix.limiterGain,
+  };
 }

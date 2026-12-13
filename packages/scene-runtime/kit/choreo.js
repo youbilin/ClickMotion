@@ -103,6 +103,20 @@ export const SPRING_PRESETS = Object.freeze({
   'hand-bounce': Object.freeze({ frequency: 13.5, damping: 0.62 }),
 });
 
+/**
+ * Calibrated register motion profiles: clean/UI, handmade on-twos, editorial documentary, and kinetic punch.
+ */
+export const REGISTER_PHYSICS = Object.freeze({
+  clean: Object.freeze({ fps: 60, springPreset: 'apple-smooth', frequency: 10.5, damping: 0.88, onTwos: false, motionBlurSamples: 4, grain: 0 }),
+  handmade: Object.freeze({ fps: 24, springPreset: 'hand-bounce', frequency: 13.5, damping: 0.60, onTwos: true, motionBlurSamples: 1, grain: 0.14 }),
+  editorial: Object.freeze({ fps: 30, springPreset: 'editorial-calm', frequency: 8.6, damping: 0.92, onTwos: false, motionBlurSamples: 2, grain: 0.08 }),
+  kinetic: Object.freeze({ fps: 60, springPreset: 'punch-slam', frequency: 20.0, damping: 0.68, onTwos: false, motionBlurSamples: 4, grain: 0.04 }),
+});
+
+export function registerPhysics(register = 'editorial') {
+  return REGISTER_PHYSICS[register] || REGISTER_PHYSICS.editorial;
+}
+
 export function spring(timeMs, { delayMs = 0, frequency = 11, damping = 0.85 } = {}) {
   const t = Math.max(0, (Number(timeMs) - Number(delayMs || 0)) / 1000);
   if (!t) return 0;
@@ -111,6 +125,57 @@ export function spring(timeMs, { delayMs = 0, frequency = 11, damping = 0.85 } =
   const wd = w * Math.sqrt(1 - z * z);
   const val = 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
   return Number.isFinite(val) ? val : 1;
+}
+
+/**
+ * Closed-form sum of damped step impulses `[{ atMs, delta }]` (smooth velocity redirection across states).
+ */
+export function springSum(timeMs, impulses = [], { frequency = 12, damping = 0.85 } = {}) {
+  let acc = 0;
+  for (const item of impulses || []) {
+    if (!item || !Number.isFinite(Number(item.atMs)) || !Number.isFinite(Number(item.delta))) continue;
+    acc += Number(item.delta) * spring(timeMs, { delayMs: Number(item.atMs), frequency, damping });
+  }
+  return acc;
+}
+
+/**
+ * Animates drawn shapes/poses "on twos" while letting outer cameras move smoothly every frame.
+ */
+export function onTwos(timeMs, fps = 24) {
+  const safeFps = Math.max(6, Number(fps) || 24);
+  const stepMs = 2000 / safeFps;
+  return Math.floor(Math.max(0, Number(timeMs) || 0) / stepMs) * stepMs;
+}
+
+/**
+ * Computes deterministic parent-child follow-through delay in milliseconds.
+ */
+export function childLag(timeMs, depth = 1, { fps = 30, framesPerLevel = 3 } = {}) {
+  const safeFps = Math.max(12, Number(fps) || 30);
+  const lagMs = Math.max(0, Number(depth) || 0) * Math.max(1, Number(framesPerLevel) || 3) * (1000 / safeFps);
+  return Math.max(0, (Number(timeMs) || 0) - lagMs);
+}
+
+/**
+ * Anticipation wind-up -> crisp overshoot-free rise -> settle curve scaled by visible pixels.
+ */
+export function anticipationCurve(progress, { dipRatio = 0.16, dipAmount = -0.14 } = {}) {
+  const p = clamp01(progress);
+  const d = clamp(dipRatio, 0.05, 0.45);
+  const amt = Number.isFinite(Number(dipAmount)) ? Number(dipAmount) : -0.14;
+  if (p < d) {
+    const k = p / d;
+    return amt * Math.sin(k * Math.PI * 0.5);
+  }
+  const m = (p - d) / (1 - d);
+  const eased = easeOutCubic(m);
+  return amt * (1 - eased) + eased;
+}
+
+export function shapeMorphProgress(timeMs, { startMs = 0, durationMs = 520 } = {}) {
+  const raw = clamp01(((Number(timeMs) || 0) - (Number(startMs) || 0)) / Math.max(1, Number(durationMs) || 520));
+  return easeInOutCubic(raw);
 }
 
 export function springPreset(timeMs, presetName = 'apple-smooth', delayMs = 0) {

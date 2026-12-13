@@ -118,6 +118,8 @@ export function computeSegmentCacheKey({
   energy = [],
   beatGrid = null,
   gpuAccelerated = false,
+  motionBlurSamples = 1,
+  shutterAngle = 180,
 }) {
   const touchedIndices = resolveTouchedSceneIndices(timeline, segment, fps);
   const segStartMs = (segment.startFrame / fps) * 1000;
@@ -223,6 +225,8 @@ export function computeSegmentCacheKey({
     preset,
     watermark: watermark || null,
     gpuAccelerated: Boolean(gpuAccelerated),
+    motionBlurSamples: Math.max(1, Math.round(Number(motionBlurSamples) || 1)),
+    shutterAngle: Math.round(Number(shutterAngle) || 180),
     style,
     beatGrid: beatGrid || null,
     director,

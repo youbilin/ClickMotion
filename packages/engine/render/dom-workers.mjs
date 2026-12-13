@@ -1,7 +1,34 @@
+import { createRequire } from 'node:module';
 import { drawReviewMark } from './review-mark.mjs';
 import { launchBrowser } from '../browser.mjs';
 import { sampleTimelineState } from '../../core/motion-engine.js';
 import { spawnVideoEncoder } from './skia-renderer.mjs';
+
+const requireEngine = createRequire(new URL('../package.json', import.meta.url));
+const { createCanvas, loadImage } = requireEngine('@napi-rs/canvas');
+
+async function blendPngBuffers(pngBuffers, width, height) {
+  const count = pngBuffers.length;
+  if (count <= 1) return pngBuffers[0];
+  const accum = new Uint32Array(width * height * 4);
+  const work = createCanvas(width, height);
+  const ctx = work.getContext('2d');
+  for (const buf of pngBuffers) {
+    const img = await loadImage(buf);
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const data = ctx.getImageData(0, 0, width, height).data;
+    for (let i = 0; i < data.length; i += 1) {
+      accum[i] += data[i];
+    }
+  }
+  const out = ctx.createImageData(width, height);
+  for (let i = 0; i < accum.length; i += 1) {
+    out.data[i] = Math.round(accum[i] / count);
+  }
+  ctx.putImageData(out, 0, 0);
+  return work.toBuffer('image/png');
+}
 
 async function bounded(promise, timeoutMs, label) {
   let timer;
@@ -38,13 +65,17 @@ export async function renderDomSegment({
   segment = false,
   energy = [],
   runtimeMeta = {},
+  motionBlurSamples = 1,
+  shutterAngle = 180,
   frameTimeoutMs = 2000,
   browserOptions = {},
   signal,
   onFrame,
 }) {
   if (signal?.aborted) throw new Error('Render cancelled.');
-  const useJpeg = preset === 'draft';
+  const subSamples = Math.max(1, Math.min(8, Math.round(Number(motionBlurSamples) || 1)));
+  const safeShutter = Math.max(0, Math.min(360, Number(shutterAngle) || 180));
+  const useJpeg = preset === 'draft' && subSamples === 1;
   let browser = null;
   let pipe = null;
   const blockedRequests = [];
@@ -96,23 +127,50 @@ export async function renderDomSegment({
       : { format: 'png', fromSurface: true };
 
     let preparedSceneIdx = -1;
+    const shutterMs = (1000 / Math.max(1, fps)) * (safeShutter / 360);
+
     for (let frame = startFrame; frame < endFrame; frame += 1) {
       if (signal?.aborted) throw new Error('Render cancelled.');
       const timeMs = (frame / fps) * 1000;
-      const audioEnergy = energy[Math.floor(timeMs / 20)] || 0;
       const sceneIdx = timeline ? sampleTimelineState(timeline, timeMs).sceneIndex : -2;
       if (sceneIdx !== preparedSceneIdx) {
         await bounded(page.evaluate((t) => window.__CV_STAGE__.prepare(t), timeMs), 12000, 'Scene initialization');
         preparedSceneIdx = sceneIdx;
       }
-      await bounded(
-        page.evaluate(({ t, f, e }) => window.__CV_STAGE__.seek(t, f, e, false, true), { t: timeMs, f: frame, e: audioEnergy }),
-        frameTimeoutMs,
-        'Stage frame',
-      );
-      if (errors.length) throw new Error(`Scene script failed: ${errors[0]}`);
-      const shot = await bounded(cdp.send('Page.captureScreenshot', captureOpts), 4000, 'Frame capture');
-      await pipe.write(Buffer.from(shot.data, 'base64'));
+
+      if (subSamples === 1 || shutterMs <= 0.1) {
+        const audioEnergy = energy[Math.floor(timeMs / 20)] || 0;
+        await bounded(
+          page.evaluate(({ t, f, e }) => window.__CV_STAGE__.seek(t, f, e, false, true), { t: timeMs, f: frame, e: audioEnergy }),
+          frameTimeoutMs,
+          'Stage frame',
+        );
+        if (errors.length) throw new Error(`Scene script failed: ${errors[0]}`);
+        const shot = await bounded(cdp.send('Page.captureScreenshot', captureOpts), 4000, 'Frame capture');
+        await pipe.write(Buffer.from(shot.data, 'base64'));
+      } else {
+        const pngSubs = [];
+        for (let sIdx = 0; sIdx < subSamples; sIdx += 1) {
+          const offsetFrac = (sIdx / (subSamples - 1)) - 0.5;
+          const subTime = Math.max(0, timeMs + offsetFrac * shutterMs);
+          const subIdx = timeline ? sampleTimelineState(timeline, subTime).sceneIndex : -2;
+          if (subIdx !== preparedSceneIdx) {
+            await bounded(page.evaluate((t) => window.__CV_STAGE__.prepare(t), subTime), 12000, 'Scene initialization');
+            preparedSceneIdx = subIdx;
+          }
+          const subEnergy = energy[Math.floor(subTime / 20)] || 0;
+          await bounded(
+            page.evaluate(({ t, f, e }) => window.__CV_STAGE__.seek(t, f, e, false, true), { t: subTime, f: frame, e: subEnergy }),
+            frameTimeoutMs,
+            'Stage subframe',
+          );
+          if (errors.length) throw new Error(`Scene script failed: ${errors[0]}`);
+          const subShot = await bounded(cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true }), 4000, 'Subframe capture');
+          pngSubs.push(Buffer.from(subShot.data, 'base64'));
+        }
+        const blended = await blendPngBuffers(pngSubs, width, height);
+        await pipe.write(blended);
+      }
 
       const done = frame - startFrame + 1;
       if (done % 15 === 0 || done === total) {

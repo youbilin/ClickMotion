@@ -82,18 +82,21 @@ test('asset inventory tracks references, rights and replaced content across revi
   rmSync(resolveProjectAsset(projectPath,model));
   assert.equal((await list({ kind: 'model', expectedRevision: documented.revision })).items[0].status, 'missing');
 });
-test('v2 catalog keeps 18 legacy tools, validates parameters, hides private settings and negotiates both MCP generations', async (t) => {
+test('v3 catalog advertises 12 core tools, supports legacyTools opt-in, validates parameters, hides private settings and negotiates both MCP generations', async (t) => {
   const { call } = setup(t);
-  assert.ok(TOOLS.some(t => t.name === 'desktop_recording')); assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, TOOLS.length);
+  assert.equal(TOOLS.length, 12);
+  assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, 12);
+  assert.ok(TOOLS.some((t) => t.name === 'web_capture'));
   assert.ok(!(await call('get_user_presets')).content[0].text.includes('secretRef'));
   await assert.rejects(call('render_video', { projectPath: 'missing', fps: '60' }), /must be one/);
   await assert.rejects(call('create_project', { canvas: JSON.parse('{"__proto__":{"x":1}}') }), /invalid property/);
   await assert.rejects(call('update_input_step', { projectPath: 'missing', typedText: [] }), /bounded string/);
   const legacy = await handleMessage({ id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } });
-  assert.equal(legacy.result.protocolVersion, '2025-11-25'); assert.equal(legacy.result.serverInfo.version, '2.0.0');
+  assert.equal(legacy.result.protocolVersion, '2025-11-25'); assert.equal(legacy.result.serverInfo.version, '3.0.0');
   const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
   assert.equal((await handleMessage({ id: 2, method: 'server/discover', params: { _meta: meta } })).result.resultType, 'complete');
-  assert.equal((await handleMessage({ id: 3, method: 'tools/list', params: { _meta: meta } })).result.tools.length, TOOLS.length);
+  assert.equal((await handleMessage({ id: 3, method: 'tools/list', params: { _meta: meta } })).result.tools.length, 12);
+  assert.equal((await handleMessage({ id: 5, method: 'tools/list', params: { _meta: meta } }, { legacyTools: true })).result.tools.length, 75);
   assert.equal((await handleMessage({ id: 4, method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '1900-01-01' } } })).error.code, -32022);
 });
 test('v4 and legacy tool edits preserve mixed tracks and checkpoints, protect input and reject stale revisions', async (t) => {

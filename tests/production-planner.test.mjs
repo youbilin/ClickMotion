@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleToolCall, TOOLS } from '../mcp/server.mjs';
+import { handleToolCall, LEGACY_TOOLS_CATALOG } from '../mcp/server.mjs';
 import { previewBrief } from '../packages/engine/production.mjs';
 import { captureInventory, checkVisualPlan } from '../packages/engine/visual-plan.mjs';
 import { checkStoryboard } from '../packages/engine/production-checks.mjs';
@@ -61,7 +61,7 @@ test('request planning keeps suggestions separate, asks about missing evidence a
   assert.equal(result.proposal.visualMode, 'mixed');
   assert.deepEqual(result.materials.map(m => m.kind), ['browser','diagram']);
   assert.match(result.questions.join(), /captureGoals/);
-  assert.ok(TOOLS.find(t => t.name === 'plan_production').annotations.readOnlyHint);
+  assert.ok(LEGACY_TOOLS_CATALOG.find(t => t.name === 'plan_production').annotations.readOnlyHint);
   await assert.rejects(plan({ request: ' ' }), /non-empty/);
   await assert.rejects(plan({ request, requirements: { confirmed: true } }), /does not support/);
 });

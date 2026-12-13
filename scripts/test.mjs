@@ -38,7 +38,11 @@ if (!files.length) {
 console.log(`Running ${files.length} test file(s):`);
 for (const file of files) console.log(`  ${relative(ROOT, file)}`);
 
-const result = spawnSync(process.execPath, ['--test', ...files, ...process.argv.slice(2)], {
+const extraArgs = process.argv.slice(2);
+const extraFlags = extraArgs.filter((arg) => arg.startsWith('-'));
+const extraPositional = extraArgs.filter((arg) => !arg.startsWith('-'));
+
+const result = spawnSync(process.execPath, ['--test', ...extraFlags, ...files, ...extraPositional], {
   cwd: ROOT,
   stdio: 'inherit',
 });

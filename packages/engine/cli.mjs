@@ -5,7 +5,9 @@ import { synthesizeVoiceover } from './ai-router/tts.mjs';
 import { mixProjectAudio, exportMuxedVideo } from './render/audio-mixer.mjs';
 import { addPresetScene, listVisualSkills } from './scenes.mjs';
 import { renderVideo, renderSceneKeyframes } from './render/stage-composer.mjs';
-import { initProduction, gateStatus } from './production.mjs';
+import { initProduction, gateStatus, auditProduction } from './production.mjs';
+import { streamlinedPlan, streamlinedPreview, streamlinedRelease } from './streamlined-workflow.mjs';
+import { setScriptBlocks } from './editing.mjs';
 import { selectBestCoverFrames, composeCover } from './cover-engine/index.mjs';
 import { planCoverAssets } from './ai-router/image.mjs';
 import { autoRecorder } from './auto-recorder/index.mjs';
@@ -21,8 +23,18 @@ try {
     case 'tts': result = await synthesizeVoiceover(args[0], { configDir: args[1] }); break;
     case 'mix-audio': result = await mixProjectAudio(args[0], { outputPath: args[1] }); break;
     case 'mux-audio': result = await exportMuxedVideo(args[0], args[1], args[2]); break;
-    case 'create': result = initProduction(args[0], { title: args[1] || 'New video', genreId: args[2], expectedRevision: 0 }); break;
+    case 'create': result = initProduction(args[0], { title: args[1] || 'New video', genreId: args[2], mode: args[3] || 'streamlined', expectedRevision: 0 }); break;
     case 'gate-status': result = gateStatus(args[0]); break;
+    case 'plan': result = await streamlinedPlan(args[0], JSON.parse(readFileSync(args[1], 'utf8'))); break;
+    case 'preview': result = await streamlinedPreview(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
+    case 'release': result = await streamlinedRelease(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
+    case 'audit': result = await auditProduction(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
+    case 'voice': {
+      const payload = JSON.parse(readFileSync(args[1], 'utf8'));
+      if (Array.isArray(payload.blocks)) setScriptBlocks(args[0], payload);
+      result = await synthesizeVoiceover(args[0], { ...payload, configDir: args[2] });
+      break;
+    }
     case 'skills': result = listVisualSkills(); break;
     case 'add-scene': result = addPresetScene(args[0], { skillId: args[1], props: JSON.parse(readFileSync(args[2], 'utf8')) }); break;
     case 'keyframes': result = await renderSceneKeyframes(args[0], { sceneId: args[1] === '--force' ? undefined : args[1], force: args.includes('--force') }); result.images = result.images.map(({ bytes, ...image }) => image); break;
@@ -48,7 +60,7 @@ try {
       break;
     }
     case 'transcribe': result = await transcribeAudioTrack(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
-    default: result = { commands: ['presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId]', 'gate-status projectDir', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force]'] };
+    default: result = { commands: ['presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId] [mode]', 'gate-status projectDir', 'capture-web projectDir spec.json', 'plan projectDir plan.json', 'preview projectDir [opts.json]', 'voice projectDir voice.json [configDir]', 'audit projectDir [opts.json]', 'release projectDir [opts.json]', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force]'] };
   }
   console.log(JSON.stringify(result, (key, value) => key === 'previewBytes' ? undefined : value, 2));
 } catch (error) { console.error(JSON.stringify({ error: error.message })); process.exitCode = 1; }

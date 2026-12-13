@@ -51,9 +51,10 @@ import { stepFrameAssets } from '../packages/core/frame-assets.js';
 import { readProject, readProjectFrames, resolveProjectAsset, writeProject } from '../packages/engine/workspace.mjs';
 import { bridgeRequest, readRuntime } from '../packages/engine/bridge/client.mjs';
 import { V2_TOOLS, handleV2Tool, closeBrowserSessions } from './v2-tools.mjs';
+import { V3_TOOLS, handleV3Tool } from './v3-tools.mjs';
 import { validateArguments } from './schema.mjs';
 
-const SERVER_INFO = { name: 'clickdemo-mcp', version: '2.0.0' };
+const SERVER_INFO = { name: 'clickdemo-mcp', version: '3.0.0' };
 const PROTOCOL_VERSION = '2026-07-28';
 const SUPPORTED_VERSIONS = [PROTOCOL_VERSION, '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const PROTOCOL_META = 'io.modelcontextprotocol/protocolVersion';
@@ -594,24 +595,33 @@ const LEGACY_TOOLS = [
   },
 ];
 const READ_ONLY_TOOLS = new Set(['list_projects', 'inspect_project', 'get_step_screenshot', 'diagnose_demo']);
-export const TOOLS = [...LEGACY_TOOLS.map((tool) => ({ ...tool,
+export const LEGACY_TOOLS_CATALOG = [...LEGACY_TOOLS.map((tool) => ({ ...tool,
   inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, expectedRevision: { type: 'integer', minimum: 0 }, configDir: { type: 'string' } } },
   annotations: { readOnlyHint: READ_ONLY_TOOLS.has(tool.name), destructiveHint: tool.name === 'reorder_steps', idempotentHint: READ_ONLY_TOOLS.has(tool.name), openWorldHint: false },
 })), ...V2_TOOLS];
+export const TOOLS = V3_TOOLS;
 
 /* ------------------------------ Tool Handlers ------------------------------ */
 
+async function dispatchLegacyTool(name, args = {}, context = {}) {
+  return V2_TOOLS.some((item) => item.name === name)
+    ? handleV2Tool(name, args, { resolvePath, textResult, ...context })
+    : handleLegacyToolCall(name, args);
+}
+
 export async function handleToolCall(name, args = {}, context = {}) {
-  const tool = TOOLS.find((item) => item.name === name);
+  const v3Tool = V3_TOOLS.find((item) => item.name === name);
+  const legacyTool = !v3Tool ? LEGACY_TOOLS_CATALOG.find((item) => item.name === name) : null;
+  const tool = v3Tool || legacyTool;
   if (!tool) throw new Error(`Unknown tool: ${name}`);
   validateArguments(args, tool.inputSchema);
   if (context.signal?.aborted) throw new Error('Operation cancelled.');
-  if (args.expectedRevision !== undefined && args.projectPath && !['create_project', 'init_production'].includes(name)) {
+  if (args.expectedRevision !== undefined && args.projectPath && !['create_project', 'init_production', 'project_configure', 'project_inspect'].includes(name)) {
     if (readProject(resolvePath(args.projectPath)).project.revision !== args.expectedRevision) throw new Error('The project changed. Reload before editing.');
   }
-  const result = V2_TOOLS.some((item) => item.name === name)
-    ? await handleV2Tool(name, args, { resolvePath, textResult, ...context })
-    : await handleLegacyToolCall(name, args);
+  const result = v3Tool
+    ? await handleV3Tool(name, args, { resolvePath, textResult, callLegacy: (legacyName, legacyArgs) => dispatchLegacyTool(legacyName, legacyArgs, context), ...context })
+    : await dispatchLegacyTool(name, args, context);
   const sanitized = { ...result, content: result.content.map((item) => {
     if (item.type !== 'text') return item;
     try { return { ...item, text: JSON.stringify(redactMetadata(JSON.parse(item.text)), null, 2) }; }
@@ -1115,7 +1125,8 @@ export async function handleMessage(msg, context = {}) {
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: complete({ tools: TOOLS }) };
+      const useLegacy = context.legacyTools === true || process.argv.includes('--legacy-tools') || process.env.CLICKVIDEO_LEGACY_TOOLS === '1';
+      return { jsonrpc: '2.0', id, result: complete({ tools: useLegacy ? LEGACY_TOOLS_CATALOG : TOOLS }) };
     }
     if (method === 'tools/call') {
       const result = await handleToolCall(params?.name, params?.arguments || {}, context);

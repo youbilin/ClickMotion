@@ -128,9 +128,9 @@ export function drawBrowserFrame(ctx, x, y, w, h, {
 } = {}) {
   const chromeH = Math.max(26, Math.min(Math.round(h * 0.14), chromeHeight));
   const r = Math.max(6, Math.min(radius, w * 0.06, h * 0.06));
-  const barBg = dark ? '#0F172A' : '#F1F5F9';
-  const bodyBg = dark ? '#0B111E' : '#FFFFFF';
-  const borderCol = dark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(15, 23, 42, 0.14)';
+  const barBg = dark ? '#182338' : '#F1F5F9';
+  const bodyBg = dark ? '#0F172A' : '#FFFFFF';
+  const borderCol = dark ? 'rgba(148, 163, 184, 0.34)' : 'rgba(15, 23, 42, 0.14)';
 
   ctx.save();
   if (shadow) {
@@ -304,8 +304,11 @@ export function computeWebCamera(regions = {}, stops = [], timeMs = 0, cuesById 
   const moveP = easeInOutCubic(clamp01(elapsed / cur.transitionMs));
   const fx = prev.cam.fx + (cur.cam.fx - prev.cam.fx) * moveP;
   const fy = prev.cam.fy + (cur.cam.fy - prev.cam.fy) * moveP;
-  const scale = prev.cam.scale * (cur.cam.scale / prev.cam.scale) ** moveP;
-  const cam = constrainCam(fx, fy, scale);
+  const baseScale = prev.cam.scale * (cur.cam.scale / prev.cam.scale) ** moveP;
+  const holdMs = Math.max(0, elapsed - cur.transitionMs);
+  const driftRate = Number.isFinite(Number(cur.holdDrift)) ? Number(cur.holdDrift) : 0.018;
+  const drift = cur.regionBox ? Math.min(0.12, (holdMs / 1000) * driftRate) : (holdMs / 1000) * (driftRate * 0.6);
+  const cam = constrainCam(fx, fy, baseScale + drift);
   const hlAlpha = cur.regionBox ? easeOutCubic(clamp01((elapsed - cur.transitionMs * 0.25) / 360)) : 0;
 
   return {
@@ -604,21 +607,23 @@ export function drawWebCardStack(ctx, cards = [], W = 1920, H = 1080, progress =
   const centerY = H * (1 - safeBottomFraction) * 0.48;
   const cardW = Math.min(W * 0.44, 780);
   const cardH = Math.min(H * 0.54, 480);
-  const focusIdx = Number.isInteger(activeIndex)
+  const focusPos = Number.isInteger(activeIndex)
     ? clamp(activeIndex, 0, list.length - 1)
-    : Math.min(list.length - 1, Math.floor(p * list.length));
+    : (0.88 * easeInOutCubic(p) + 0.12 * p) * Math.max(0, list.length - 1);
 
-  const ordered = list.map((card, idx) => ({ card, idx, dist: Math.abs(idx - focusIdx) }))
+  const ordered = list.map((card, idx) => ({ card, idx, dist: Math.abs(idx - focusPos) }))
     .sort((a, b) => b.dist - a.dist);
 
   for (const { card, idx, dist } of ordered) {
-    const rel = idx - focusIdx;
-    const enterP = easeOutCubic(clamp01((p - idx * 0.12) / 0.35));
-    const scale = Math.max(0.72, 1 - dist * 0.11) * (0.88 + 0.12 * enterP);
+    const rel = idx - focusPos;
+    const rawEnter = easeOutCubic(clamp01((p - idx * 0.08) / 0.42));
+    const enterP = 0.40 + 0.60 * rawEnter;
+    const scale = Math.max(0.72, 1 - dist * 0.11) * (0.90 + 0.10 * enterP);
     const w = cardW * scale;
     const h = cardH * scale;
     const cx = W * 0.5 + rel * (cardW * 0.42);
-    const cy = centerY + dist * 22 + (1 - enterP) * 44;
+    const floatY = Math.sin((p + idx * 0.25) * Math.PI) * 10;
+    const cy = centerY + dist * 22 + (1 - rawEnter) * 28 - floatY;
     const x = cx - w / 2;
     const y = cy - h / 2;
 
@@ -630,7 +635,7 @@ export function drawWebCardStack(ctx, cards = [], W = 1920, H = 1080, progress =
 
     drawSurfacePanel(ctx, x, y, w, h, 18, {
       dark,
-      accentRim: dist === 0 ? accent : null,
+      accentRim: dist < 0.35 ? accent : null,
       shadow: true,
     });
 

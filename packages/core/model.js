@@ -566,7 +566,7 @@ export function createSession(input = {}) {
   // Missing metadata denotes an imported v3–v5 workspace, never a new production.
   const prod = input.production;
   session.production = !prod || prod.mode === 'legacy' ? { mode: 'legacy' } : {
-    mode: prod.mode === 'draft' ? 'draft' : 'strict', genreId: projectKey(prod.genreId),
+    mode: ['draft', 'streamlined'].includes(prod.mode) ? prod.mode : 'strict', genreId: projectKey(prod.genreId),
     gateStatus: structuredClone(prod.gateStatus || {}), artifacts: structuredClone(prod.artifacts || {}),
     stateHash: String(prod.stateHash || ''),
   };

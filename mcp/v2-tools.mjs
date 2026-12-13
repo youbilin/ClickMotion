@@ -216,14 +216,14 @@ export const V2_TOOLS = [
   }, ['projectPath'], true),
 ];
 const recorders = new Map();
-async function recorderFor(configDir) {
+export async function recorderFor(configDir) {
   const key = configDir || process.env.CLICKVIDEO_CONFIG_DIR || 'default';
   if (!recorders.has(key)) { const { AutoRecorder } = await import('../packages/engine/auto-recorder/index.mjs'); recorders.set(key, new AutoRecorder({ configDir })); }
   return recorders.get(key);
 }
 export async function closeBrowserSessions() { for (const recorder of recorders.values()) await recorder.closeAll(); recorders.clear(); }
 const compact = ({ project, ...rest }) => rest;
-function mediaResult(value, textResult) {
+export function mediaResult(value, textResult) {
   const images = value.images || value.candidates || [...(value.products || []), ...(value.portraits || [])];
   const singleBytes = value.contactSheetBytes || value.stripBytes || value.spectrogramBytes || null;
   const summary = JSON.parse(JSON.stringify(value, (key, item) => key === 'bytes' || key.endsWith('Bytes') ? undefined : item));

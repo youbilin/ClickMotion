@@ -24,7 +24,7 @@ const hash = value => 'sha256:' + createHash('sha256').update(json(value)).diges
 const load = (dir, name) => JSON.parse(readFileSync(file(dir, name), 'utf8'));
 const now = () => new Date().toISOString();
 const audit = (dir, event) => appendFileSync(file(dir, 'audit.log'), JSON.stringify({ at: now(), ...event }) + '\n', { mode: 0o600 });
-const active = mode => mode === 'draft' ? GATES.filter(g => !['G4','G5'].includes(g)) : GATES;
+const active = mode => ['draft', 'streamlined'].includes(mode) ? GATES.filter(g => !['G4','G5'].includes(g)) : GATES;
 
 export function digest(path) {
   if (!existsSync(path) || !statSync(path).isFile()) return null;
@@ -231,7 +231,7 @@ export function initProduction(dir, options = {}) {
   resolveGenre(genreId);
   if (options.creative !== undefined && options.creative !== 'creative/1') throw new Error('Unknown creative schema.');
   if (existing && options.creative && p.production.mode === 'legacy') throw new Error('Enable creative/1 only on a new project.');
-  if (!['strict','draft'].includes(mode)) throw new Error('Choose strict or draft.');
+  if (!['strict', 'draft', 'streamlined'].includes(mode)) throw new Error('Choose strict, draft, or streamlined.');
   if (existing && p.production.mode !== 'legacy') {
     const state = inspect(info);
     if (state.genreId === genreId && state.mode === mode && (!options.creative || state.creative?.schema === options.creative)) return p;
@@ -478,7 +478,11 @@ export async function submitGateArtifact(path, options = {}) {
   const { project: p, projectDir: dir } = info, { gate } = options;
   const previousBrief = json(p.brief);
   const genre = resolveGenre(state.genreId), files = {}, a = redactMetadata(options.artifact || {});
-  let issues, human = ['G0','G2','G3','G4','G8'].includes(gate);
+  const needsReview = gate => {
+    if (state.mode !== 'streamlined') return ['G0', 'G2', 'G3', 'G4', 'G8'].includes(gate);
+    return ['G3', 'G8'].includes(gate);
+  };
+  let issues, human = needsReview(gate);
   const brief = gate !== 'G0' && load(dir, 'brief.json');
   switch (gate) {
     case 'G0': {
@@ -496,7 +500,7 @@ export async function submitGateArtifact(path, options = {}) {
       files['gazetteer.json'] = gazetteer;
       p.brief = normalizeBrief({ ...p.brief, facts: facts.map(f => ({ claim: f?.claim, source: f?.sources?.[0]?.url })) });
       issues = checkFacts(ledger, gazetteer, brief);
-      human = genre.id !== 'product-demo' || facts.some(f => ['event','number','date'].includes(f?.type));
+      human = state.mode === 'streamlined' ? false : (genre.id !== 'product-demo' || facts.some(f => ['event','number','date'].includes(f?.type)));
       break;
     }
     case 'G2':
@@ -672,7 +676,7 @@ export function checkRender(info, kind, options = {}) {
 }
 
 export function recordRender(info, policy, outputPath) {
-  if (policy.mode !== 'strict' || policy.watermark) return;
+  if (!['strict', 'streamlined'].includes(policy.mode) || policy.watermark) return;
   const { projectDir: dir, project } = info;
   const src = 'exports/' + basename(outputPath);
   if (!/\.mp4$/i.test(src) || resolveProjectAsset(dir, src) !== resolve(outputPath)) return;

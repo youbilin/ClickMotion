@@ -148,7 +148,7 @@ export async function composeCover(projectPath, options = {}) {
   const results = [];
   for (const ratio of ratios) for (const template of templates) {
     options.signal?.throwIfAborted(); const [w, h] = COVER_SIZES[ratio], vertical = h > w, canvas = createCanvas(w, h), ctx = canvas.getContext('2d'), pad = w * .06;
-    const paper = template === 'editorial-magazine', color = paper ? '#111921' : '#f5f8fa', accent = paper ? '#064fea' : '#7ae3ed';
+    const paper = template === 'editorial-magazine', color = paper ? '#111921' : '#f5f8fa', accent = options.accent || (paper ? '#064fea' : '#7ae3ed');
     ctx.fillStyle = paper ? '#f1ecdf' : '#101922'; ctx.fillRect(0, 0, w, h); if (background && !paper) { imageFit(ctx, background, 0, 0, w, h); ctx.fillStyle = '#06101b75'; ctx.fillRect(0, 0, w, h); }
     const badge = String(options.badge || (template === 'github-radar-card' ? 'OPEN SOURCE' : 'ClickVideo')).slice(0, 40);
     ctx.font = `700 ${w * .023}px "CV Inter", "CV Chinese", sans-serif`; ctx.textBaseline = 'top'; ctx.fillStyle = accent; ctx.fillText(badge, pad, h * .05);

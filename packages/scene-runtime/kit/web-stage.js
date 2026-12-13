@@ -144,12 +144,13 @@ export function drawBrowserFrame(ctx, x, y, w, h, {
   chromeHeight = 40,
   accent = '#38BDF8',
   shadow = true,
+  palette = null,
 } = {}) {
   const chromeH = Math.max(26, Math.min(Math.round(h * 0.14), chromeHeight));
   const r = Math.max(6, Math.min(radius, w * 0.06, h * 0.06));
-  const barBg = dark ? '#182338' : '#F1F5F9';
-  const bodyBg = dark ? '#0F172A' : '#FFFFFF';
-  const borderCol = dark ? 'rgba(148, 163, 184, 0.34)' : 'rgba(15, 23, 42, 0.14)';
+  const barBg = palette?.surface || (dark ? '#182338' : '#F1F5F9');
+  const bodyBg = palette?.bg || (dark ? '#0F172A' : '#FFFFFF');
+  const borderCol = palette?.line || (dark ? 'rgba(148, 163, 184, 0.34)' : 'rgba(15, 23, 42, 0.14)');
 
   ctx.save();
   if (shadow) {
@@ -198,15 +199,15 @@ export function drawBrowserFrame(ctx, x, y, w, h, {
   const pillH = Math.round(chromeH * 0.62);
   const pillX = x + (w - pillW) / 2;
   const pillY = y + (chromeH - pillH) / 2;
-  ctx.fillStyle = dark ? 'rgba(30, 41, 59, 0.88)' : 'rgba(226, 232, 240, 0.8)';
+  ctx.fillStyle = palette?.bg || (dark ? 'rgba(30, 41, 59, 0.88)' : 'rgba(226, 232, 240, 0.8)');
   ctx.beginPath();
   ctx.roundRect(pillX, pillY, pillW, pillH, pillH / 2);
   ctx.fill();
-  ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)';
+  ctx.strokeStyle = palette?.line || (dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)');
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  ctx.fillStyle = dark ? 'rgba(226, 232, 240, 0.84)' : 'rgba(30, 41, 59, 0.84)';
+  ctx.fillStyle = palette?.muted || (dark ? 'rgba(226, 232, 240, 0.84)' : 'rgba(30, 41, 59, 0.84)');
   ctx.font = `600 ${Math.max(11, Math.round(pillH * 0.5))}px "IBM Plex Mono", "Noto Sans SC", monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -668,6 +669,7 @@ export function drawWebStage(ctx, img, box, camera, {
   title = '',
   dark = true,
   accent = '#38BDF8',
+  palette = null,
   spotlightOpacity = 0.44,
   highlightStyle = 'brackets',
   callout = null,
@@ -678,7 +680,7 @@ export function drawWebStage(ctx, img, box, camera, {
   interaction = null,
   showCursor = true,
 } = {}) {
-  const frame = drawBrowserFrame(ctx, box.x, box.y, box.w, box.h, { url, title, dark, accent, shadow, chromeHeight });
+  const frame = drawBrowserFrame(ctx, box.x, box.y, box.w, box.h, { url, title, dark, accent, shadow, chromeHeight, palette });
   const { contentX, contentY, contentW, contentH } = frame;
   const cam = camera || { fx: 0.5, fy: 0.5, scale: 1, tx: 0, ty: 0, highlightAlpha: 0 };
   const s = clamp(cam.scale ?? 1, 1, 2.8);
@@ -792,7 +794,7 @@ export function drawWebStage(ctx, img, box, camera, {
       const boxH = calloutSub ? fontPx + subPx + 24 : fontPx + 20;
       const bx = toRight ? labelX + 4 : labelX - boxW - 4;
       const by = labelY - (calloutSub ? fontPx + 6 : fontPx * 0.68);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+      ctx.fillStyle = palette?.surface || 'rgba(15, 23, 42, 0.90)';
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -804,7 +806,7 @@ export function drawWebStage(ctx, img, box, camera, {
         title: calloutTitle,
         sub: calloutSub,
         accent,
-        dark: true,
+        dark: palette ? palette.dark : true,
         fontPx,
         alpha: hlAlpha,
       });
@@ -818,14 +820,14 @@ export function drawWebStage(ctx, img, box, camera, {
       const rw = Math.max(120, s * (tReg.w * fit.w));
       const rh = Math.max(30, s * (tReg.h * fit.h));
       ctx.save();
-      ctx.fillStyle = dark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)';
+      ctx.fillStyle = palette?.surface || (dark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)');
       ctx.strokeStyle = accent;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(rx, ry, rw, rh, 8);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+      ctx.fillStyle = palette?.ink || (dark ? '#F8FAFC' : '#0F172A');
       const fpx = Math.max(13, Math.min(20, Math.round(rh * 0.48)));
       ctx.font = `600 ${fpx}px "IBM Plex Mono", "Noto Sans SC", monospace`;
       ctx.textAlign = 'left';
@@ -854,6 +856,7 @@ export function drawSplitExplain(ctx, W, H, {
   browserOpts = {},
   dark = true,
   accent = '#38BDF8',
+  palette = null,
   panelTitle = '',
   panelSubtitle = '',
   beamProgress = 1,
@@ -889,6 +892,7 @@ export function drawSplitExplain(ctx, W, H, {
   const webOut = drawWebStage(ctx, captureImg, webBox, camera, {
     dark,
     accent,
+    palette,
     safeBottomY: topY + availH,
     afterImg,
     interaction,
@@ -896,17 +900,21 @@ export function drawSplitExplain(ctx, W, H, {
     ...browserOpts,
   });
 
-  drawSurfacePanel(ctx, panelBox.x, panelBox.y, panelBox.w, panelBox.h, 18, { dark, accentRim: accent });
+  drawSurfacePanel(ctx, panelBox.x, panelBox.y, panelBox.w, panelBox.h, 18, {
+    dark,
+    accentRim: accent,
+    ...(palette?.surface ? { fillTop: palette.surface, fillBottom: palette.bg, borderColor: palette.line } : {}),
+  });
   const headerH = panelTitle ? 66 : 20;
   if (panelTitle) {
     ctx.save();
-    ctx.fillStyle = dark ? '#F8FAFC' : '#181C20';
+    ctx.fillStyle = palette?.ink || (dark ? '#F8FAFC' : '#181C20');
     ctx.font = '700 24px "Noto Sans SC", "Inter", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(panelTitle, panelBox.x + 26, panelBox.y + 20, panelBox.w - 52);
     if (panelSubtitle) {
-      ctx.fillStyle = dark ? '#94A3B8' : '#64748B';
+      ctx.fillStyle = palette?.muted || (dark ? '#94A3B8' : '#64748B');
       ctx.font = '600 15px "IBM Plex Mono", "Noto Sans SC", monospace';
       ctx.fillText(panelSubtitle, panelBox.x + 26, panelBox.y + 50, panelBox.w - 52);
     }
@@ -952,6 +960,7 @@ export function drawSplitExplain(ctx, W, H, {
 export function drawWebCardStack(ctx, cards = [], W = 1920, H = 1080, progress = 0, {
   dark = true,
   accent = '#38BDF8',
+  palette = null,
   activeIndex = null,
   safeBottomFraction = 0.18,
 } = {}) {
@@ -991,6 +1000,7 @@ export function drawWebCardStack(ctx, cards = [], W = 1920, H = 1080, progress =
       dark,
       accentRim: dist < 0.35 ? accent : null,
       shadow: true,
+      ...(palette?.surface ? { fillTop: palette.surface, fillBottom: palette.bg, borderColor: palette.line } : {}),
     });
 
     const headerH = 44;
@@ -1005,13 +1015,13 @@ export function drawWebCardStack(ctx, cards = [], W = 1920, H = 1080, progress =
     ctx.beginPath();
     ctx.roundRect(x + imgPad, y + headerH, dstW, dstH, 10);
     ctx.clip();
-    ctx.fillStyle = dark ? '#090D16' : '#F8FAFC';
+    ctx.fillStyle = palette?.bg || (dark ? '#090D16' : '#F8FAFC');
     ctx.fillRect(x + imgPad, y + headerH, dstW, dstH);
     ctx.drawImage(card.image, x + imgPad + fit.x, y + headerH + fit.y, fit.w, fit.h);
     ctx.restore();
 
     if (card.title) {
-      ctx.fillStyle = dark ? '#F8FAFC' : '#181C20';
+      ctx.fillStyle = palette?.ink || (dark ? '#F8FAFC' : '#181C20');
       ctx.font = '700 18px "Noto Sans SC", "Inter", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';

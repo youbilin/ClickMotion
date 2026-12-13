@@ -1,5 +1,5 @@
 import { clamp, clamp01, drawSurfacePanel, easeInOutCubic } from 'cv/kit';
-import { createCanvasStage, drawHeaderBar, drawStudioBackdrop, isLightTheme, resolveThemeAccent } from '../../web-preset-shared.js';
+import { createCanvasStage, drawHeaderBar, drawStudioBackdrop, hexRgba, resolveGroundPalette, shiftHex } from '../../web-preset-shared.js';
 
 export function createScene() {
   let ctx, W, H, s, props = {}, contextRef = {}, cues = {}, dur = 7000;
@@ -14,11 +14,14 @@ export function createScene() {
       await document.fonts.ready;
     },
     seek(timeMs) {
-      const dark = !isLightTheme(contextRef);
-      const accent = props.accent || resolveThemeAccent(contextRef, '#38BDF8');
+      const pal = resolveGroundPalette(contextRef);
+      const dark = pal.dark;
+      const accent = props.accent || pal.accent;
+      const okCol = dark ? '#4ADE80' : '#15803D';
+      const dangerCol = pal.danger || '#C53A2B';
       const p = clamp01(timeMs / dur);
 
-      drawStudioBackdrop(ctx, W, H, s, { dark, accent });
+      drawStudioBackdrop(ctx, W, H, s, { dark, accent, palette: pal });
       drawHeaderBar(ctx, W, H, s, {
         badge: props.badge || '代码变更逐行解析',
         rightText: props.fileName || 'src/workflow/merge-guard.ts',
@@ -26,6 +29,7 @@ export function createScene() {
         dark,
         progress: p,
         schematic: props.schematic === true,
+        palette: pal,
       });
 
       const lines = Array.isArray(props.lines) && props.lines.length ? props.lines.slice(0, 14) : [
@@ -64,7 +68,14 @@ export function createScene() {
       const winW = props.variant === 'annotated-code' ? W * 0.60 : W * 0.89;
       const winH = H * 0.685;
 
-      drawSurfacePanel(ctx, winX, winY, winW, winH, 18 * s, { dark, accentRim: accent, shadow: true });
+      drawSurfacePanel(ctx, winX, winY, winW, winH, 18 * s, {
+        dark,
+        fillTop: pal.surface,
+        fillBottom: pal.bg,
+        borderColor: pal.line,
+        accentRim: accent,
+        shadow: true,
+      });
 
       // Animated ambient focal glow drifting smoothly across the code window purely from p
       ctx.save();
@@ -75,21 +86,21 @@ export function createScene() {
       const glowY = winY + winH * (0.38 + 0.24 * Math.sin(p * Math.PI * 1.5));
       const glowR = winW * 0.42;
       const glow = ctx.createRadialGradient(glowX, glowY, 0, glowX, glowY, glowR);
-      glow.addColorStop(0, dark ? 'rgba(56, 189, 248, 0.18)' : 'rgba(14, 165, 233, 0.14)');
-      glow.addColorStop(0.55, dark ? 'rgba(56, 189, 248, 0.06)' : 'rgba(14, 165, 233, 0.04)');
-      glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      glow.addColorStop(0, hexRgba(accent, dark ? 0.18 : 0.12));
+      glow.addColorStop(0.55, hexRgba(accent, dark ? 0.06 : 0.04));
+      glow.addColorStop(1, hexRgba(accent, 0));
       ctx.fillStyle = glow;
       ctx.fillRect(winX, winY, winW, winH);
       ctx.restore();
 
       const chromeH = Math.round(44 * s);
-      ctx.fillStyle = dark ? '#182338' : '#F1F5F9';
+      ctx.fillStyle = shiftHex(pal.bg, dark ? 10 : -8);
       ctx.beginPath(); ctx.roundRect(winX + 1, winY + 1, winW - 2, chromeH, [16 * s, 16 * s, 0, 0]); ctx.fill();
       for (const [idx, c] of ['#FF5F56', '#FFBD2E', '#27C93F'].entries()) {
         ctx.fillStyle = c;
         ctx.beginPath(); ctx.arc(winX + 24 * s + idx * 20 * s, winY + chromeH / 2, 6 * s, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.fillStyle = dark ? '#94A3B8' : '#475569';
+      ctx.fillStyle = pal.muted;
       ctx.font = `600 ${Math.round(13 * s)}px "IBM Plex Mono", monospace`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(props.fileName || 'merge-guard.ts', winX + winW / 2, winY + chromeH / 2 + 1);
@@ -106,13 +117,13 @@ export function createScene() {
       const trackW = winW - 24 * s;
       const sweepSpan = trackW * clamp01(0.06 + 0.94 * p);
       ctx.save();
-      ctx.fillStyle = dark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(14, 165, 233, 0.12)';
+      ctx.fillStyle = hexRgba(accent, dark ? 0.16 : 0.11);
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1.8 * s;
       ctx.beginPath(); ctx.roundRect(trackL, spotY, trackW, rowH - 4 * s, 8 * s); ctx.fill(); ctx.stroke();
       ctx.fillStyle = accent;
       ctx.beginPath(); ctx.roundRect(trackL, spotY + rowH - 8 * s, Math.max(16 * s, sweepSpan), 6 * s, 3 * s); ctx.fill();
-      ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+      ctx.fillStyle = pal.ink;
       ctx.beginPath(); ctx.arc(trackL + Math.max(16 * s, sweepSpan), spotY + rowH - 5 * s, 6 * s, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = accent;
       ctx.lineWidth = 2.2 * s;
@@ -129,16 +140,16 @@ export function createScene() {
         const y = codeTop + idx * rowH;
         const k = ln.kind || 'ctx';
         if (k === 'add' || k === 'del') {
-          ctx.fillStyle = k === 'add' ? 'rgba(34, 197, 94, 0.12)' : 'rgba(244, 63, 94, 0.12)';
+          ctx.fillStyle = k === 'add' ? hexRgba(okCol, 0.12) : hexRgba(dangerCol, 0.12);
           ctx.fillRect(winX + 14 * s, y, winW - 28 * s, rowH - 4 * s);
         }
-        ctx.fillStyle = dark ? '#64748B' : '#94A3B8';
+        ctx.fillStyle = pal.muted;
         ctx.font = `600 ${Math.round(14 * s)}px "IBM Plex Mono", monospace`;
         ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
         ctx.fillText(String(ln.num ?? idx + 1), padL + 26 * s, y + (rowH - 4 * s) / 2);
 
         const mark = k === 'add' ? '+' : k === 'del' ? '-' : ' ';
-        ctx.fillStyle = k === 'add' ? '#22C55E' : k === 'del' ? '#F43F5E' : '#64748B';
+        ctx.fillStyle = k === 'add' ? okCol : k === 'del' ? dangerCol : pal.muted;
         ctx.textAlign = 'center';
         ctx.fillText(mark, padL + 42 * s, y + (rowH - 4 * s) / 2);
 
@@ -155,7 +166,7 @@ export function createScene() {
           showCaret = p >= startP && p <= startP + sliceSpan && p < 0.96;
         }
 
-        ctx.fillStyle = k === 'del' ? (dark ? '#FDA4AF' : '#BE123C') : (k === 'add' ? (dark ? '#86EFAC' : '#15803D') : (dark ? '#E2E8F0' : '#0F172A'));
+        ctx.fillStyle = k === 'del' ? dangerCol : (k === 'add' ? okCol : pal.ink);
         ctx.font = `500 ${Math.round(17 * s)}px "IBM Plex Mono", "JetBrains Mono", "Noto Sans SC", monospace`;
         ctx.textAlign = 'left';
         const codeX = padL + gutterW + 10 * s;
@@ -175,7 +186,14 @@ export function createScene() {
       const noteW = props.variant === 'annotated-code' ? W * 0.275 : Math.min(410 * s, winW * 0.42);
       const noteH = Math.round(142 * s);
       const noteY = props.variant === 'annotated-code' ? winY + Math.round(80 * s) + (spotY - codeTop) * 0.45 : winY + winH - noteH - 22 * s;
-      drawSurfacePanel(ctx, noteX, noteY, noteW, noteH, 14 * s, { dark, accentRim: accent, shadow: true });
+      drawSurfacePanel(ctx, noteX, noteY, noteW, noteH, 14 * s, {
+        dark,
+        fillTop: pal.surface,
+        fillBottom: pal.bg,
+        borderColor: pal.line,
+        accentRim: accent,
+        shadow: true,
+      });
 
       ctx.fillStyle = accent;
       ctx.font = `700 ${Math.round(14 * s)}px "IBM Plex Mono", "Noto Sans SC", monospace`;
@@ -183,11 +201,11 @@ export function createScene() {
       ctx.fillText(activeHl?.title || '关键改动', noteX + 18 * s, noteY + 16 * s, noteW - 110 * s);
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#22C55E';
+      ctx.fillStyle = okCol;
       ctx.fillText(`+${addLineIndices.length} / -${delCount}`, noteX + noteW - 18 * s, noteY + 16 * s, 84 * s);
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = dark ? '#E2E8F0' : '#334155';
+      ctx.fillStyle = pal.ink;
       ctx.font = `500 ${Math.round(15 * s)}px "Noto Sans SC", sans-serif`;
       ctx.fillText(activeHl?.desc || '', noteX + 18 * s, noteY + 46 * s, noteW - 36 * s);
 
@@ -195,7 +213,7 @@ export function createScene() {
       const meterX = noteX + 18 * s;
       const meterY = noteY + noteH - 36 * s;
       const meterW = noteW - 36 * s;
-      ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.2)' : 'rgba(15, 23, 42, 0.12)';
+      ctx.fillStyle = hexRgba(pal.line, 0.65);
       ctx.beginPath(); ctx.roundRect(meterX, meterY + 14 * s, meterW, 7 * s, 3.5 * s); ctx.fill();
       ctx.fillStyle = accent;
       const fillW = Math.max(8 * s, meterW * p);
@@ -204,8 +222,8 @@ export function createScene() {
       ctx.beginPath(); ctx.arc(meterX + fillW, meterY + 17.5 * s, pulseR, 0, Math.PI * 2); ctx.fill();
 
       ctx.font = `600 ${Math.round(11 * s)}px "IBM Plex Mono", sans-serif`;
-      ctx.fillStyle = dark ? '#94A3B8' : '#64748B';
-      ctx.fillText('DIFF REVIEW', meterX, meterY - 2 * s);
+      ctx.fillStyle = pal.muted;
+      ctx.fillText(props.meterLabel || 'DIFF REVIEW', meterX, meterY - 2 * s);
       ctx.textAlign = 'right';
       ctx.fillText(`${Math.round(p * 100)}%`, meterX + meterW, meterY - 2 * s);
       ctx.textAlign = 'left';

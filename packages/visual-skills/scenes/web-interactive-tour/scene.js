@@ -1,6 +1,6 @@
 import { clamp01 } from 'cv/kit';
 import { loadCaptureAssets, computeWebCamera, computeWebInteraction, drawWebStage } from 'cv/web-stage';
-import { createCanvasStage, createPlaceholderWebImage, drawHeaderBar, drawStudioBackdrop, isLightTheme, resolveThemeAccent } from '../../web-preset-shared.js';
+import { createCanvasStage, createPlaceholderWebImage, drawHeaderBar, drawStudioBackdrop, resolveGroundPalette } from '../../web-preset-shared.js';
 
 export function createScene() {
   let canvas, ctx, W, H, s, assets = null, fallbackImg = null, props = {}, contextRef = {}, cues = {}, dur = 7000;
@@ -17,15 +17,17 @@ export function createScene() {
       if (cap) {
         assets = await loadCaptureAssets(cap);
       } else {
-        fallbackImg = createPlaceholderWebImage(props.title || 'Live Product Walkthrough', resolveThemeAccent(context), !isLightTheme(context));
+        const pal = resolveGroundPalette(context);
+        fallbackImg = createPlaceholderWebImage(props.title || 'Live Product Walkthrough', pal.accent, pal.dark);
       }
       await document.fonts.ready;
     },
     seek(timeMs) {
-      const dark = !isLightTheme(contextRef);
-      const accent = props.accent || resolveThemeAccent(contextRef);
+      const pal = resolveGroundPalette(contextRef);
+      const dark = pal.dark;
+      const accent = props.accent || pal.accent;
       const p = clamp01(timeMs / dur);
-      drawStudioBackdrop(ctx, W, H, s, { dark, accent });
+      drawStudioBackdrop(ctx, W, H, s, { dark, accent, palette: pal });
 
       const regions = assets?.capture?.regions || {
         hero: { x: 0.20, y: 0.05, w: 0.48, h: 0.14, label: props.title || '核心入口' },
@@ -57,6 +59,7 @@ export function createScene() {
         beats,
         activeBeat,
         schematic: props.schematic === true,
+        palette: pal,
       });
 
       const out = drawWebStage(ctx, assets?.image || fallbackImg, {
@@ -69,6 +72,7 @@ export function createScene() {
         title: assets?.capture?.title || props.title || '',
         dark,
         accent,
+        palette: pal,
         spotlightOpacity: props.variant === 'clean-tour' ? 0.16 : 0.44,
         highlightStyle: props.variant === 'clean-tour' ? 'outline' : 'brackets',
         safeBottomY: H * 0.798,

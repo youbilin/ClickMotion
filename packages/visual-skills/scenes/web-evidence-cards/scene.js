@@ -1,6 +1,6 @@
 import { clamp01 } from 'cv/kit';
 import { loadCaptureAssets, drawWebCardStack } from 'cv/web-stage';
-import { createCanvasStage, createPlaceholderWebImage, drawHeaderBar, drawStudioBackdrop, isLightTheme, resolveThemeAccent } from '../../web-preset-shared.js';
+import { createCanvasStage, createPlaceholderWebImage, drawHeaderBar, drawStudioBackdrop, hexRgba, resolveGroundPalette } from '../../web-preset-shared.js';
 
 export function createScene() {
   let ctx, W, H, s, loadedCaps = new Map(), fallbackCards = [], props = {}, contextRef = {}, dur = 7000;
@@ -17,8 +17,9 @@ export function createScene() {
       await Promise.all(entries.map(async ([id, cap]) => {
         loadedCaps.set(id, await loadCaptureAssets(cap));
       }));
-      const dark = !isLightTheme(context);
-      const accent = props.accent || resolveThemeAccent(context);
+      const pal = resolveGroundPalette(context);
+      const dark = pal.dark;
+      const accent = props.accent || pal.accent;
       if (!loadedCaps.size) {
         fallbackCards = [
           { image: createPlaceholderWebImage('01 · 核心功能总览', accent, dark), title: '01 · 核心功能总览', badge: 'STEP 01' },
@@ -28,10 +29,11 @@ export function createScene() {
       await document.fonts.ready;
     },
     seek(timeMs) {
-      const dark = !isLightTheme(contextRef);
-      const accent = props.accent || resolveThemeAccent(contextRef);
+      const pal = resolveGroundPalette(contextRef);
+      const dark = pal.dark;
+      const accent = props.accent || pal.accent;
       const p = clamp01(timeMs / dur);
-      drawStudioBackdrop(ctx, W, H, s, { dark, accent });
+      drawStudioBackdrop(ctx, W, H, s, { dark, accent, palette: pal });
       drawHeaderBar(ctx, W, H, s, {
         badge: props.badge || '核心证据卡组回顾',
         rightText: props.rightText || 'REAL UI CROPS · SUMMARY',
@@ -39,6 +41,7 @@ export function createScene() {
         dark,
         progress: p,
         schematic: props.schematic === true,
+        palette: pal,
       });
 
       let cards = [];
@@ -61,14 +64,15 @@ export function createScene() {
       drawWebCardStack(ctx, cards, W, H, p, {
         dark,
         accent,
+        palette: pal,
         safeBottomFraction: withPillars ? 0.34 : 0.20,
       });
 
       if (withPillars) {
         const pillars = Array.isArray(props.pillars) && props.pillars.length ? props.pillars.slice(0, 3) : [
           { id: '01', title: '可追溯历史', desc: '每次操作清晰记录', col: accent },
-          { id: '02', title: '隔离与审核', desc: '对比差异先审后合', col: '#A78BFA' },
-          { id: '03', title: '自动质量门', desc: '实时运行拦截隐患', col: '#22C55E' },
+          { id: '02', title: '隔离与审核', desc: '对比差异先审后合', col: accent },
+          { id: '03', title: '自动质量门', desc: '实时运行拦截隐患', col: dark ? '#4ADE80' : '#15803D' },
         ];
         const padX = Math.round(W * 0.06);
         const totalW = W - padX * 2;
@@ -83,8 +87,8 @@ export function createScene() {
           const glow = clamp01(1 - Math.abs(idx - focusFloat) * 0.9);
           const col = pl.col || accent;
           ctx.save();
-          ctx.fillStyle = glow > 0.3 ? (dark ? 'rgba(24, 35, 56, 0.96)' : '#FFFFFF') : (dark ? 'rgba(18, 27, 45, 0.86)' : '#F8FAFC');
-          ctx.strokeStyle = glow > 0.3 ? col : (dark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(15, 23, 42, 0.14)');
+          ctx.fillStyle = glow > 0.3 ? pal.surface : hexRgba(pal.bg, 0.88);
+          ctx.strokeStyle = glow > 0.3 ? col : pal.line;
           ctx.lineWidth = (1.5 + 1.2 * glow) * s;
           ctx.beginPath(); ctx.roundRect(x, stripY, cardW, stripH, 16 * s); ctx.fill(); ctx.stroke();
 
@@ -93,15 +97,15 @@ export function createScene() {
           ctx.textAlign = 'left'; ctx.textBaseline = 'top';
           ctx.fillText(`PILLAR ${pl.id || `0${idx + 1}`}`, x + 20 * s, stripY + 16 * s);
 
-          ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+          ctx.fillStyle = pal.ink;
           ctx.font = `700 ${Math.round(20 * s)}px "Noto Sans SC", sans-serif`;
           ctx.fillText(pl.title || '', x + 20 * s, stripY + 40 * s, cardW - 40 * s);
 
-          ctx.fillStyle = dark ? '#94A3B8' : '#475569';
+          ctx.fillStyle = pal.muted;
           ctx.font = `500 ${Math.round(14 * s)}px "Noto Sans SC", sans-serif`;
           ctx.fillText(pl.desc || '', x + 20 * s, stripY + 72 * s, cardW - 40 * s);
 
-          ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)';
+          ctx.fillStyle = hexRgba(pal.line, 0.65);
           ctx.fillRect(x + 20 * s, stripY + stripH - 11 * s, cardW - 40 * s, 4 * s);
           ctx.fillStyle = col;
           mProgress(ctx, x + 20 * s, stripY + stripH - 11 * s, (cardW - 40 * s) * clamp01(0.2 + glow * 0.8), 4 * s);

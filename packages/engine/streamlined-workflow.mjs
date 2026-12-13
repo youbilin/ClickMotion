@@ -290,6 +290,7 @@ export async function streamlinedRelease(projectPath, options = {}) {
     const coverRes = await composeCover(projectPath, {
       template: coverOpts.template || 'github-radar-card',
       aspectRatio: coverOpts.aspectRatio || '16:9',
+      accent: coverOpts.accent,
       title: coverOpts.title,
       subtitle: coverOpts.subtitle,
       badge: coverOpts.badge,

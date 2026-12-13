@@ -1,5 +1,5 @@
 import { clamp01, drawSurfacePanel, easeInOutCubic, easeOutCubic } from 'cv/kit';
-import { createCanvasStage, drawHeaderBar, drawStudioBackdrop, isLightTheme, resolveThemeAccent } from '../../web-preset-shared.js';
+import { createCanvasStage, drawHeaderBar, drawStudioBackdrop, hexRgba, resolveGroundPalette, shiftHex } from '../../web-preset-shared.js';
 
 export function createScene() {
   let ctx, W, H, s, props = {}, contextRef = {}, cues = {}, dur = 7000;
@@ -14,15 +14,17 @@ export function createScene() {
       await document.fonts.ready;
     },
     seek(timeMs) {
-      const dark = !isLightTheme(contextRef);
-      const accent = props.accent || resolveThemeAccent(contextRef);
+      const pal = resolveGroundPalette(contextRef);
+      const dark = pal.dark;
+      const accent = props.accent || pal.accent;
+      const danger = pal.danger || '#C53A2B';
       const p = clamp01(timeMs / dur);
       const clashAt = Number.isFinite(Number(cues.clash)) ? cues.clash : dur * 0.34;
       const snapAt = Number.isFinite(Number(cues.snapshot)) ? cues.snapshot : dur * 0.62;
       const clashP = easeOutCubic(clamp01((timeMs - clashAt) / 850));
       const snapP = easeInOutCubic(clamp01((timeMs - snapAt) / 1000));
 
-      drawStudioBackdrop(ctx, W, H, s, { dark, accent });
+      drawStudioBackdrop(ctx, W, H, s, { dark, accent, palette: pal });
       drawHeaderBar(ctx, W, H, s, {
         badge: props.badge || '01 · 痛点冲突与秩序重构',
         rightText: props.rightText || 'CHAOS  -->  TIMELINE ORDER',
@@ -30,6 +32,7 @@ export function createScene() {
         dark,
         progress: p,
         schematic: props.schematic === true,
+        palette: pal,
       });
 
       const vertical = props.variant === 'vertical-reveal';
@@ -48,15 +51,18 @@ export function createScene() {
       ctx.globalAlpha = 1 - snapP * 0.38;
       drawSurfacePanel(ctx, leftBox.x, leftBox.y, leftBox.w, leftBox.h, Math.round(20 * s), {
         dark,
-        accentRim: clashP > 0.2 ? '#F43F5E' : (dark ? '#475569' : '#CBD5E1'),
+        fillTop: pal.surface,
+        fillBottom: pal.bg,
+        borderColor: pal.line,
+        accentRim: clashP > 0.2 ? danger : pal.line,
         shadow: true,
       });
-      ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+      ctx.fillStyle = pal.ink;
       ctx.font = `700 ${Math.round(22 * s)}px "Noto Sans SC", "Inter", sans-serif`;
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillText(props.leftTitle || '传统手工协作', leftBox.x + 26 * s, leftBox.y + 22 * s);
 
-      ctx.fillStyle = clashP > 0.15 ? '#F43F5E' : (dark ? '#94A3B8' : '#64748B');
+      ctx.fillStyle = clashP > 0.15 ? danger : pal.muted;
       ctx.font = `600 ${Math.round(14 * s)}px "Noto Sans SC", sans-serif`;
       ctx.fillText(props.leftSubtitle || '同名覆盖与混乱版本导致工作丢失', leftBox.x + 26 * s, leftBox.y + 54 * s, leftBox.w - 52 * s);
 
@@ -82,17 +88,17 @@ export function createScene() {
         ctx.globalAlpha *= enter;
         ctx.translate(cx, cy);
         ctx.rotate((idx % 2 === 0 ? -0.032 : 0.032) + clashP * 0.01);
-        ctx.fillStyle = dark ? '#1E293B' : '#F8FAFC';
-        ctx.strokeStyle = isHot && clashP > 0.2 ? '#F43F5E' : (dark ? 'rgba(148,163,184,0.34)' : 'rgba(15,23,42,0.16)');
+        ctx.fillStyle = shiftHex(pal.surface, dark ? 10 : -4);
+        ctx.strokeStyle = isHot && clashP > 0.2 ? danger : pal.line;
         ctx.lineWidth = (isHot && clashP > 0.2 ? 2.4 : 1.4) * s;
         ctx.beginPath(); ctx.roundRect(-cw / 2, -ch / 2, cw, ch, 13 * s); ctx.fill(); ctx.stroke();
 
-        ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+        ctx.fillStyle = pal.ink;
         ctx.font = `700 ${Math.round(17 * s)}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(item.name || '', -cw / 2 + 18 * s, -10 * s, cw - 36 * s);
 
-        ctx.fillStyle = isHot && clashP > 0.2 ? '#FB7185' : (dark ? '#94A3B8' : '#64748B');
+        ctx.fillStyle = isHot && clashP > 0.2 ? danger : pal.muted;
         ctx.font = `600 ${Math.round(13 * s)}px "IBM Plex Mono", monospace`;
         ctx.fillText(item.tag || '', -cw / 2 + 18 * s, 16 * s, cw - 36 * s);
         ctx.restore();
@@ -102,11 +108,11 @@ export function createScene() {
         const by = leftBox.y + leftBox.h - Math.round(64 * s);
         ctx.save();
         ctx.globalAlpha *= clashP;
-        ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
-        ctx.strokeStyle = 'rgba(251, 113, 133, 0.78)';
+        ctx.fillStyle = hexRgba(danger, 0.14);
+        ctx.strokeStyle = hexRgba(danger, 0.72);
         ctx.lineWidth = 1.5 * s;
         ctx.beginPath(); ctx.roundRect(leftBox.x + 26 * s, by, leftBox.w - 52 * s, 42 * s, 12 * s); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = dark ? '#FECDD3' : '#BE123C';
+        ctx.fillStyle = danger;
         ctx.font = `700 ${Math.round(15 * s)}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(props.leftAlert || '✖ 多端改动冲突，历史版本无从回退', leftBox.x + leftBox.w / 2, by + 21 * s, leftBox.w - 72 * s);
@@ -121,7 +127,7 @@ export function createScene() {
         const by = stageTop + stageH * 0.48;
         ctx.save();
         const grad = ctx.createLinearGradient(bx0, by, bx1, by);
-        grad.addColorStop(0, 'rgba(244, 63, 94, 0.5)');
+        grad.addColorStop(0, hexRgba(danger, 0.55));
         grad.addColorStop(1, accent);
         ctx.strokeStyle = grad; ctx.lineWidth = 4 * s;
         ctx.beginPath(); ctx.moveTo(bx0, by); ctx.lineTo(bx1, by); ctx.stroke();
@@ -137,15 +143,18 @@ export function createScene() {
       // 3. RIGHT ORDER TIMELINE PANEL
       drawSurfacePanel(ctx, rightBox.x, rightBox.y, rightBox.w, rightBox.h, Math.round(20 * s), {
         dark,
-        accentRim: snapP > 0.15 ? accent : 'rgba(56, 189, 248, 0.45)',
+        fillTop: pal.surface,
+        fillBottom: pal.bg,
+        borderColor: pal.line,
+        accentRim: snapP > 0.15 ? accent : hexRgba(accent, 0.45),
         shadow: true,
       });
-      ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+      ctx.fillStyle = pal.ink;
       ctx.font = `700 ${Math.round(22 * s)}px "Noto Sans SC", "Inter", sans-serif`;
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillText(props.rightTitle || '结构化时间线快照', rightBox.x + 26 * s, rightBox.y + 22 * s);
 
-      ctx.fillStyle = dark ? '#7DD3FC' : '#0284C7';
+      ctx.fillStyle = accent;
       ctx.font = `600 ${Math.round(14 * s)}px "Noto Sans SC", sans-serif`;
       ctx.fillText(props.rightSubtitle || '每次变更生成唯一印记，随时对比回退', rightBox.x + 26 * s, rightBox.y + 54 * s);
 
@@ -161,7 +170,7 @@ export function createScene() {
       const railBot = rightBox.y + rightBox.h - Math.round(40 * s);
       const railSpan = Math.max(40, railBot - railTop);
 
-      ctx.strokeStyle = dark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(15, 23, 42, 0.12)';
+      ctx.strokeStyle = hexRgba(pal.line, 0.7);
       ctx.lineWidth = 5 * s;
       ctx.beginPath(); ctx.moveTo(railX, railTop); ctx.lineTo(railX, railBot); ctx.stroke();
 
@@ -174,17 +183,17 @@ export function createScene() {
         const ny = railTop + (idx / Math.max(1, rightItems.length - 1)) * Math.max(1, railSpan - 44 * s) + 16 * s;
         const focus = clamp01(1 - Math.abs(idx - scanPos) * 0.85);
         ctx.save();
-        ctx.fillStyle = focus > 0.35 ? accent : '#475569';
+        ctx.fillStyle = focus > 0.35 ? accent : pal.muted;
         ctx.beginPath(); ctx.arc(railX, ny, (10 + 3.5 * focus) * s, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = dark ? '#0F172A' : '#FFFFFF'; ctx.lineWidth = 2.5 * s; ctx.stroke();
+        ctx.strokeStyle = pal.surface; ctx.lineWidth = 2.5 * s; ctx.stroke();
 
         const cardX = railX + 32 * s;
         const cardW = rightBox.w - 110 * s;
         const cardH = Math.min(Math.round(86 * s), Math.floor((railSpan - 20 * s) / rightItems.length) - 10 * s);
         const cardY = ny - cardH / 2 + 8 * s;
 
-        ctx.fillStyle = focus > 0.35 ? (dark ? 'rgba(30, 41, 59, 0.96)' : '#FFFFFF') : (dark ? 'rgba(21, 31, 50, 0.84)' : '#F8FAFC');
-        ctx.strokeStyle = focus > 0.35 ? accent : (dark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(15, 23, 42, 0.12)');
+        ctx.fillStyle = focus > 0.35 ? pal.surface : hexRgba(pal.bg, 0.85);
+        ctx.strokeStyle = focus > 0.35 ? accent : pal.line;
         ctx.lineWidth = (1.4 + focus) * s;
         ctx.beginPath(); ctx.roundRect(cardX, cardY, cardW, cardH, 12 * s); ctx.fill(); ctx.stroke();
 
@@ -193,18 +202,18 @@ export function createScene() {
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
         ctx.fillText(cm.sha || `#c0${idx}`, cardX + 14 * s, cardY + cardH * 0.34);
 
-        ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+        ctx.fillStyle = pal.ink;
         ctx.font = `700 ${Math.round(16 * s)}px "Noto Sans SC", sans-serif`;
         ctx.fillText(cm.title || '', cardX + 94 * s, cardY + cardH * 0.34, cardW - 180 * s);
 
         if (cm.diff) {
-          ctx.fillStyle = '#22C55E';
+          ctx.fillStyle = dark ? '#4ADE80' : '#15803D';
           ctx.font = `700 ${Math.round(13 * s)}px "IBM Plex Mono", monospace`;
           ctx.textAlign = 'right';
           ctx.fillText(cm.diff, cardX + cardW - 14 * s, cardY + cardH * 0.34);
         }
 
-        ctx.fillStyle = dark ? '#94A3B8' : '#64748B';
+        ctx.fillStyle = pal.muted;
         ctx.font = `500 ${Math.round(13 * s)}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'left';
         ctx.fillText(cm.meta || '', cardX + 14 * s, cardY + cardH * 0.72, cardW - 28 * s);

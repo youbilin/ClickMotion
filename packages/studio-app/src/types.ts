@@ -1,6 +1,6 @@
 export type SceneType = 'capture-step' | 'code-scene' | 'video-clip';
 export interface InputPayload { typedText: string; masked: boolean; charDelayMs: number; renderMode: 'style-typewriter' | 'micro-clip'; edited?: boolean; microFrames?: { src: string; timeMs: number }[]; [key: string]: any }
-export type TransitionType = 'cut' | 'crossfade' | 'zoom-push' | 'slide-wipe' | 'glow-dissolve' | 'zoom-through' | 'iris' | 'whip-pan' | 'slats' | 'grid' | 'push' | 'ink-wipe' | 'glitch-cut';
+export type TransitionType = 'cut' | 'crossfade' | 'zoom-push' | 'slide-wipe' | 'glow-dissolve' | 'zoom-through' | 'iris' | 'whip-pan' | 'slats' | 'grid' | 'push' | 'ink-wipe' | 'glitch-cut' | 'shape-morph';
 export type TransitionSfxType = 'auto' | 'none' | 'soft-whoosh' | 'subtle-pop' | 'swell' | 'bloom' | 'glide' | 'harp' | 'hatRoll' | 'glitch' | 'impact' | 'softImpact';
 export type GroundVariant = 'auto' | 'primary' | 'alt' | 'contrast' | 'accent';
 export type EnergyLevel = 'intro' | 'lead' | 'deep-dive' | 'climax' | 'outro';
@@ -61,21 +61,32 @@ export interface DoctorReport {
   recommendations: string[];
   mcpConfigSnippet: { mcpServers: Record<string, { command: string; args: string[] }> };
 }
+export interface FilmDials { clock: 'voice' | 'music' | 'reads'; continuity: 'chaptered' | 'one-shape' | 'journey' | 'morph-chain' | 'cut-on-beat'; register: 'editorial' | 'clean' | 'handmade' | 'kinetic'; textPolicy: 'in-world' | 'hero' | 'none' }
+export interface DesignedHold { startMs: number; endMs: number; reason?: string }
+export interface SpeedRamp { id: string; startMs: number; endMs: number; rate: number; reason?: string }
+export interface ReviewNote { id: string; sceneId: string | null; timeMs: number; rect: { x: number; y: number; w: number; h: number } | null; author: 'human' | 'critic' | 'agent'; text: string; status: 'open' | 'resolved'; createdAt: number; resolvedAt: number | null }
+export interface ScriptAuditReport { ok: boolean; errors: string[]; warnings: string[]; metrics: { totalBlocks?: number; totalNonPunctChars?: number; avgCharsPerSec?: number; maxClauseChars?: number }; markdown: string }
+export interface DeliveredQaReport { available: boolean; videoSrc: string | null; report: any; criticPack: any; hookSheetDataUrl: string | null; phone360SheetDataUrl: string | null }
 export interface VisualScene { id: string; type: SceneType; durationMs: number; holdMs?: number | null; startMs?: number; label?: string; kind?: string;
   entry?: string; src?: string; skillId?: string; props?: Record<string, any>; theme?: string; input?: InputPayload | null; transition?: SceneTransition | null;
-  captureRefs?: string[]; sfxTriggers?: any[];
+  captureRefs?: string[]; sfxTriggers?: any[]; eventsSrc?: string; speedRamps?: SpeedRamp[];
   groundVariant?: GroundVariant; energyLevel?: EnergyLevel; chapterId?: string; chapterTitle?: string; audioLeadMs?: number; audioTailMs?: number;
   frame?: { before?: string; after?: string; viewport?: { width: number; height: number } }; target?: any; nRect?: any; regions?: any[]; [key: string]: any }
 export interface CameraBlock { id: string; source: 'auto' | 'manual'; startMs: number; endMs: number; keyframes: { timeMs: number; fx: number; fy: number; scale: number; easing?: string }[]; [key: string]: any }
 export interface MediaTrack { id: string; src: string; sceneId?: string; blockId?: string; startMs?: number; endMs?: number; durationMs?: number; trimStartMs?: number; offsetMs?: number;
   volume?: number; baseVolume?: number; duckingDb?: number; mask?: string; layout?: any; cues?: { id: string; atMs: number; wordIndex?: number; word?: string }[]; [key: string]: any }
 export interface CaptionCue { id: string; startMs: number; endMs: number; text: string; words: { word: string; startMs: number; endMs: number; emphasis?: boolean }[]; sceneId?: string; voiceoverId?: string }
-export interface ScriptBlock { id: string; sceneId: string; text: string; cueNote?: string; voiceoverId?: string; dubbingStatus?: string; takeId?: string; takes?: any[]; resolvedCues?: { id: string; atMs: number; wordIndex?: number; word?: string }[] }
-export interface StoryBrief { topic?: string; audience?: 'general-public' | 'tech-curious' | 'engineer'; tone?: string; maxOnScreenChars?: number; jargonPolicy?: string; artDirection?: string; analogyMap?: { term: string; analogy: string; showTermOnScreen?: boolean }[]; facts?: { claim: string; source?: string; schematic?: boolean }[] }
+export interface ScriptBlock { id: string; sceneId: string; text: string; cueNote?: string; voiceoverId?: string; dubbingStatus?: string; takeId?: string; takes?: any[];
+  role?: string; question?: string; visualAnchor?: string; breathAfterMs?: number; designedHolds?: DesignedHold[];
+  resolvedCues?: { id: string; atMs: number; wordIndex?: number; word?: string }[] }
+export interface StoryBrief { topic?: string; audience?: 'general-public' | 'tech-curious' | 'engineer'; tone?: string; maxOnScreenChars?: number; jargonPolicy?: string; artDirection?: string;
+  thesis?: string; endingTakeaway?: string; coreMetaphor?: string; outOfScope?: string[]; spokenTerms?: string[]; mustInclude?: string[]; mustAvoid?: string[]; strictScriptCoverage?: boolean; dials?: FilmDials;
+  analogyMap?: { term: string; analogy: string; showTermOnScreen?: boolean }[]; facts?: { claim: string; source?: string; schematic?: boolean }[] }
 export interface Project { id: string; projectId: string; revision: number; updatedBy: string; updatedAt: number; title: string; description: string;
   brief?: StoryBrief;
   production?: ProductionState;
   captures?: WebCapture[];
+  reviewNotes?: ReviewNote[];
   canvas: { width: number; height: number; fps: number; aspectRatio: string; theme: string; brandOverride?: BrandOverride }; director: any;
   tracks: { visual: VisualScene[]; camera: CameraBlock[]; webcam: MediaTrack[]; captions: CaptionCue[]; audio: { voiceovers: MediaTrack[]; bgm: MediaTrack[]; sfx: MediaTrack[]; score?: ScoreConfig } };
   script: { blocks: ScriptBlock[]; teleprompter: any; gapBetweenBlocksMs: number; pacingMode: string }; steps: VisualScene[]; coverRef?: string; [key: string]: any }

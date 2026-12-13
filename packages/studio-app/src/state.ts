@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { api } from './api';
 import { normalizeProject, editorTimeline } from './core';
 import type { Project, ProjectRow, Selection, VisualSkill, StyleSkill, BgmTrack, BridgeEvent, RenderJob } from './types';
-type View = 'hub' | 'editor' | 'article' | 'cover' | 'dubbing';
-interface EditorState { project: Project | null; projects: ProjectRow[]; skills: VisualSkill[]; styles: StyleSkill[]; bgmTracks: BgmTrack[]; presets: any; selection: Selection; view: View; tab: 'script' | 'scenes' | 'media';
+type View = 'hub' | 'editor' | 'qa' | 'article' | 'cover' | 'dubbing';
+interface EditorState { project: Project | null; projects: ProjectRow[]; skills: VisualSkill[]; styles: StyleSkill[]; bgmTracks: BgmTrack[]; presets: any; selection: Selection; view: View; tab: 'script' | 'scenes' | 'media' | 'review';
   connected: boolean; online: boolean; busy: number; error: string; notice: string; undoCount: number; redoCount: number; jobs: RenderJob[]; activity: BridgeEvent[]; settings: boolean; theme: string; dubbingMode: string }
 let snapshot: EditorState = { project: null, projects: [], skills: [], styles: [], bgmTracks: [], presets: null, selection: null, view: 'hub', tab: 'script', connected: false, online: false, busy: 0, error: '', notice: '',
   undoCount: 0, redoCount: 0, jobs: [], activity: [], settings: false, theme: localStorage.getItem('clickvideo.theme.v2') || 'dark', dubbingMode: 'scene-by-scene' };
@@ -51,7 +51,13 @@ async function runMutation(change: (project: Project) => Project | Promise<Proje
   try {
     let project: Project;
     if (remote) project = await remote(structuredClone(current));
-    else if (action) { await api.action(current.projectId, current.revision, action.tool, action.args); project = (await api.project(current.projectId)).project; }
+    else if (action) {
+      const actionResult = await api.action(current.projectId, current.revision, action.tool, action.args);
+      project = (await api.project(current.projectId)).project;
+      if (action.tool === 'clone_style' && Array.isArray(actionResult?.styles)) {
+        set({ styles: actionResult.styles });
+      }
+    }
     else project = (await api.patch(normalizeProject(await change(structuredClone(current))), current.revision)).project;
     if (snapshot.project?.projectId === current.projectId) { saveHistory(current); set({ project, undoCount: undoStack.length, redoCount: 0, notice: '修改已保存' }); }
   } catch (error) { set({ error: (error as Error).message }); await refreshProject(current.projectId).catch(() => {}); }

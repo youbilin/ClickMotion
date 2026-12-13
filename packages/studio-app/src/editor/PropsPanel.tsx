@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { studio, useStore } from '../state';
 import { editorTimeline, normalizeDirector, resolveAspectViewport, sceneLabel } from '../core';
 import { deleteVisualScene, reorderVisualScene } from '../../../core/editor-operations.js';
@@ -6,6 +6,7 @@ import { Field, Segmented } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { CapturesPanel } from './CapturesPanel';
 import { SceneEditor } from './SceneEditor';
+import type { DesignedHold, FilmDials } from '../types';
 
 const FALLBACK_STYLES = [
   { id: 'obsidian-glass', name: '暗曜玻璃', source: 'builtin', grounds: { primary: { bg: '#090D16', accent: '#69D8EF' }, contrast: { bg: '#EEF3FA' } } },
@@ -16,6 +17,7 @@ const FALLBACK_STYLES = [
 
 const TRANSITION_OPTIONS = [
   { id: 'cut', label: '硬切 (Cut)' },
+  { id: 'shape-morph', label: '形态变形 (Shape Morph)' },
   { id: 'zoom-through', label: '焦点穿镜 (Zoom Through)' },
   { id: 'iris', label: '焦点虹膜 (Iris Bloom)' },
   { id: 'whip-pan', label: '动态鞭摇 (Whip Pan)' },
@@ -71,10 +73,12 @@ export function PropsPanel() {
   const skills = useStore((state) => state.skills);
   const styles = useStore((state) => state.styles);
   const bgmTracks = useStore((state) => state.bgmTracks);
+  const busy = useStore((state) => state.busy);
   const [editing, setEditing] = useState(false);
 
   const styleList = styles.length ? styles : FALLBACK_STYLES;
   const scene = selection?.track === 'visual' ? project.tracks.visual.find((s) => s.id === selection.id) : undefined;
+  const linkedBlock = scene ? project.script.blocks.find((b) => b.sceneId === scene.id) : undefined;
   const timeline = editorTimeline(project);
   const camera = selection?.track === 'camera' ? timeline.cameraTrack.find((item: any) => item.id === selection.id) : null;
   const webcam = selection?.track === 'webcam' ? project.tracks.webcam.find((track) => track.id === selection.id) : null;
@@ -85,6 +89,38 @@ export function PropsPanel() {
   const brand = project.canvas.brandOverride || { enabled: false, accent: '#7C3AED', brandName: '' };
   const [brandNameDraft, setBrandNameDraft] = useState(brand.brandName || '');
   useEffect(() => setBrandNameDraft(brand.brandName || ''), [brand.brandName]);
+
+  const dials: FilmDials = {
+    clock: project.brief?.dials?.clock || 'voice',
+    continuity: project.brief?.dials?.continuity || 'chaptered',
+    register: project.brief?.dials?.register || 'editorial',
+    textPolicy: project.brief?.dials?.textPolicy || 'in-world',
+  };
+
+  const [thesisDraft, setThesisDraft] = useState(project.brief?.thesis || '');
+  const [takeawayDraft, setTakeawayDraft] = useState(project.brief?.endingTakeaway || '');
+  const [metaphorDraft, setMetaphorDraft] = useState(project.brief?.coreMetaphor || '');
+  const [mustIncDraft, setMustIncDraft] = useState((project.brief?.mustInclude || []).join(', '));
+  const [mustAvoidDraft, setMustAvoidDraft] = useState((project.brief?.mustAvoid || []).join(', '));
+  useEffect(() => {
+    setThesisDraft(project.brief?.thesis || '');
+    setTakeawayDraft(project.brief?.endingTakeaway || '');
+    setMetaphorDraft(project.brief?.coreMetaphor || '');
+    setMustIncDraft((project.brief?.mustInclude || []).join(', '));
+    setMustAvoidDraft((project.brief?.mustAvoid || []).join(', '));
+  }, [project.brief?.thesis, project.brief?.endingTakeaway, project.brief?.coreMetaphor, project.brief?.mustInclude, project.brief?.mustAvoid]);
+
+  const [cloneName, setCloneName] = useState('参考克隆风格');
+  const styleRefInput = useRef<HTMLInputElement>(null);
+
+  const [holdStart, setHoldStart] = useState(300);
+  const [holdEnd, setHoldEnd] = useState(1400);
+  const [holdReason, setHoldReason] = useState('关键结果可读停顿');
+
+  const [telMode, setTelMode] = useState<'zoom-and-ramp' | 'zoom-only' | 'cut-idle'>('zoom-and-ramp');
+  const [telScale, setTelScale] = useState(1.65);
+  const [telIdleSec, setTelIdleSec] = useState(2.4);
+  const [telRate, setTelRate] = useState(3.0);
 
   const patchDirector = (patch: any) => studio.edit((p) => { p.director = normalizeDirector({ ...p.director, ...patch }); return p; });
   const changeScene = (patch: any) => studio.edit((p) => { const current = p.tracks.visual.find((c) => c.id === scene?.id); if (current) Object.assign(current, patch); return p; });
@@ -110,11 +146,55 @@ export function PropsPanel() {
     brandOverride: { ...brand, ...patch },
   });
 
+  const splitTerms = (value: string) => value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+
+  const handleStyleCloneUpload = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const chosen = Array.from(files).slice(0, 4);
+    const images = await Promise.all(chosen.map((file) => new Promise<{ name: string; dataUrl: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ name: file.name, dataUrl: String(reader.result) });
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    })));
+    await studio.action('clone_style', { images, name: cloneName.trim() || '参考克隆风格' });
+    studio.set({ notice: `已从 ${images.length} 张参考图克隆并应用新风格` });
+  };
+
+  const updateDesignedHolds = (nextHolds: DesignedHold[]) => {
+    if (!scene) return;
+    studio.action('set_script_blocks', {
+      merge: true,
+      blocks: [{
+        ...(linkedBlock || {}),
+        id: linkedBlock?.id || `blk_${scene.id}`,
+        sceneId: scene.id,
+        text: linkedBlock?.text || '',
+        designedHolds: nextHolds,
+      }],
+    });
+  };
+
   return <aside className="props-panel"><header><strong>{scene ? sceneLabel(scene) : camera ? '镜头缩放' : webcam ? '摄像头造型' : audio ? '音频属性' : cue ? '字幕内容' : '全局美学'}</strong>{selection ? <button className="text-button" onClick={() => studio.set({ selection: null })}>全局</button> : <Icon name="settings" size={15}/>}</header><div className="props-scroll">
     {scene ? <><section><div className="property-heading"><h3>{scene.type === 'capture-step' ? '实操步骤' : scene.type === 'code-scene' ? '视觉场景' : '连续录像'}</h3><span>{scene.type === 'capture-step' ? scene.kind : scene.skillId || ''}</span></div><TextEdit label="场景名称" value={sceneLabel(scene)} onCommit={(label) => changeScene({ label })}/>
-      {scene.type === 'capture-step' ? <Range label="放大倍率" value={scene.scale || 1.65} min={1} max={2.6} suffix="×" onCommit={(scale) => changeScene({ scale })}/> : <button className="secondary full" onClick={() => setEditing(true)}><Icon name="code" size={15}/>编辑场景内容</button>}
+      {scene.type === 'capture-step' ? <Range label="放大倍率" value={scene.scale || 1.65} min={1} max={2.6} suffix="×" onCommit={(scale) => changeScene({ scale })}/> : scene.type === 'code-scene' ? <button className="secondary full" onClick={() => setEditing(true)}><Icon name="code" size={15}/>编辑场景内容</button> : null}
       <div className="parallel-actions"><button className="secondary" onClick={() => { const index = project.tracks.visual.findIndex((item) => item.id === scene.id); studio.edit((p) => reorderVisualScene(p as any, scene.id, Math.max(0, index - 1)) as any); }}>前移</button><button className="secondary" onClick={() => { const index = project.tracks.visual.findIndex((item) => item.id === scene.id); studio.edit((p) => reorderVisualScene(p as any, scene.id, Math.min(p.tracks.visual.length - 1, index + 1)) as any); }}>后移</button></div>
     </section>
+    {scene.type === 'video-clip' && scene.eventsSrc ? <section>
+      <div className="property-heading"><h3>操作遥测智能剪辑</h3><span>{scene.speedRamps?.length || 0} 段加速</span></div>
+      <Field label="剪辑策略"><select value={telMode} onChange={(e) => setTelMode(e.target.value as any)}>
+        <option value="zoom-and-ramp">点击聚焦缩放 + 空白段加速</option>
+        <option value="zoom-only">仅生成聚焦缩放镜头</option>
+        <option value="cut-idle">聚焦缩放 + 自动裁掉空白段</option>
+      </select></Field>
+      <Range label="聚焦倍率" value={telScale} min={1.2} max={2.2} step={0.05} suffix="×" onCommit={setTelScale}/>
+      <Range label="空白判定阈值" value={telIdleSec} min={1.2} max={6} step={0.2} suffix="s" onCommit={setTelIdleSec}/>
+      <Range label="空白加速倍率" value={telRate} min={1.5} max={5} step={0.25} suffix="×" onCommit={setTelRate}/>
+      <button className="primary full" disabled={Boolean(busy)} onClick={() => studio.action('plan_telemetry', { sceneId: scene.id, mode: telMode, defaultScale: telScale, idleThresholdMs: Math.round(telIdleSec * 1000), idleRate: telRate })}><Icon name="spark" size={14}/>生成聚焦缩放与加速</button>
+      {scene.speedRamps?.length ? <div className="capture-tabs" style={{ marginTop: 8 }}>
+        {scene.speedRamps.map((r) => <span key={r.id} className="v12-pill">{(r.startMs / 1000).toFixed(1)}–{(r.endMs / 1000).toFixed(1)}s · {r.rate}×</span>)}
+      </div> : null}
+    </section> : null}
     {scene.type === 'code-scene' && (scene.captureRefs?.length || project.captures?.length) ? <CapturesPanel preferredCaptureId={scene.captureRefs?.[0]} /> : null}
     <section><h3>镜头底色与节奏</h3>
       <Field label="底色轮转"><select value={scene.groundVariant || 'auto'} onChange={(e) => changeScene({ groundVariant: e.target.value })}>
@@ -132,6 +212,21 @@ export function PropsPanel() {
         <option value="outro">收尾呼吸 (Outro)</option>
       </select></Field>
       <Range label="J-cut 提前进声" value={scene.audioLeadMs || 0} min={0} max={450} step={10} suffix="ms" onCommit={(audioLeadMs) => changeScene({ audioLeadMs })}/>
+      <details className="region-editor" style={{ marginTop: 8 }}>
+        <summary>可读停留区间 ({linkedBlock?.designedHolds?.length || 0})</summary>
+        {(linkedBlock?.designedHolds || []).map((h, i) => (
+          <div key={`${h.startMs}-${h.endMs}-${i}`} className="region-row">
+            <span>{h.startMs}–{h.endMs}ms{h.reason ? ` · ${h.reason}` : ''}</span>
+            <button type="button" className="text-button danger-text" onClick={() => updateDesignedHolds((linkedBlock?.designedHolds || []).filter((_, idx) => idx !== i))}>移除</button>
+          </div>
+        ))}
+        <div className="parallel-actions">
+          <input type="number" min={0} step={100} aria-label="停留开始(ms)" value={holdStart} onChange={(e) => setHoldStart(Number(e.target.value))}/>
+          <input type="number" min={100} step={100} aria-label="停留结束(ms)" value={holdEnd} onChange={(e) => setHoldEnd(Number(e.target.value))}/>
+        </div>
+        <input style={{ marginTop: 6 }} value={holdReason} placeholder="停留理由" onChange={(e) => setHoldReason(e.target.value)}/>
+        <button type="button" className="secondary full" style={{ marginTop: 6 }} disabled={holdEnd <= holdStart} onClick={() => updateDesignedHolds([...(linkedBlock?.designedHolds || []), { startMs: holdStart, endMs: holdEnd, reason: holdReason.trim() || undefined }])}>添加停留区间</button>
+      </details>
     </section>
     <section><h3>切场转场</h3><Field label="转场效果"><select value={scene.transition?.type || 'cut'} onChange={(event) => { const type = event.target.value as any; changeScene({ transition: type === 'cut' ? { type: 'cut', durationMs: 0, sfx: 'none' } : { type, durationMs: scene.transition?.durationMs || 440, easing: scene.transition?.easing || 'smooth', sfx: scene.transition?.sfx || 'auto' } }); }}>{TRANSITION_OPTIONS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></Field>{scene.transition?.type && scene.transition.type !== 'cut' ? <><Range label="转场时长" value={scene.transition.durationMs || 440} min={80} max={1200} step={20} suffix="ms" onCommit={(durationMs) => changeScene({ transition: { ...scene.transition, durationMs } })}/><Field label="切场音效"><select value={scene.transition.sfx || 'auto'} onChange={(event) => changeScene({ transition: { ...scene.transition, sfx: event.target.value } })}>{SFX_OPTIONS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></Field></> : null}</section>
     {scene.input ? <section><h3>打字回放</h3><TextEdit label={scene.input.masked ? '已保护的输入' : '输入文字'} value={scene.input.typedText} disabled={scene.input.masked} onCommit={(typedText) => studio.action('update_input_step', { stepId: scene.id, typedText })}/><Segmented label="打字模式" value={scene.input.renderMode} options={[{ id: 'style-typewriter', label: '样式打字机' }, ...(scene.input.microFrames?.length ? [{ id: 'micro-clip', label: '局部微帧' }] : [])]} onChange={(renderMode) => studio.action('update_input_step', { stepId: scene.id, renderMode })}/><Range label="每字间隔" value={scene.input.charDelayMs} min={12} max={400} step={1} suffix="ms" onCommit={(charDelayMs) => studio.action('update_input_step', { stepId: scene.id, charDelayMs })}/></section> : null}
@@ -142,8 +237,41 @@ export function PropsPanel() {
     {audio ? <section><h3>{selection?.track === 'bgm' ? '背景音乐' : '解说与录音'}</h3><Range label="音量" min={0} max={1} value={audio.volume ?? audio.baseVolume ?? 1} onCommit={(volume) => studio.edit((p) => { const target = p.tracks.audio[selection!.track as 'voiceovers' | 'bgm'].find((item) => item.id === audio.id)!; if (selection?.track === 'bgm') target.baseVolume = volume; else target.volume = volume; return p; })}/>{selection?.track === 'bgm' ? <Range label="人声闪避" value={audio.duckingDb ?? -14} min={-40} max={0} step={1} suffix="dB" onCommit={(duckingDb) => studio.action('set_bgm_and_sfx', { duckingDb })}/> : <button className="secondary full" onClick={() => studio.job('asr', { trackId: audio.id, removeSilence: true }).catch(studio.error)}>生成字幕并去气口</button>}</section> : null}
     {cue ? <section><h3>字幕文本</h3><TextEdit label="这一句字幕" value={cue.text} onCommit={(text) => studio.edit((p) => { const target = p.tracks.captions.find((item) => item.id === cue.id)!; target.text = text; const words = [...new Intl.Segmenter('zh-CN', { granularity: 'word' }).segment(text)].filter((item) => item.isWordLike); target.words = words.map((item, index) => ({ word: item.segment, startMs: target.startMs + (target.endMs - target.startMs) * index / words.length, endMs: target.startMs + (target.endMs - target.startMs) * (index + 1) / words.length })); return p; })}/></section> : null}
     {!selection ? <>
-      <section><h3>目标受众 (Checkpoint 0)</h3>
-        <Segmented label="目标受众" value={project.brief?.audience || 'general-public'} options={[{ id: 'general-public', label: '零基础大众' }, { id: 'tech-curious', label: '科技爱好者' }, { id: 'engineer', label: '专业工程师' }]} onChange={(audience) => studio.action('plan_story_brief', { audience })}/>
+      <section><h3>目标受众 & 拍片四旋钮 (V12)</h3>
+        <Segmented label="目标受众" value={project.brief?.audience || 'general-public'} options={[{ id: 'general-public', label: '零基础大众' }, { id: 'tech-curious', label: '科技爱好者' }, { id: 'engineer', label: '专业工程师' }]} onChange={(audience) => studio.action('update_brief_dials', { audience })}/>
+        <div className="dials-grid" style={{ marginTop: 12 }}>
+          <Field label="节奏时钟 (Clock)"><select value={dials.clock} onChange={(e) => studio.action('update_brief_dials', { dials: { ...dials, clock: e.target.value } })}>
+            <option value="voice">Voice (语音驱动)</option>
+            <option value="music">Music (节拍驱动)</option>
+            <option value="reads">Reads (静态可读呼吸)</option>
+          </select></Field>
+          <Field label="视觉连续性 (Continuity)"><select value={dials.continuity} onChange={(e) => studio.action('update_brief_dials', { dials: { ...dials, continuity: e.target.value } })}>
+            <option value="chaptered">Chaptered (章节分段)</option>
+            <option value="one-shape">One-Shape (主图连续演化)</option>
+            <option value="journey">Journey (路径推进)</option>
+            <option value="morph-chain">Morph-Chain (变形连贯)</option>
+            <option value="cut-on-beat">Cut-on-Beat (踩拍硬切)</option>
+          </select></Field>
+          <Field label="动效质感 (Register)"><select value={dials.register} onChange={(e) => studio.action('update_brief_dials', { dials: { ...dials, register: e.target.value } })}>
+            <option value="editorial">Editorial (社论克制)</option>
+            <option value="clean">Clean (精简产品)</option>
+            <option value="handmade">Handmade (手绘/双拍)</option>
+            <option value="kinetic">Kinetic (高能动态)</option>
+          </select></Field>
+          <Field label="画面文字策略 (Text Policy)"><select value={dials.textPolicy} onChange={(e) => studio.action('update_brief_dials', { dials: { ...dials, textPolicy: e.target.value } })}>
+            <option value="in-world">In-World (随场景语义)</option>
+            <option value="hero">Hero (大标题主导)</option>
+            <option value="none">None (零画内冗余字)</option>
+          </select></Field>
+        </div>
+        <details className="region-editor" style={{ marginTop: 6 }}>
+          <summary>叙事防漂移锚点 (Thesis / Takeaway)</summary>
+          <Field label="核心论点 (Thesis)"><input value={thesisDraft} placeholder="一句话说明本片唯一核心结论" onChange={(e) => setThesisDraft(e.target.value)} onBlur={() => studio.action('update_brief_dials', { thesis: thesisDraft })}/></Field>
+          <Field label="结尾带走结论 (Takeaway)"><input value={takeawayDraft} placeholder="观众看完后记住的一条原则" onChange={(e) => setTakeawayDraft(e.target.value)} onBlur={() => studio.action('update_brief_dials', { endingTakeaway: takeawayDraft })}/></Field>
+          <Field label="物理隐喻 (Core Metaphor)"><input value={metaphorDraft} placeholder="例如：护照 vs 居留证" onChange={(e) => setMetaphorDraft(e.target.value)} onBlur={() => studio.action('update_brief_dials', { coreMetaphor: metaphorDraft })}/></Field>
+          <Field label="必讲关键词 (逗号分隔)"><input value={mustIncDraft} placeholder="词1, 词2" onChange={(e) => setMustIncDraft(e.target.value)} onBlur={() => studio.action('update_brief_dials', { mustInclude: splitTerms(mustIncDraft) })}/></Field>
+          <Field label="禁用偏题词 (逗号分隔)"><input value={mustAvoidDraft} placeholder="避坑词1, 避坑词2" onChange={(e) => setMustAvoidDraft(e.target.value)} onBlur={() => studio.action('update_brief_dials', { mustAvoid: splitTerms(mustAvoidDraft) })}/></Field>
+        </details>
       </section>
       <CapturesPanel/>
       <section><h3>风格体系 (Style Skills)</h3>
@@ -163,6 +291,12 @@ export function PropsPanel() {
             </button>;
           })}
         </div>
+        <details className="region-editor" style={{ marginTop: 10 }}>
+          <summary>从参考图克隆风格 (Style Clone)</summary>
+          <Field label="新风格名称"><input value={cloneName} placeholder="例如：电影纸感暖琥珀" onChange={(e) => setCloneName(e.target.value)}/></Field>
+          <button type="button" className="secondary full" disabled={Boolean(busy)} onClick={() => styleRefInput.current?.click()}><Icon name="image" size={14}/>上传 1–4 张参考图并克隆</button>
+          <input ref={styleRefInput} hidden multiple type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { handleStyleCloneUpload(e.target.files).catch(studio.error); e.target.value = ''; }}/>
+        </details>
         <details className="region-editor" style={{ marginTop: 10 }}>
           <summary>品牌覆写 (Brand Override)</summary>
           <label className="toggle"><span>启用品牌覆写</span><input type="checkbox" checked={Boolean(brand.enabled)} onChange={(e) => applyBrand({ enabled: e.target.checked })}/></label>

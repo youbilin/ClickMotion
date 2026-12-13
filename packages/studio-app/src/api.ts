@@ -1,4 +1,4 @@
-import type { Runtime, Project, ProjectRow, VisualSkill, StyleSkill, BgmTrack, BridgeEvent, RenderJob, DoctorReport } from './types';
+import type { Runtime, Project, ProjectRow, VisualSkill, StyleSkill, BgmTrack, BridgeEvent, RenderJob, DoctorReport, ScriptAuditReport, DeliveredQaReport } from './types';
 export class BridgeApi {
   runtime: Runtime | null = null;
   get baseUrl() { if (!this.runtime) throw new Error('请先连接本机工作台。'); return `http://127.0.0.1:${this.runtime.port}`; }
@@ -34,7 +34,12 @@ export class BridgeApi {
   skills() { return this.request<{ skills: VisualSkill[] }>('/v1/skills'); }
   styles() { return this.request<{ styles: StyleSkill[] }>('/v1/assets/styles'); }
   auditScene(projectId: string, sceneId: string) { return this.request<{ ok: boolean; issues: any[]; metrics: any; contactSheetDataUrl: string | null }>(`/v1/projects/${projectId}/audit-scene?sceneId=${encodeURIComponent(sceneId)}`); }
-  auditAudio(projectId: string) { return this.request<{ ok: boolean; integratedLufs: number; truePeakDbtp: number; voiceToBgmSnrDb: number | null; warnings: any[]; errors: any[]; spectrogramDataUrl: string | null }>(`/v1/projects/${projectId}/audit-audio`); }
+  auditAudio(projectId: string) { return this.request<{ ok: boolean; integratedLufs: number; truePeakDbtp: number; voiceToBgmSnrDb: number | null; metrics?: { dynamics?: any }; warnings: any[]; errors: any[]; spectrogramDataUrl: string | null }>(`/v1/projects/${projectId}/audit-audio`); }
+  syncStageSession(sessionId: string) { return this.request<{ ok: boolean; revision: number; durationMs: number }>(`/v1/stage-sessions/${encodeURIComponent(sessionId)}/sync`, { method: 'POST', body: '{}' }); }
+  scriptAudit(projectId: string) { return this.request<ScriptAuditReport>(`/v1/projects/${projectId}/script-audit`); }
+  snapshot(projectId: string) { return this.request<{ markdown: string; stats: any }>(`/v1/projects/${projectId}/snapshot`); }
+  deliveredQa(projectId: string, run = false) { return this.request<DeliveredQaReport>(`/v1/projects/${projectId}/delivered-qa${run ? '?run=1' : ''}`); }
+  reviewPrompt(projectId: string) { return this.request<{ prompt: string; openCount: number }>(`/v1/projects/${projectId}/review-prompt`); }
   bgmTracks() { return this.request<{ tracks: BgmTrack[] }>('/v1/bgm'); }
   bgmAudioPath(id: string) { return `/v1/bgm/${encodeURIComponent(id)}/audio`; }
   async importBgmToLibrary(file: File) {

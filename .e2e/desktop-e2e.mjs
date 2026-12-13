@@ -11,7 +11,7 @@ import { stepFrameAssets } from '../packages/core/frame-assets.js';
 
 if (process.platform !== 'win32') throw new Error('Desktop E2E requires Windows');
 const root = new URL('../', import.meta.url);
-const exe = process.env.CLICKVIDEO_E2E_EXECUTABLE || fileURLToPath(new URL('apps/desktop/src-tauri/target/release/clickdemo-desktop.exe', root));
+const exe = process.env.CLICKVIDEO_E2E_EXECUTABLE || fileURLToPath(new URL('apps/desktop/src-tauri/target/release/clickvideo-desktop.exe', root));
 const dir = await mkdtemp(join(tmpdir(), 'clickvideo-e2e-'));
 const fixtureReady = join(dir, 'fixture-ready.json');
 const bundlePath = join(dir, 'desktop-round-trip.clickdemo.json');

@@ -69,8 +69,8 @@ Launch the desktop app (`npm run desktop:dev`) or serve Studio 2.0 via Engine Br
 
 ## 4. Chrome MV3 Extension
 
-1. Run `node scripts/build-ext.mjs` (outputs unpacked extension to `dist/ext/`).
-2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `dist/ext/`.
+1. Run `node scripts/build-ext.mjs` (outputs unpacked extension to `apps/extension/dist-unpacked/`).
+2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `apps/extension/dist-unpacked/`.
 3. Press `Alt+Shift+R` or click the extension icon to record any tab, redact private info locally, export a single-file interactive HTML tour, or pair with Studio Desktop.
 
 ---

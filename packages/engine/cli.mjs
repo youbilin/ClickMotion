@@ -12,6 +12,7 @@ import { selectBestCoverFrames, composeCover } from './cover-engine/index.mjs';
 import { planCoverAssets } from './ai-router/image.mjs';
 import { autoRecorder } from './auto-recorder/index.mjs';
 import { transcribeAudioTrack } from './ai-router/asr.mjs';
+import { runDoctor } from './doctor.mjs';
 
 const [command = 'help', ...args] = process.argv.slice(2);
 try {
@@ -39,7 +40,7 @@ try {
     case 'add-scene': result = addPresetScene(args[0], { skillId: args[1], props: JSON.parse(readFileSync(args[2], 'utf8')) }); break;
     case 'keyframes': result = await renderSceneKeyframes(args[0], { sceneId: args[1] === '--force' ? undefined : args[1], force: args.includes('--force') }); result.images = result.images.map(({ bytes, ...image }) => image); break;
     case 'render': {
-      const renderOpts = { force: args.includes('--force'), outputPath: args[1] && !args[1].startsWith('--') ? args[1] : undefined };
+      const renderOpts = { force: args.includes('--force'), noCache: args.includes('--no-cache'), outputPath: args[1] && !args[1].startsWith('--') ? args[1] : undefined };
       for (let i = 1; i < args.length; i += 1) {
         if (args[i] === '--preset' && args[i + 1]) renderOpts.preset = args[++i];
         else if (args[i] === '--encoder' && args[i + 1]) renderOpts.encoder = args[++i];
@@ -60,7 +61,8 @@ try {
       break;
     }
     case 'transcribe': result = await transcribeAudioTrack(args[0], args[1] ? JSON.parse(readFileSync(args[1], 'utf8')) : {}); break;
-    default: result = { commands: ['presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId] [mode]', 'gate-status projectDir', 'capture-web projectDir spec.json', 'plan projectDir plan.json', 'preview projectDir [opts.json]', 'voice projectDir voice.json [configDir]', 'audit projectDir [opts.json]', 'release projectDir [opts.json]', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force]'] };
+    case 'doctor': result = await runDoctor({ configDir: args[0] || undefined, projectPath: args[1] || undefined }); break;
+    default: result = { commands: ['presets [configDir]', 'configure patch.json [configDir]', 'set-secret secretRef [configDir] (credential on stdin)', 'create projectDir [title] [genreId] [mode]', 'gate-status projectDir', 'capture-web projectDir spec.json', 'plan projectDir plan.json', 'preview projectDir [opts.json]', 'voice projectDir voice.json [configDir]', 'audit projectDir [opts.json]', 'release projectDir [opts.json]', 'skills', 'add-scene projectDir skillId props.json', 'keyframes projectDir [sceneId] [--force]', 'tts projectDir [configDir]', 'mix-audio projectDir [output.wav]', 'mux-audio video.mp4 audio.wav output.mp4', 'render projectDir [output.mp4] [--force] [--no-cache]', 'doctor [configDir] [projectDir]'] };
   }
   console.log(JSON.stringify(result, (key, value) => key === 'previewBytes' ? undefined : value, 2));
 } catch (error) { console.error(JSON.stringify({ error: error.message })); process.exitCode = 1; }

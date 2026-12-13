@@ -261,6 +261,8 @@ export async function streamlinedRelease(projectPath, options = {}) {
       encoder: options.encoder,
       workers: options.workers,
       pipeline: options.pipeline,
+      noCache: options.noCache,
+      cache: options.cache,
       signal: options.signal,
       configDir: options.configDir,
       onProgress: options.onProgress,

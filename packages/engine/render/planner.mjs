@@ -44,12 +44,18 @@ export function isSkiaScene(scene) {
 
 /**
  * Splits frames [0, frameCount) into contiguous Fast Track (Skia) and DOM Track (Chromium)
- * segments, then subdivides long DOM segments when parallel workers are beneficial.
+ * segments, optionally isolating scene/transition boundaries for deterministic segment caching,
+ * then subdivides long DOM segments when parallel workers are beneficial.
  */
-export function planRenderSegments(project, timeline, { fps, frameCount, pipeline = 'auto', maxWorkers = 2, preset = 'master' }) {
+export function planRenderSegments(
+  project,
+  timeline,
+  { fps, frameCount, pipeline = 'auto', maxWorkers = 2, preset = 'master', cacheSegments = false },
+) {
   if (pipeline === 'chromium') {
+    const allIndices = (project.tracks?.visual || []).map((_, idx) => idx);
     return {
-      segments: [{ index: 0, track: 'dom', startFrame: 0, endFrame: frameCount }],
+      segments: [{ index: 0, track: 'dom', startFrame: 0, endFrame: frameCount, sceneIndices: allIndices }],
       mode: 'chromium',
       workerCount: 1,
     };
@@ -65,11 +71,22 @@ export function planRenderSegments(project, timeline, { fps, frameCount, pipelin
       : null;
     const advancedTransition = Boolean(state.sceneTransition?.active && !SKIA_NATIVE_TRANSITIONS.has(state.sceneTransition.type));
     const track = !advancedTransition && isSkiaScene(visual) && (!prevVisual || isSkiaScene(prevVisual)) ? 'skia' : 'dom';
+    const group = cacheSegments
+      ? (state.sceneTransition?.active ? `tx:${state.sceneTransition.prevSceneIndex}->${state.sceneIndex}` : `sc:${state.sceneIndex}`)
+      : null;
     const last = rawSegments.at(-1);
-    if (last && last.track === track) {
+    if (last && last.track === track && (!cacheSegments || last.group === group)) {
       last.endFrame = frame + 1;
+      last.sceneIndicesSet.add(state.sceneIndex);
+      if (state.sceneTransition?.active && state.sceneTransition.prevSceneIndex >= 0) {
+        last.sceneIndicesSet.add(state.sceneTransition.prevSceneIndex);
+      }
     } else {
-      rawSegments.push({ track, startFrame: frame, endFrame: frame + 1 });
+      const sceneIndicesSet = new Set([state.sceneIndex]);
+      if (state.sceneTransition?.active && state.sceneTransition.prevSceneIndex >= 0) {
+        sceneIndicesSet.add(state.sceneTransition.prevSceneIndex);
+      }
+      rawSegments.push({ track, group, startFrame: frame, endFrame: frame + 1, sceneIndicesSet });
     }
   }
 
@@ -83,14 +100,29 @@ export function planRenderSegments(project, timeline, { fps, frameCount, pipelin
   const segments = [];
   for (const seg of rawSegments) {
     const span = seg.endFrame - seg.startFrame;
+    const sceneIndices = [...seg.sceneIndicesSet].sort((a, b) => a - b);
     if (seg.track === 'dom' && effectiveMaxWorkers > 1 && span >= minFramesPerWorker * 2) {
       const parts = Math.min(effectiveMaxWorkers, Math.max(2, Math.floor(span / minFramesPerWorker)));
       const chunk = Math.ceil(span / parts);
       for (let cursor = seg.startFrame; cursor < seg.endFrame; cursor += chunk) {
-        segments.push({ index: segments.length, track: 'dom', startFrame: cursor, endFrame: Math.min(seg.endFrame, cursor + chunk) });
+        segments.push({
+          index: segments.length,
+          track: 'dom',
+          startFrame: cursor,
+          endFrame: Math.min(seg.endFrame, cursor + chunk),
+          sceneIndices,
+          ...(seg.group ? { group: seg.group } : {}),
+        });
       }
     } else {
-      segments.push({ index: segments.length, ...seg });
+      segments.push({
+        index: segments.length,
+        track: seg.track,
+        startFrame: seg.startFrame,
+        endFrame: seg.endFrame,
+        sceneIndices,
+        ...(seg.group ? { group: seg.group } : {}),
+      });
     }
   }
 

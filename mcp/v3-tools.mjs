@@ -32,6 +32,7 @@ import { generateSceneArt, listArtAssets } from '../packages/engine/art-pipeline
 import { import3dAsset, list3dAssets } from '../packages/engine/models-3d-library.mjs';
 import { renderBlenderShot } from '../packages/engine/render/blender-runner.mjs';
 import { bridgeRequest, readRuntime } from '../packages/engine/bridge/client.mjs';
+import { runDoctor } from '../packages/engine/doctor.mjs';
 import { mediaResult, recorderFor } from './v2-tools.mjs';
 
 const string = { type: 'string' };
@@ -59,9 +60,9 @@ function v3Tool(name, description, properties = {}, required = [], annotations =
 export const V3_TOOLS = [
   v3Tool(
     'project_inspect',
-    'Inspect workspaces, projects, diagnostics, catalogs (presets, Qwen-Audio-3.1 voices, styles, visual skills, BGM, art, 3D models), or manage checkpoints.',
+    'Inspect workspaces, projects, environment doctor diagnostics, catalogs (presets, Qwen-Audio-3.1 voices, styles, visual skills, BGM, art, 3D models), or manage checkpoints.',
     {
-      action: enumeration(['list', 'project', 'diagnose', 'catalog', 'checkpoint_create', 'checkpoint_restore']),
+      action: enumeration(['list', 'project', 'diagnose', 'doctor', 'catalog', 'checkpoint_create', 'checkpoint_restore']),
       dir: string,
       catalog: enumeration(['all', 'presets', 'styles', 'style_guide', 'visual_skills', 'bgm', 'art', 'models_3d']),
       styleId: string,
@@ -166,6 +167,7 @@ export const V3_TOOLS = [
       renderHash: string,
       withCover: boolean,
       coverOptions: object,
+      noCache: boolean,
     },
     ['projectPath'],
   ),
@@ -371,6 +373,7 @@ export const V3_TOOLS = [
       workers: { type: 'integer', minimum: 1, maximum: 4 },
       pipeline: enumeration(['auto', 'chromium']),
       force: boolean,
+      noCache: boolean,
       privacyReviewed: boolean,
       lang: enumeration(['zh', 'en']),
       mode: enumeration(['full', 'embed']),
@@ -423,6 +426,7 @@ export async function handleV3Tool(name, args = {}, context = {}) {
       const action = args.action || (path ? 'project' : 'list');
       if (action === 'list') return callLegacy('list_projects', { dir: args.dir });
       if (action === 'diagnose') return callLegacy('diagnose_demo', { projectPath: path });
+      if (action === 'doctor') return textResult(await runDoctor({ configDir, projectPath: path || undefined }));
       if (action === 'checkpoint_create') return textResult(createCheckpoint(path, args.label));
       if (action === 'checkpoint_restore') {
         const restored = restoreCheckpoint(path, args.checkpointId, options);
@@ -684,6 +688,7 @@ export async function handleV3Tool(name, args = {}, context = {}) {
             fps: args.fps,
             width: args.width,
             height: args.height,
+            noCache: args.noCache,
             render: args.render !== false,
             confirmed: args.confirmed,
             note: args.note,
@@ -883,6 +888,7 @@ export async function handleV3Tool(name, args = {}, context = {}) {
       const { renderVideo } = await import('../packages/engine/render/stage-composer.mjs');
       return textResult(await renderVideo(path, {
         ...options,
+        noCache: args.noCache,
         fps: args.fps ? Number(args.fps) : undefined,
         ...(args.outputPath ? { outputPath: resolvePath(args.outputPath) } : {}),
       }));

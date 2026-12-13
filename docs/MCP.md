@@ -32,7 +32,7 @@ Pass `--legacy-tools` (or set `CLICKVIDEO_LEGACY_TOOLS=1`) only if a legacy clie
 
 | Tool | What it does |
 |------|--------------|
-| `project_inspect` | List projects, inspect workspace timeline/captures/gates, run `diagnose` diagnostics, inspect catalogs (`presets`, `ttsCatalog`, `styles`, `style_guide`, `visual_skills`, `bgm`, `art`, `models_3d`), or create/restore checkpoints |
+| `project_inspect` | List projects, inspect workspace timeline/captures/gates, run `diagnose` diagnostics or `doctor` environment onboarding checks, inspect catalogs (`presets`, `ttsCatalog`, `styles`, `style_guide`, `visual_skills`, `bgm`, `art`, `models_3d`), or create/restore checkpoints |
 | `project_configure` | Create/initialize a project (`mode: "streamlined" | "strict" | "draft"`) and configure style preset, `brandOverride`, `aspectRatio`, director styles (`cursor`, `highlight`, `motion`, `caption`, `callout`, `backdrop`, `titleCards`), `score`/BGM/SFX, camera clusters, webcam layout, or step edits in one call |
 | `production_plan` | Read-only request analysis (`proposal`, `materials`, `directions`), `creativeDecision` updates, story brief preview/submit, or storyboard drafting/review from `bindings` |
 | `production_gate` | Check gate status, run `audit` QA probes, submit or approve/reject streamlined checkpoints (`checkpoint: "plan" | "preview" | "release"`) or strict gates (`gate: "G0".."G8"`) |

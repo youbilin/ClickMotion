@@ -15,6 +15,7 @@ import { outputTimeForSource } from '../../core/time-edits.js';
 import { renderProjectWithCards } from '../../core/render-project.js';
 import { EncoderRuntimeError, resolveEncoder, videoCodecArgs } from './hw-encoder.mjs';
 import { planRenderSegments, resolveRenderConfig } from './planner.mjs';
+import { commitCachedSegment, computeSegmentCacheKey, lookupCachedSegment, renderCacheDir } from './segment-cache.mjs';
 import { renderSkiaSegment } from './skia-renderer.mjs';
 import { renderDomSegment, runWithConcurrency } from './dom-workers.mjs';
 import { resolveProjectStyle } from '../style-resolver.mjs';
@@ -772,12 +773,20 @@ export async function renderVideo(projectPath, options = {}) {
     : await mixProjectAudio({ project: safe.session, projectDir: original.projectDir }, { ...options, durationMs, outputPath: undefined, includeSamples: true });
   const energy = mix ? energyEnvelope(mix.samples) : [];
 
-  const plan = planRenderSegments(safe.session, safeTimeline, { fps, frameCount, pipeline, maxWorkers, preset });
+  const cacheEnabled = options.cache !== false && options.noCache !== true && pipeline !== 'chromium' && Boolean(original.projectDir);
+  const plan = planRenderSegments(safe.session, safeTimeline, {
+    fps,
+    frameCount,
+    pipeline,
+    maxWorkers,
+    preset,
+    cacheSegments: cacheEnabled,
+  });
   const resolvedStyle = resolveProjectStyle(safe.session, { configDir: options.configDir });
   let activeEncoder = await resolveEncoder(options.encoder, { ffmpeg, signal: options.signal });
-  const hasDom = plan.segments.some((seg) => seg.track === 'dom');
   let host = null;
   let blockedRequests = [];
+  let cacheStats = { enabled: cacheEnabled, hits: 0, misses: 0, totalSegments: plan.segments.length };
 
   async function executePipeline(encoderName) {
     const segTemps = [];
@@ -785,6 +794,7 @@ export async function renderVideo(projectPath, options = {}) {
     let lastReported = 0;
     const attemptStart = Date.now();
     const localBlocked = [];
+    const runCacheStats = { enabled: cacheEnabled, hits: 0, misses: 0, totalSegments: plan.segments.length };
 
     const report = (segIndex, done) => {
       doneBySeg[segIndex] = done;
@@ -804,7 +814,7 @@ export async function renderVideo(projectPath, options = {}) {
     };
 
     try {
-      if (plan.segments.length === 1) {
+      if (plan.segments.length === 1 && !cacheEnabled) {
         const seg = plan.segments[0];
         if (seg.track === 'skia') {
           await renderSkiaSegment({
@@ -855,21 +865,74 @@ export async function renderVideo(projectPath, options = {}) {
           });
           localBlocked.push(...res.blockedRequests);
         }
-        return localBlocked;
+        return { blockedRequests: localBlocked, cache: runCacheStats };
       }
 
-      if (hasDom && !host) {
+      const gpuAccelerated = isGpuRenderEnabled(options);
+      const segmentPaths = new Array(plan.segments.length);
+      const skiaMisses = [];
+      const domMisses = [];
+      const cacheMetaByIndex = new Map();
+
+      if (cacheEnabled) {
+        mkdirSync(renderCacheDir(original.projectDir), { recursive: true });
+      }
+
+      for (const seg of plan.segments) {
+        if (cacheEnabled) {
+          const key = computeSegmentCacheKey({
+            project: safe.session,
+            timeline: safeTimeline,
+            projectDir: original.projectDir,
+            safeFrames: safe.frames,
+            segment: seg,
+            frameCount,
+            fps,
+            width,
+            height,
+            encoder: encoderName,
+            preset,
+            watermark: production.watermark,
+            style: resolvedStyle,
+            energy,
+            beatGrid: mix?.beatGrid || null,
+            gpuAccelerated,
+          });
+          const hit = lookupCachedSegment(original.projectDir, key);
+          if (hit) {
+            segmentPaths[seg.index] = hit;
+            runCacheStats.hits += 1;
+            report(seg.index, seg.endFrame - seg.startFrame);
+            if (options.signal?.aborted) throw new Error('Render cancelled.');
+            continue;
+          }
+          runCacheStats.misses += 1;
+          const tempPath = join(renderCacheDir(original.projectDir), `.tmp_${randomUUID().slice(0, 8)}_${seg.index}.mp4`);
+          segTemps.push(tempPath);
+          segmentPaths[seg.index] = tempPath;
+          cacheMetaByIndex.set(seg.index, { key, tempPath });
+        } else {
+          const file = join(dirname(outputPath), `.seg_${randomUUID().slice(0, 8)}_${seg.index}.mp4`);
+          segTemps.push(file);
+          segmentPaths[seg.index] = file;
+        }
+        if (seg.track === 'skia') skiaMisses.push(seg);
+        else domMisses.push(seg);
+      }
+
+      if (domMisses.length > 0 && !host) {
         host = await createAssetHost({ ...original, project: safe.session, configDir: options.configDir }, safe.frames);
       }
 
-      const segmentPaths = plan.segments.map((seg) => {
-        const file = join(dirname(outputPath), `.seg_${randomUUID().slice(0, 8)}_${seg.index}.mp4`);
-        segTemps.push(file);
-        return file;
-      });
+      const commitSegmentIfCached = (segIndex) => {
+        const meta = cacheMetaByIndex.get(segIndex);
+        if (!meta) return;
+        const committed = commitCachedSegment(original.projectDir, meta.key, meta.tempPath);
+        segmentPaths[segIndex] = committed;
+        const tmpIdx = segTemps.indexOf(meta.tempPath);
+        if (tmpIdx >= 0) segTemps.splice(tmpIdx, 1);
+      };
 
-      const skiaSegments = plan.segments.filter((s) => s.track === 'skia');
-      const domSegments = plan.segments.filter((s) => s.track === 'dom');
       const groupController = new AbortController();
       const onOuterAbort = () => groupController.abort();
       options.signal?.addEventListener('abort', onOuterAbort, { once: true });
@@ -877,7 +940,7 @@ export async function renderVideo(projectPath, options = {}) {
 
       try {
         const runSkia = async () => {
-          for (const seg of skiaSegments) {
+          for (const seg of skiaMisses) {
             if (groupController.signal.aborted) throw new Error('Render cancelled.');
             await renderSkiaSegment({
               project: safe.session,
@@ -899,38 +962,43 @@ export async function renderVideo(projectPath, options = {}) {
               signal: groupController.signal,
               onFrame: (done) => report(seg.index, done),
             });
+            commitSegmentIfCached(seg.index);
           }
         };
 
         const runDom = async () => {
-          if (!domSegments.length) return;
+          if (!domMisses.length) return;
           const results = await runWithConcurrency(
-            domSegments,
+            domMisses,
             plan.workerCount,
-            async (seg, _idx, workerSignal) => renderDomSegment({
-              host,
-              project: safe.session,
-              timeline: safeTimeline,
-              watermark: production.watermark,
-              safeFrames: safe.frames,
-              startFrame: seg.startFrame,
-              endFrame: seg.endFrame,
-              fps,
-              width,
-              height,
-              outputPath: segmentPaths[seg.index],
-              audioPath: null,
-              encoder: encoderName,
-              preset,
-              ffmpeg,
-              segment: true,
-              energy,
-              runtimeMeta: { style: resolvedStyle, music: mix?.beatGrid || null, renderTier: preset === 'draft' ? 'draft' : 'master', gpuAccelerated: isGpuRenderEnabled(options) },
-              frameTimeoutMs: options.frameTimeoutMs || (plan.workerCount > 1 ? 5000 : 2000),
-              browserOptions: options,
-              signal: workerSignal,
-              onFrame: (done) => report(seg.index, done),
-            }),
+            async (seg, _idx, workerSignal) => {
+              const res = await renderDomSegment({
+                host,
+                project: safe.session,
+                timeline: safeTimeline,
+                watermark: production.watermark,
+                safeFrames: safe.frames,
+                startFrame: seg.startFrame,
+                endFrame: seg.endFrame,
+                fps,
+                width,
+                height,
+                outputPath: segmentPaths[seg.index],
+                audioPath: null,
+                encoder: encoderName,
+                preset,
+                ffmpeg,
+                segment: true,
+                energy,
+                runtimeMeta: { style: resolvedStyle, music: mix?.beatGrid || null, renderTier: preset === 'draft' ? 'draft' : 'master', gpuAccelerated },
+                frameTimeoutMs: options.frameTimeoutMs || (plan.workerCount > 1 ? 5000 : 2000),
+                browserOptions: options,
+                signal: workerSignal,
+                onFrame: (done) => report(seg.index, done),
+              });
+              commitSegmentIfCached(seg.index);
+              return res;
+            },
             groupController.signal,
           );
           for (const res of results) if (res?.blockedRequests) localBlocked.push(...res.blockedRequests);
@@ -950,7 +1018,7 @@ export async function renderVideo(projectPath, options = {}) {
       await concatSegments(segmentPaths, mix?.outputPath || null, temporary, {
         ffmpeg, fps, width, height, encoder: encoderName, preset, signal: options.signal,
       });
-      return localBlocked;
+      return { blockedRequests: localBlocked, cache: runCacheStats };
     } finally {
       for (const file of segTemps) removeIfExists(file);
     }
@@ -958,7 +1026,7 @@ export async function renderVideo(projectPath, options = {}) {
 
   try {
     try {
-      blockedRequests = await executePipeline(activeEncoder);
+      ({ blockedRequests, cache: cacheStats } = await executePipeline(activeEncoder));
     } catch (error) {
       if (activeEncoder !== 'libx264' && error instanceof EncoderRuntimeError && !options.signal?.aborted) {
         const failedEncoder = activeEncoder;
@@ -975,7 +1043,7 @@ export async function renderVideo(projectPath, options = {}) {
           encoder: activeEncoder,
           preset,
         });
-        blockedRequests = await executePipeline(activeEncoder);
+        ({ blockedRequests, cache: cacheStats } = await executePipeline(activeEncoder));
       } else {
         throw error;
       }
@@ -1004,6 +1072,7 @@ export async function renderVideo(projectPath, options = {}) {
       encoder: activeEncoder,
       preset,
       segments: plan.segments.length,
+      cache: cacheStats,
     };
   } finally {
     if (host) await host.close().catch(() => {});

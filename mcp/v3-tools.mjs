@@ -13,6 +13,10 @@ import {
   normalizeScoreConfig,
 } from '../packages/core/model.js';
 import { applyDirectorPatch, ASPECT_RATIOS, normalizeDirector, resolveAspectViewport } from '../packages/core/director.js';
+import { normalizeTimeCuts, toggleTimeCut } from '../packages/core/time-edits.js';
+import { buildProjectSnapshotMarkdown } from '../packages/engine/project-snapshot.mjs';
+import { addReviewNote, deleteReviewNote, formatReviewNotesPrompt, listReviewNotes, resolveReviewNote } from '../packages/engine/review-notes.mjs';
+import { applyTelemetryPlan } from '../packages/engine/telemetry-planner.mjs';
 import { readProject, writeProject, createCheckpoint, restoreCheckpoint } from '../packages/engine/workspace.mjs';
 import { readUserConfig, getUserPresets } from '../packages/engine/config/index.mjs';
 import { getDashScopeVoiceCatalog } from '../packages/engine/ai-router/dashscope-voices.mjs';
@@ -61,11 +65,14 @@ function v3Tool(name, description, properties = {}, required = [], annotations =
 export const V3_TOOLS = [
   v3Tool(
     'project_inspect',
-    'Inspect workspaces, projects, environment doctor diagnostics, catalogs (presets, Qwen-Audio-3.1 voices, styles, visual skills, BGM, art, 3D models), or manage checkpoints.',
+    'Inspect workspaces, projects, compact context snapshots, human review notes, environment doctor diagnostics, catalogs (presets, Qwen-Audio-3.1 voices, styles, visual skills, BGM, art, 3D models), or manage checkpoints.',
     {
-      action: enumeration(['list', 'project', 'diagnose', 'doctor', 'catalog', 'checkpoint_create', 'checkpoint_restore']),
+      action: enumeration(['list', 'project', 'snapshot', 'review_notes', 'diagnose', 'doctor', 'catalog', 'checkpoint_create', 'checkpoint_restore']),
       dir: string,
       catalog: enumeration(['all', 'presets', 'styles', 'style_guide', 'visual_skills', 'bgm', 'art', 'models_3d']),
+      status: enumeration(['all', 'open', 'resolved']),
+      includeScriptAudit: boolean,
+      includePrompt: boolean,
       styleId: string,
       label: string,
       checkpointId: string,
@@ -119,6 +126,11 @@ export const V3_TOOLS = [
       reorderStep: object,
       inputStep: object,
       redaction: object,
+      telemetryPlan: object,
+      transcriptCuts: object,
+      reviewNote: object,
+      resolveReviewNoteId: string,
+      deleteReviewNoteId: string,
     },
     [],
   ),
@@ -445,6 +457,27 @@ export async function handleV3Tool(name, args = {}, context = {}) {
     case 'project_inspect': {
       const action = args.action || (path ? 'project' : 'list');
       if (action === 'list') return callLegacy('list_projects', { dir: args.dir });
+      if (action === 'snapshot') {
+        if (!path) throw new Error('projectPath is required for action="snapshot".');
+        const snap = buildProjectSnapshotMarkdown(path, {
+          includeScriptAudit: args.includeScriptAudit !== false,
+          writeFile: true,
+        });
+        return textResult({ ok: true, ...snap });
+      }
+      if (action === 'review_notes') {
+        if (!path) throw new Error('projectPath is required for action="review_notes".');
+        const listed = listReviewNotes(path, { status: args.status || 'all' });
+        const result = { ok: true, ...listed };
+        if (args.includePrompt !== false) {
+          const { project } = readProject(path);
+          result.prompt = formatReviewNotesPrompt(project, {
+            projectPath: path,
+            onlyOpen: (args.status || 'open') !== 'all',
+          });
+        }
+        return textResult(result);
+      }
       if (action === 'diagnose') return callLegacy('diagnose_demo', { projectPath: path });
       if (action === 'doctor') return textResult(await runDoctor({ configDir, projectPath: path || undefined }));
       if (action === 'checkpoint_create') return textResult(createCheckpoint(path, args.label));
@@ -664,6 +697,81 @@ export async function handleV3Tool(name, args = {}, context = {}) {
         rev = readProject(dir).project.revision;
         applied.push('redaction');
       }
+      let telemetrySummary = null;
+      if (args.telemetryPlan && typeof args.telemetryPlan === 'object') {
+        const res = applyTelemetryPlan(dir, {
+          ...args.telemetryPlan,
+          expectedRevision: rev,
+          updatedBy: 'mcp',
+        });
+        rev = res.project.revision;
+        telemetrySummary = {
+          sceneId: res.sceneId,
+          cameraBlocksAdded: res.cameraBlocksAdded,
+          speedRamps: res.speedRamps,
+          idleCuts: res.idleCuts,
+          eventCount: res.eventCount,
+        };
+        applied.push('telemetryPlan');
+      }
+      if (args.transcriptCuts) {
+        curInfo = readProject(dir);
+        const p = curInfo.project;
+        let nextCuts = p.director?.timelineCuts || [];
+        if (Array.isArray(args.transcriptCuts)) {
+          nextCuts = normalizeTimeCuts(args.transcriptCuts);
+        } else if (args.transcriptCuts.clear === true || args.transcriptCuts.mode === 'clear') {
+          nextCuts = args.transcriptCuts.onlyTranscript === false
+            ? []
+            : nextCuts.filter((c) => c.reason !== 'transcript');
+        } else if (
+          args.transcriptCuts.mode === 'toggle'
+          || (Number.isFinite(Number(args.transcriptCuts.startMs)) && Number.isFinite(Number(args.transcriptCuts.endMs)))
+        ) {
+          nextCuts = toggleTimeCut(
+            nextCuts,
+            args.transcriptCuts.startMs,
+            args.transcriptCuts.endMs,
+            args.transcriptCuts.reason || 'transcript',
+          );
+        } else if (Array.isArray(args.transcriptCuts.cuts)) {
+          nextCuts = normalizeTimeCuts(args.transcriptCuts.cuts);
+        }
+        const saved = writeProject(dir, createProject({
+          ...p,
+          director: normalizeDirector({ ...(p.director || {}), timelineCuts: nextCuts }, { stageStyle: p.stageStyle }),
+        }), { expectedRevision: rev, updatedBy: 'mcp' });
+        rev = saved.revision;
+        applied.push('transcriptCuts');
+      }
+      let reviewNoteResult = null;
+      if (args.reviewNote && typeof args.reviewNote === 'object') {
+        const res = addReviewNote(dir, args.reviewNote, {
+          expectedRevision: rev,
+          updatedBy: args.reviewNote.author || 'mcp',
+        });
+        rev = res.revision;
+        reviewNoteResult = res.note;
+        applied.push('reviewNote');
+      }
+      if (args.resolveReviewNoteId) {
+        const res = resolveReviewNote(dir, args.resolveReviewNoteId, {
+          resolved: true,
+          expectedRevision: rev,
+          updatedBy: 'mcp',
+        });
+        rev = res.revision;
+        reviewNoteResult = res.note;
+        applied.push('resolveReviewNote');
+      }
+      if (args.deleteReviewNoteId) {
+        const res = deleteReviewNote(dir, args.deleteReviewNoteId, {
+          expectedRevision: rev,
+          updatedBy: 'mcp',
+        });
+        rev = res.revision;
+        applied.push('deleteReviewNote');
+      }
 
       const finalProject = readProject(dir).project;
       return textResult({
@@ -676,6 +784,10 @@ export async function handleV3Tool(name, args = {}, context = {}) {
         theme: finalProject.canvas.theme,
         dials: finalProject.brief?.dials || null,
         capturesCount: (finalProject.captures || []).length,
+        timelineCutsCount: (finalProject.director?.timelineCuts || []).length,
+        openReviewNotes: (finalProject.reviewNotes || []).filter((n) => n.status !== 'resolved').length,
+        ...(telemetrySummary ? { telemetryPlan: telemetrySummary } : {}),
+        ...(reviewNoteResult ? { reviewNote: reviewNoteResult } : {}),
         applied,
       });
     }

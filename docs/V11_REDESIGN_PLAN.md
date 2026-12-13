@@ -1,6 +1,6 @@
 # ClickVideo V11 Architecture Redesign Plan — Anti-Drift Scripts, Per-Film Dials & Craft Engine
 
-**Status:** Executing M0 -> M5 on `main`  
+**Status:** Completed M0 -> M5 on `main` (`1907a35`, `e56c3d2`, `9268124`, `5a59a4e`, `7f18d87`, plus M5 MCP/Skills sync)  
 **Scope:** Structural redesign replacing rigid one-size-fits-all constraints and house-template sameness with principled script anti-drift governance, dial-coupled timelines, true delivered-pixel/audio QA, studio motion physics, cross-scene shape continuity, reference-to-style cloning, and one-take voice retiming — while keeping **zero root npm dependencies**, **12 MCP v3 tools**, **9 built-in styles**, and **5 modular ClickVideo Agent Skills**.
 
 ---
@@ -40,7 +40,7 @@ Distilled from our V10 real-world production runs and six open-source Claude Opu
 ## 3. Milestones & Architecture Contracts
 
 ### M0 — V11 Redesign Blueprint
-- Deliverable: [`docs/V11_REDESIGN_PLAN.md`](file:///D:/Desktop/github-project/click-demo-ext/docs/V11_REDESIGN_PLAN.md) committed and pushed to `origin/main`.
+- Deliverable: [`docs/V11_REDESIGN_PLAN.md`](V11_REDESIGN_PLAN.md) (`1907a35`) committed and pushed to `origin/main`.
 
 ### M1 — Script Anti-Drift Governance, Per-Film Dials & `preflightHash` Root Fix
 - **Brief V11 Schema** (`packages/core/model.js`, preserved in `normalizeBrief()` & `briefArtifact()`):
@@ -54,14 +54,14 @@ Distilled from our V10 real-world production runs and six open-source Claude Opu
   - Exempts explicitly declared `designedHold` / `designedHolds` intervals from artificial freeze penalties (`M-MOT-02` / `M-MOT-03`).
 - **`preflightHash` Root Fix** (`packages/engine/production.mjs`):
   - Normalize `redactMetadata(scene.props)` before computing `sceneFingerprint()` so public IPv4/URL redaction never desynchronizes disk hashes.
-- **Verification**: `tests/v11-script-dials.test.mjs` + V6/V8/V9/V10 regressions + `npm run check` -> commit & push.
+- **Verification (`e56c3d2`)**: `tests/v11-script-dials.test.mjs` + V6/V8/V9/V10 regressions + `npm run check` passed.
 
 ### M2 — True-Pixel Delivered Video QA & Audio Dynamics Envelope
 - **Delivered MP4 Pixel Auditor** (`packages/engine/render/pixel-qa.mjs`):
   - Generates `hook_sheet.png` (0–3s muted feed readability across `[0, 0.5, 1.0, 1.5, 2.2, 3.0]s`), `phone_360_sheet.png` (360px mobile-width legibility strip sampled strictly inside each scene, never on cut boundaries), scans for blank frame 0, unexpected black frames, single-frame luminance/MAE flashes, and unplanned freezes outside `designedHolds`, and emits clean `critic_pack.json`.
 - **Audio Dynamics Envelope Analyzer** (`packages/engine/render/audio-audit.mjs`):
   - Adds sliding 100ms RMS envelope metrics: `loudest100msMs`, `nonVoicePeakMs`, detected `silenceSpans` (`>= 400ms`), `hasPreHeroBreath`, and `dynamicSpreadDb` exposed on `auditProjectAudio().metrics.dynamics`.
-- **Verification**: `tests/v11-pixel-audio-qa.test.mjs` + audio tests + `npm run check` -> commit & push.
+- **Verification (`9268124`)**: `tests/v11-pixel-audio-qa.test.mjs` + audio tests + `npm run check` passed.
 
 ### M3 — Motion Craft Physics, Subframe Motion Blur, Clip/Remux Fast Iteration & 20s HTML Sample Player
 - **Studio Choreography Primitives** (`packages/scene-runtime/kit/choreo.js`):
@@ -71,7 +71,7 @@ Distilled from our V10 real-world production runs and six open-source Claude Opu
   - `clipRange: [startMs, endMs]` slice rendering and `remuxAudio()` (`-c:v copy` instant audio replacement).
 - **Portable 20s HTML Sample Player** (`packages/engine/render/sample-player.mjs`):
   - Exports zero-absolute-path portable HTML directory with scrubber, `?t=` freeze-frame query param, playback speed toggle, keyboard shortcuts, and preloaded local assets.
-- **Verification**: `tests/v11-motion-blur-sample.test.mjs` + cache/craft tests + `npm run check` -> commit & push.
+- **Verification (`5a59a4e`)**: `tests/v11-motion-blur-sample.test.mjs` + cache/craft tests + `npm run check` passed.
 
 ### M4 — Cross-Scene `shape-morph`, Reference-to-Style Cloning, One-Take Voice `split-take` & Publish Pack
 - **`shape-morph` Continuity Transition & Theme-Faithful `iris`** (`packages/core/model.js`, `packages/scene-runtime/stage.js`, `packages/visual-skills/genres/*/genre.json`):
@@ -82,9 +82,9 @@ Distilled from our V10 real-world production runs and six open-source Claude Opu
   - Matches a single read-aloud recording against `script.blocks` keeping only the **final clean take** of each sentence (`splitVoiceTakeToBlocks`, `applySplitTakeToProject`) and re-aligns timeline scenes cleanly.
 - **Publishing Package** (`packages/engine/render/deliverables.mjs`):
   - `exportPublishPack()` outputs `captions.srt`, `chapters.txt`, and `publish.md`.
-- **Verification**: `tests/v11-continuity-clone-publish.test.mjs` + style/bridge tests + `npm run check` -> commit & push.
+- **Verification (`7f18d87`)**: `tests/v11-continuity-clone-publish.test.mjs` + style/bridge tests (12/12) + `npm run check` passed.
 
 ### M5 — MCP v3 Sync, Agent Skills Overhaul, Cross-Agent Sync & Full Regression
 - Extend existing 12 MCP tools (`mcp/v3-tools.mjs`) with V11 actions/parameters (`dials`, `referenceImages`, `auditScript`, `motionBlurSamples`, `clipRange`, `deliveredQa`, `split_take`, `delivered_qa`, `style_compare`, `sample_html`, `remux_audio`, `publish_pack`).
 - Rewrite all 5 canonical `packages/visual-skills/skills/clickvideo-*/SKILL.md` guides and sync across `.claude`, `.codex`, `.gemini`, and `.agents` via `node scripts/install-skills.mjs`.
-- Update `docs/MCP.md` and `docs/UPGRADE_STATUS.md`, run the complete test suite (`npm run test` + `npm run check`), and push to `origin/main`.
+- Update `docs/MCP.md`, `docs/UPGRADE_STATUS.md`, and `tests/v11-mcp-sync.test.mjs`, verify full `npm run test` + `npm run check`, and sync M5 to `origin/main`.

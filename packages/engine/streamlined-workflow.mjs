@@ -277,6 +277,9 @@ export async function streamlinedRelease(projectPath, options = {}) {
       pipeline: options.pipeline,
       noCache: options.noCache,
       cache: options.cache,
+      ...(options.motionBlurSamples !== undefined ? { motionBlurSamples: options.motionBlurSamples } : {}),
+      ...(options.shutterAngle !== undefined ? { shutterAngle: options.shutterAngle } : {}),
+      ...(Array.isArray(options.clipRange) ? { clipRange: options.clipRange } : {}),
       signal: options.signal,
       configDir: options.configDir,
       onProgress: options.onProgress,
@@ -321,12 +324,28 @@ export async function streamlinedRelease(projectPath, options = {}) {
     status = gateStatus(projectPath);
   }
 
+  let deliveredQa = null;
+  if (options.deliveredQa === true && render?.outputPath) {
+    const { runDeliveredVideoQa } = await import('./render/pixel-qa.mjs');
+    const { project } = readProject(projectPath);
+    const qaPixel = await runDeliveredVideoQa(render.outputPath, { project, signal: options.signal });
+    deliveredQa = {
+      ok: qaPixel.ok,
+      issues: qaPixel.issues,
+      metrics: qaPixel.metrics,
+      hookSheetPath: qaPixel.hookSheetPath,
+      phoneSheetPath: qaPixel.phoneSheetPath,
+      criticPackPath: qaPixel.criticPackPath,
+    };
+  }
+
   return {
     checkpoint: 'release',
     stage: status.gates.G8.status === 'released' ? 'released' : 'G8',
     ok: status.gates.G8.status === 'released' || status.gates.G8.status === 'machine-passed',
     qa: { passed: qa.report.passed, summary: qa.report.summary, contactSheets: qa.contactSheets, errors: qa.errors },
     render,
+    ...(deliveredQa ? { deliveredQa } : {}),
     ...(cover ? { cover } : {}),
     status,
     revision: status.revision,

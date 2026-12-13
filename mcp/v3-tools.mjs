@@ -9,6 +9,7 @@ import {
   TRANSITION_SFX,
   TRANSITION_TYPES,
   createProject,
+  normalizeBrief,
   normalizeScoreConfig,
 } from '../packages/core/model.js';
 import { applyDirectorPatch, ASPECT_RATIOS, normalizeDirector, resolveAspectViewport } from '../packages/core/director.js';
@@ -88,6 +89,10 @@ export const V3_TOOLS = [
       canvas: object,
       styleId: string,
       brandOverride: object,
+      dials: object,
+      referenceImages: { type: 'array', maxItems: 4, items: string },
+      cloneStyleId: string,
+      cloneStyleName: string,
       syncScenes: boolean,
       syncCapture: boolean,
       syncScore: boolean,
@@ -130,6 +135,7 @@ export const V3_TOOLS = [
       brief: object,
       bindings: { type: 'array', maxItems: 400, items: object },
       storyboard: object,
+      auditScript: boolean,
     },
     [],
   ),
@@ -168,6 +174,10 @@ export const V3_TOOLS = [
       withCover: boolean,
       coverOptions: object,
       noCache: boolean,
+      motionBlurSamples: { type: 'integer', minimum: 1, maximum: 8 },
+      shutterAngle: number(0, 360),
+      clipRange: { type: 'array', minItems: 2, maxItems: 2, items: number(0, 1800000) },
+      deliveredQa: boolean,
     },
     ['projectPath'],
   ),
@@ -293,9 +303,9 @@ export const V3_TOOLS = [
   ),
   v3Tool(
     'voice_produce',
-    'Set script blocks + multi-character cast and synthesize voiceovers (with word captions & timeline alignment), transcribe audio tracks, or control desktop teleprompter dubbing.',
+    'Set script blocks + multi-character cast and synthesize voiceovers (with word captions & timeline alignment), split a one-take recording across blocks (`split_take`), transcribe audio tracks, or control desktop teleprompter dubbing.',
     {
-      action: enumeration(['script', 'synthesize', 'transcribe', 'teleprompter']),
+      action: enumeration(['script', 'synthesize', 'transcribe', 'teleprompter', 'split_take']),
       blocks: { type: 'array', maxItems: 400, items: object },
       cast: { type: 'array', maxItems: 40, items: object },
       merge: boolean,
@@ -323,6 +333,7 @@ export const V3_TOOLS = [
       scriptAwareCorrection: boolean,
       removeSilence: boolean,
       removeRetakes: boolean,
+      transcriptWords: { type: 'array', items: object },
       language: string,
       autoDownload: boolean,
       teleprompterAction: enumeration(['set', 'launch', 'status']),
@@ -335,9 +346,9 @@ export const V3_TOOLS = [
   ),
   v3Tool(
     'inspect_visuals',
-    'Inspect multimodal visual/audio outputs: keyframes, step screenshot, shot review, motion contact sheet, transition strip, audio spectrogram audit, or v5 cold-read audit.',
+    'Inspect multimodal visual/audio outputs: keyframes, step screenshot, shot review, motion contact sheet, transition strip, audio spectrogram audit, cold-read audit, delivered MP4 pixel QA (`delivered_qa`), or reference style comparison (`style_compare`).',
     {
-      kind: enumeration(['keyframes', 'step', 'shot_review', 'motion_audit', 'transition_strip', 'audio_audit', 'cold_read']),
+      kind: enumeration(['keyframes', 'step', 'shot_review', 'motion_audit', 'transition_strip', 'audio_audit', 'cold_read', 'delivered_qa', 'style_compare']),
       sceneId: string,
       shotId: string,
       stepIndex: integer,
@@ -353,15 +364,19 @@ export const V3_TOOLS = [
       spectrogram: boolean,
       privacyReviewed: boolean,
       force: boolean,
+      videoPath: string,
+      referenceImagePath: string,
+      generatedImagePath: string,
+      outputPath: string,
     },
     ['projectPath'],
     { readOnly: true },
   ),
   v3Tool(
     'render_deliverable',
-    'Render final/draft MP4 video, rough cut, capture preview, self-contained interactive HTML, or Remotion/FFmpeg asset bundle.',
+    'Render final/draft MP4 video (with optional clipRange & motionBlurSamples), rough cut, capture preview, interactive HTML, portable 20s HTML sample player (`sample_html`), stream-copy audio remux (`remux_audio`), publish sidecars (`publish_pack`), or Remotion asset bundle.',
     {
-      target: enumeration(['video', 'rough_cut', 'capture_preview', 'html', 'remotion']),
+      target: enumeration(['video', 'rough_cut', 'capture_preview', 'html', 'remotion', 'sample_html', 'remux_audio', 'publish_pack']),
       outputPath: string,
       outputDir: string,
       preset: enumeration(['draft', 'master']),
@@ -382,6 +397,11 @@ export const V3_TOOLS = [
       guided: boolean,
       theme: enumeration(['auto', 'dark', 'light']),
       hideFooter: boolean,
+      clipRange: { type: 'array', minItems: 2, maxItems: 2, items: number(0, 1800000) },
+      motionBlurSamples: { type: 'integer', minimum: 1, maximum: 8 },
+      shutterAngle: number(0, 360),
+      videoPath: string,
+      durationLimitMs: number(1000, 1800000),
     },
     ['projectPath'],
   ),
@@ -512,7 +532,22 @@ export async function handleV3Tool(name, args = {}, context = {}) {
       let curInfo = readProject(dir);
       let rev = curInfo.project.revision;
 
-      if (args.styleId) {
+      let clonedStyleId = null;
+      if (Array.isArray(args.referenceImages) && args.referenceImages.length) {
+        const { cloneStyleFromReferences } = await import('../packages/engine/style-clone.mjs');
+        const cloned = await cloneStyleFromReferences(args.referenceImages.map((p) => resolvePath(p)), {
+          styleId: args.cloneStyleId || args.styleId || 'cloned-ref',
+          name: args.cloneStyleName || null,
+          configDir,
+          applyToProjectPath: dir,
+        });
+        clonedStyleId = cloned.styleId;
+        rev = readProject(dir).project.revision;
+        applied.push('clone_style');
+      }
+
+      if (args.styleId && args.styleId !== clonedStyleId) {
+        curInfo = readProject(dir);
         const { project: next } = applyStylePresetToProject(curInfo.project, {
           styleId: args.styleId,
           brandOverride: args.brandOverride,
@@ -525,6 +560,18 @@ export async function handleV3Tool(name, args = {}, context = {}) {
         const saved = writeProject(dir, next, { expectedRevision: rev, updatedBy: 'mcp' });
         rev = saved.revision;
         applied.push('style');
+      }
+
+      if (args.dials && typeof args.dials === 'object') {
+        curInfo = readProject(dir);
+        const p = curInfo.project;
+        p.brief = normalizeBrief({
+          ...(p.brief || {}),
+          dials: { ...(p.brief?.dials || {}), ...args.dials },
+        });
+        const saved = writeProject(dir, createProject(p), { expectedRevision: rev, updatedBy: 'mcp' });
+        rev = saved.revision;
+        applied.push('dials');
       }
 
       const directorMerge = {
@@ -627,6 +674,7 @@ export async function handleV3Tool(name, args = {}, context = {}) {
         production: finalProject.production,
         canvas: finalProject.canvas,
         theme: finalProject.canvas.theme,
+        dials: finalProject.brief?.dials || null,
         capturesCount: (finalProject.captures || []).length,
         applied,
       });
@@ -636,6 +684,15 @@ export async function handleV3Tool(name, args = {}, context = {}) {
       if (args.request != null && !path) return textResult(planRequest(args));
       if (!path) throw new Error('projectPath is required unless planning a new request.');
       if (args.creativeDecision) return textResult(updateCreativeDecision(path, { ...args.creativeDecision, expectedRevision: args.expectedRevision }));
+      if (args.auditScript === true) {
+        const { auditScriptGovernance } = await import('../packages/engine/script-audit.mjs');
+        const { project } = readProject(path);
+        return textResult(auditScriptGovernance({
+          brief: project.brief,
+          script: project.script,
+          storyboard: args.storyboard || null,
+        }));
+      }
       if (args.brief) return textResult(await planStoryBrief(path, args.brief, options));
       return textResult(planStoryboard(planningInputs(path, options), { bindings: args.bindings, storyboard: args.storyboard }));
     }
@@ -690,6 +747,10 @@ export async function handleV3Tool(name, args = {}, context = {}) {
             height: args.height,
             noCache: args.noCache,
             render: args.render !== false,
+            ...(args.motionBlurSamples !== undefined ? { motionBlurSamples: Number(args.motionBlurSamples) } : {}),
+            ...(args.shutterAngle !== undefined ? { shutterAngle: Number(args.shutterAngle) } : {}),
+            ...(Array.isArray(args.clipRange) ? { clipRange: args.clipRange } : {}),
+            ...(args.deliveredQa !== undefined ? { deliveredQa: Boolean(args.deliveredQa) } : {}),
             confirmed: args.confirmed,
             note: args.note,
             renderHash: args.renderHash,
@@ -809,6 +870,16 @@ export async function handleV3Tool(name, args = {}, context = {}) {
 
     case 'voice_produce': {
       const action = args.action || (args.audioPath || args.subtitlePath || args.subtitles ? 'transcribe' : args.teleprompterAction ? 'teleprompter' : 'script');
+      if (action === 'split_take') {
+        if (!args.audioPath) throw new Error('audioPath is required for voice_produce action="split_take".');
+        const { applySplitTakeToProject } = await import('../packages/engine/ai-router/split-take.mjs');
+        return textResult(await applySplitTakeToProject(path, {
+          audioPath: resolvePath(args.audioPath),
+          transcriptWords: args.transcriptWords,
+          alignTimeline: args.alignTimeline !== false,
+          signal,
+        }));
+      }
       if (action === 'transcribe') {
         const { transcribeAudioTrack } = await import('../packages/engine/ai-router/asr.mjs');
         return textResult(await transcribeAudioTrack(path, {
@@ -875,6 +946,40 @@ export async function handleV3Tool(name, args = {}, context = {}) {
         const { coldReadAudit } = await import('../packages/engine/render/stage-composer.mjs');
         return mediaResult(await coldReadAudit(path, { ...options, ...(args.outputDir ? { outputDir: resolvePath(args.outputDir) } : {}) }), textResult);
       }
+      if (kind === 'delivered_qa') {
+        const { runDeliveredVideoQa } = await import('../packages/engine/render/pixel-qa.mjs');
+        const { project } = readProject(path);
+        const targetVideo = args.videoPath ? resolvePath(args.videoPath) : project.production?.render?.outputPath;
+        if (!targetVideo) throw new Error('videoPath is required for inspect_visuals kind="delivered_qa" (or render a release video first).');
+        const qaRes = await runDeliveredVideoQa(targetVideo, {
+          project,
+          ...(args.outputDir ? { outputDir: resolvePath(args.outputDir) } : {}),
+          signal,
+        });
+        return mediaResult({
+          ...qaRes,
+          images: [
+            ...(qaRes.hookSheetBytes ? [{ label: 'hook_sheet', mimeType: 'image/png', bytes: qaRes.hookSheetBytes }] : []),
+            ...(qaRes.phoneSheetBytes ? [{ label: 'phone_360_sheet', mimeType: 'image/png', bytes: qaRes.phoneSheetBytes }] : []),
+          ],
+        }, textResult);
+      }
+      if (kind === 'style_compare') {
+        if (!args.referenceImagePath || !args.generatedImagePath) {
+          throw new Error('referenceImagePath and generatedImagePath are required for inspect_visuals kind="style_compare".');
+        }
+        const { renderStyleCompareSheet } = await import('../packages/engine/style-clone.mjs');
+        const res = await renderStyleCompareSheet(
+          resolvePath(args.referenceImagePath),
+          resolvePath(args.generatedImagePath),
+          args.outputPath ? resolvePath(args.outputPath) : join(path, 'exports', 'style-compare.png'),
+        );
+        return mediaResult({
+          outputPath: res.outputPath,
+          style: res.style,
+          images: [{ label: 'style_compare', mimeType: 'image/png', bytes: res.bytes }],
+        }, textResult);
+      }
       const { renderSceneKeyframes } = await import('../packages/engine/render/stage-composer.mjs');
       return mediaResult(await renderSceneKeyframes(path, { ...options, ...(args.outputDir ? { outputDir: resolvePath(args.outputDir) } : {}) }), textResult);
     }
@@ -885,11 +990,38 @@ export async function handleV3Tool(name, args = {}, context = {}) {
       if (target === 'remotion') return callLegacy('export_remotion_assets', { ...args, projectPath: path });
       if (target === 'rough_cut') return textResult(await renderRoughCut(path, options));
       if (target === 'capture_preview') return textResult(await renderCapturePreview(path, options));
+      if (target === 'sample_html') {
+        const { exportStageSamplePlayer } = await import('../packages/engine/render/sample-player.mjs');
+        return textResult(await exportStageSamplePlayer(path, {
+          ...(args.outputDir ? { outputDir: resolvePath(args.outputDir) } : {}),
+          ...(args.durationLimitMs !== undefined ? { durationLimitMs: Number(args.durationLimitMs) } : {}),
+        }));
+      }
+      if (target === 'remux_audio') {
+        if (!args.videoPath) throw new Error('videoPath is required for render_deliverable target="remux_audio".');
+        const { remuxAudio } = await import('../packages/engine/render/stage-composer.mjs');
+        return textResult(await remuxAudio(
+          resolvePath(args.videoPath),
+          path,
+          args.outputPath ? resolvePath(args.outputPath) : undefined,
+          { signal },
+        ));
+      }
+      if (target === 'publish_pack') {
+        const { exportPublishPack } = await import('../packages/engine/render/deliverables.mjs');
+        return textResult(await exportPublishPack(path, {
+          videoPath: args.videoPath ? resolvePath(args.videoPath) : null,
+          outputDir: args.outputDir ? resolvePath(args.outputDir) : null,
+        }));
+      }
       const { renderVideo } = await import('../packages/engine/render/stage-composer.mjs');
       return textResult(await renderVideo(path, {
         ...options,
         noCache: args.noCache,
         fps: args.fps ? Number(args.fps) : undefined,
+        ...(Array.isArray(args.clipRange) ? { clipRange: args.clipRange } : {}),
+        ...(args.motionBlurSamples !== undefined ? { motionBlurSamples: Number(args.motionBlurSamples) } : {}),
+        ...(args.shutterAngle !== undefined ? { shutterAngle: Number(args.shutterAngle) } : {}),
         ...(args.outputPath ? { outputPath: resolvePath(args.outputPath) } : {}),
       }));
     }

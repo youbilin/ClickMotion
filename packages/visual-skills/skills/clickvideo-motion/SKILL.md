@@ -1,45 +1,39 @@
 ---
 name: clickvideo-motion
-description: ClickVideo Precision 2D/3D Motion Engineering — visual blueprints (shot.design + lookdev.json), hybrid real-browser + animated mechanism explainers (cv/web-stage), procedural PBR Three.js (cv/stage-3d, cv/craft-3d), 6-pass Canvas2D (cv/kit), on-demand geo/3D modeling (cv/carto, cv/models-3d), and Look-Dev critique.
+description: ClickVideo V11 Motion Engineering — register-coupled physics (springSum, onTwos, childLag, anticipationCurve, shapeMorphProgress), intentional designedHolds, shape-morph continuity transitions, deterministic subframe motion blur, clipRange fast renders, and borderless cv/web-stage hybrids.
 ---
 
-# ClickVideo Precision 2D/3D & Hybrid Web Motion Engineering
+# ClickVideo Precision Motion & Hybrid Web Engineering (V11)
 
-Every authored scene (`code-scene`) must feel like a cohesive motion studio frame: layered typography, volumetric depth, continuous purposeful animation, and zero generic slideware.
+Every shot must move like studio choreography anchored to the project's **register** and **continuity** dial — never artificial constant wobble, never unmotivated static slides, and never hardcoded blue gradients overriding the style palette.
 
-## 1. Authoring Real-Web + Mechanism Hybrids (`cv/web-stage`)
+## 1. Register Physics & Craft Primitives (`cv/kit`)
 
-When a shot carries `captureRefs: ['<id>']` (from `web_capture` semantic packs), **never redraw fake UI screenshots manually**. Use one of the 5 parametric V10 interactive presets (`web-interactive-tour`, `web-split-mechanism`, `web-evidence-cards`, `chaos-to-order-hook`, `code-diff-spotlight`) for 80% of standard beats, or import `cv/web-stage` alongside `cv/kit` for bespoke custom scenes:
+Use `cv/kit` deterministic physics helpers inside pure `seek(timeMs)` functions:
+- **`registerPhysics(register)` / `REGISTER_PHYSICS`**: Match spring stiffness/damping & hold rhythm cleanly to `'editorial' | 'clean' | 'handmade' | 'kinetic'`.
+- **`springSum(timeMs, impulses, config)`**: Closed-form damped harmonic spring superposition over timestamped impulses — **100% pure & byte-identical on backward seek**, zero state mutation needed.
+- **`childLag(timeMs, depth, { fps, framesPerLevel })`**: Hierarchical follow-through (1–4 frames of natural secondary lag per child tier).
+- **`anticipationCurve(t)`**: Brief recoil windup before decisive action snaps forward ("fast actions, slow meanings").
+- **`onTwos(timeMs, fps)`**: Quantizes motion cleanly onto 12fps-equivalent cadence when using `register: 'handmade'`.
+- **`shapeMorphProgress(timeMs, opts)`**: Normalized morph curve bridging geometry handoffs across scenes.
 
-- `loadCaptureAssets(context.captures['<id>'])`: Preloads Retina `before`/`after` captures, interaction frames (`beforeImage`/`afterImage`), element crops (`assets.crops.<region>`), normalized DOM coordinates (`assets.capture.regions`), and scroll/action video clips (`assets.seekVideo(t)`). Uses an offscreen `<canvas>` bitmap cache for byte-exact GPU seek determinism.
-- `computeWebCamera(regions, stops, timeMs, cuesById)`: Evaluates smooth C1 camera pans & zooms anchored directly to real DOM selectors or audio `[cue:id]` timestamps.
-- `computeWebInteraction(captureOrAssets, steps, timeMs, cuesById)`: Evaluates curved cursor glide, hover pointer/text switch, press spring bounce, double concentric click ripples, deterministic `before -> after` switch, and typed text preview. Presets derive matching `click`/`typing` `sfxTriggers` automatically.
-- `drawWebCursor(ctx, stageMetrics, camera, cursorState, opts)`: Draws the vector cursor, hover halo, and click ripples inside the zoomed camera viewport.
-- `drawWebStage(ctx, img, box, camera, opts)`: Renders studio browser chrome, scaled high-DPI viewport, `before -> after` interaction swap, cursor/ripples, spotlight dimming, glowing corner brackets, and collision-dodging callout tags.
-- `drawSplitExplain(ctx, W, H, opts)`: Split-screen composition putting the **real browser view on one side** and an **animated Canvas2D mechanism (`renderMechanism(mCtx, box)`) on the other**, connected by a volumetric optical beam.
-- `drawWebCardStack(ctx, cards, W, H, progress, opts)`: 3D-fanned deck showcasing cropped DOM components (`assets.crops`).
-- `drawWebClipFrame(ctx, videoEl, box, opts)`: Renders deterministically sought real browser scroll/interaction clips.
+## 2. Continuity, Holds & Theme-Faithful Transitions
 
-See `references/web-stage-guide.md` for full API signatures, options, and safe-zone defaults.
+- **`shape-morph` Continuity Transition**: Prefer `transition: { type: 'shape-morph', durationMs: 520 }` when morphing a key hero region (`focusAnchor: { cx, cy, x, y, w, h }`) smoothly into the next shot. Combine with `dials.continuity: 'one-shape' | 'journey' | 'morph-chain'` in `brief`.
+- **Intentional Reading Holds (`designedHolds`)**: Declare real contemplative pauses in `script.blocks[].designedHolds` (`[{ startMs, endMs, reason }]`) — ClickVideo QA (`M-MOT-02`, `M-MOT-03`, and delivered `pixel-qa.mjs`) honors declared holds cleanly instead of forcing distracting ambient bounce.
+- **Fast Actions, Slow Meanings**: Snap state changes crisply (`180–360ms` with `anticipationCurve`/`springSum`), then hold the settled answer clearly so eyes can read it before the next beat arrives.
+- **Subframe Motion Blur (`motionBlurSamples` & `shutterAngle`)**: Pass `motionBlurSamples: 3..6` (`shutterAngle: 180`) on `render_deliverable(target='video')` or `production_gate(checkpoint='release')` for silky film-shutter trails on fast whips and spring snaps.
+- **Fast Iteration (`clipRange` & `sample_html`)**: Debug motion changes over `clipRange: [startMs, endMs]` or interactively inspect `render_deliverable(target='sample_html')` before rendering the full master.
 
-## 2. Authoring Pure 2D / 2.5D / 3D Visuals (`cv/kit`, `cv/stage-3d`, `cv/stage25d`, `cv/carto`)
+## 3. Borderless Hybrid Real-Web Stages (`cv/web-stage`)
 
-When explaining abstract concepts (cold open hooks, branching topology, architectural mental models, spatial systems, geographic flows), use:
-- **`cv/kit` (`references/motion-kit-api.md`)**: 6-pass Canvas2D depth craft (`drawSurfacePanel`, `drawGlowBeam`, `drawFilmFinish`, `drawTechnicalCallout`, `drawContactShadow`, `drawBevelStroke`, `drawLucideIcon`), easing, and C1 choreo curves.
-- **`cv/stage25d` (`references/stage-25d-api.md`)**: Multi-layer 2.5D panoramic parallax with custom matte-cut sprites (`media_assets(action='generate_art')`).
-- **`cv/stage-3d` & `cv/craft-3d` (`references/cinema-3d-guide.md`)**: Procedural PBR Three.js with studio key/fill/rim lighting (`THREE.PMREMGenerator`).
-- **`cv/carto` & `cv/models-3d` (`references/glb-and-blender-guide.md`)**: On-demand clipped vector geodata and `.glb` / Cycles 3D assets.
+When showing live web UI (`captureRefs: ['<id>']`), never treat presets as a single rigid bezel cage. Mix clean frameless camera zooms (`drawWebStage`), split mechanism stages (`drawSplitExplain`), cropped evidence decks (`drawWebCardStack`), and DOM scroll clips (`drawWebClipFrame`) colored strictly from `context.style.activeGround`.
+- Derive panel, rim, and spotlight contrast cleanly from `context.style.activeGround.bg`, `surface`, `ink`, and `accent` — **never hardcode navy/cyan fallbacks** inside scene HTML.
+- Keep all primary visuals and labels above `0.82 * H` (`M-MOT-05` subtitle safe zone), maintain `seek(t)` idempotency (zero `rAF`, `setInterval`, `Math.random()`, `Date.now()`), and pass `M-MOT-01` (`>= 1.5%` active silhouette separation on Frame 0).
 
-## 3. Local File Authoring + Batch `scene_upsert`
-
-Write scene HTML files directly to `<projectDir>/scenes/<shotId>.html` and register them cleanly via `scene_upsert({ projectPath, scenes: [{ sourcePath, props, captureRefs }] })`:
-- Every `seek(t)` MUST be **100% pure and idempotent** — running `seek(900)` after `seek(1800)` must produce identical bytes (`mae <= 0.002`, `maxCh <= 8`).
-- Never use `requestAnimationFrame`, `setInterval`, `Math.random()`, `Date.now()`, or cumulative velocity integration inside `seek(t)`. Use pure functions of `t` and deterministic noise/trig.
-
-## 4. Measured Motion & Contrast Gatekeeping (Pass Before Release)
-
-Every scene must pass Playwright telemetry in `production_gate(checkpoint='preview')`:
-- **`M-MOT-01` Silhouette Contrast (`>= 1.5%`)**: Always paint a rich studio gradient backdrop (`#080C17 -> #162442`) beneath foreground panels (`#182338` / `#0F172A`) so shapes separate immediately at `t = 0`.
-- **`M-MOT-02` Active Mid-Section Motion (`staticRatio <= 0.35`)**: Avoid freezing everything between `30%–88%` of shot duration. Keep camera drift, flowing particles/tokens along Bezier paths, glowing scanlines, or staggered card sweeps alive until the end of the shot.
-- **`M-MOT-05` Cinema Subtitle Safe Zone (`0` overlaps)**: Keep all primary visuals, badges, and callouts above `H * 0.82` (`safeBottomFraction = 0.18`).
-- **`lookdev` Inspection**: Always inspect rendered keyframes (`inspect_visuals(action='keyframes')`) with `read_file` to catch cramped padding, clipped CJK characters, or muddy dark-on-dark surfaces.
+## Progressive References
+- `references/web-stage-guide.md` — `cv/web-stage` API signatures and safe zones.
+- `references/motion-kit-api.md` — `cv/kit` 6-pass Canvas2D primitives & choreo helpers.
+- `references/stage-25d-api.md` — Multi-layer 2.5D parallax & custom sprite composition.
+- `references/cinema-3d-guide.md` — Three.js procedural PBR & studio IBL.
+- `references/glb-and-blender-guide.md` — Clipping vector geodata, `.glb` assets, and offline Blender Cycles shots.

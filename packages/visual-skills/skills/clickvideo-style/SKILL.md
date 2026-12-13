@@ -1,22 +1,20 @@
 ---
 name: clickvideo-style
-description: ClickVideo Art Direction & Visual Precision Bible — 9 Style Skills, monochrome-plus-one-accent discipline, material & lighting contrast, 3-tier structural craft, ground rotation, and 5-dimension Look-Dev bans.
+description: ClickVideo V11 Art Direction & Visual Precision Bible — 9 built-in styles plus Reference-to-Style Cloning, zero hardcoded tech-blue fallback, monochrome-plus-one-accent discipline, ground rotation, and 5-dimension Look-Dev critique.
 ---
 
-# ClickVideo Art Direction & Visual Precision
+# ClickVideo Art Direction & Visual Precision (V11)
 
-## The Two Laws That Separate Studio Craft from AI Slop: Restraint + Precision
-1. **One Signature Accent**: Pick ONE hero accent color per story (at most 2 if semantic red/green contrast is essential). Everything else stays disciplined monochrome charcoal/slate/off-white or warm paper/ink. **Never** put green + cyan + yellow + purple + red all glowing together in the same frame!
-2. **Design Precision Before Code (Every Medium Can Be Studio-Grade)**:
-   - Three.js, Canvas2D, and SVG are all capable of broadcast/cinema quality **when specified quantitatively** — never treat rough output as a reason to abandon a medium; fix the design spec!
-   - Lock `lookdev.json` (`clickvideo.lookdev/1`) at G4: lens FOV (`10°–75°`), focal anchor above caption band (`y <= 0.82`), ≥ 2 depth planes, ≥ 2 contrasting surface materials (`roughness` spread `>= 0.15` or `metalness` spread `>= 0.25`), 3-point lighting + grounded contact shadows, and 3-tier structural detail (`primary` / `secondary` / `tertiary`).
-3. **Anti-Demo-UI & Anti-Toy-3D Craft Law**:
-   - **Canvas2D**: Never draw flat single-color `roundRect` boxes with thick uniform strokes. Use the 6-pass pipeline: `drawTexturedFill` ground → `drawContactShadow` → `drawSurfacePanel` → `drawTexturedFill` / `drawBevelStroke` interior relief → `drawTechnicalCallout` / `drawScaleRuler` / `drawLucideIcon` → `drawFilmFinish`.
-   - **Three.js**: Never leave raw single `BoxGeometry` / `CylinderGeometry` meshes with flat uniform `roughness: 0.5` floating in space. Combine chamfered primary forms (`createBeveledBlock` / `createChamferedExtrude` / `createLatheSolid`), procedural PBR maps (`createCraftMaterial`), hairline seams & instanced fasteners (`createStructuralSeams` / `createInstancedGrid`), studio softbox IBL (`envStyle: 'softbox'`), and `createContactShadow`.
-4. **Cinema-Grade Calm Subtitles (Zero 2-Char Stutter)**:
-   - Default to `cinema-subtitle` (frameless optical double-stroke + soft depth shadow + automatic dark-ivory / light-ink adaptation) with `syncMode: 'phrase-calm'` so full phrases stay rock-steady and only intentional `**emphasis**` keywords highlight in the hero accent + fine underline. Never use choppy 2-character jumping karaoke; only opt into `syncMode: 'smooth-sweep'` (continuous single-line glide) for short-form social reels.
-   - Match subtitle typography to the story via `fontPreset` (`editorial-zhongsong`, `editorial-kai`, `editorial-fangsong`, `magazine-serif`, `creator-bold`, `modern-sans`), or drop custom `.ttf/.otf/.woff2` fonts into `~/.clickvideo/fonts/` or `<projectDir>/assets/fonts/` for automatic Chromium + Skia loading.
-5. **5-Dimension Look-Dev Visual Audit**: Inspect every 1080p keyframe as a stranger who has never seen the code (silhouette, material contrast, lighting depth, contact grounding, safe zones). If any dimension fails, reject and refine via `rework_production_shot`.
+## Core Aesthetic Laws: Identity Over House Templates
+
+1. **Zero Default Tech-Blue Fallback**: Never default unprompted scenes to generic dark navy (`#080C17` / `#0F172A`) + cyan glow (`#38BDF8` / `#7DD3FC`). Always read `context.style.activeGround` (`bg`, `surface`, `ink`, `muted`, `accent`, `line`, `mark`) or `--cv-*` tokens so light paper (`editorial-paper`), off-white ceramic (`apple-ceramic`), warm ink, or cloned palettes stay 100% cohesive through every shape, highlight, callout, and `iris`/`glow-veil` transition.
+2. **Clone Any Aesthetic From Reference Stills (`style-clone`)**: When a brief calls for a specific film, brand, or editorial look outside the 9 built-in styles, pass 1–4 reference images to `project_configure({ referenceImages: [...], cloneStyleId, cloneStyleName })`. ClickVideo quantizes primary ground/surface/ink/accent polarity + WCAG `>= 4.5` contrast grounds into a reusable user style under `~/.clickvideo/styles/` (leaving all 9 built-in styles untouched). Verify fidelity side-by-side via `inspect_visuals({ kind: 'style_compare', referenceImagePath, generatedImagePath })`.
+3. **Monochrome + One Signature Accent**: Pick ONE hero accent color per film (at most 2 where semantic danger/pass contrast requires it). Keep 85%+ of pixels in disciplined ground/surface/ink tones so viewer attention locks instantly onto the active subject.
+4. **Anti-Slop Craft Across Every Medium**:
+   - **Canvas2D (`cv/kit`)**: Avoid flat rounded cards with uniform borders (`rx = 16px` grid sameness). Layer textured/gradient grounds, grounded contact shadows (`drawContactShadow`), interior hairline relief (`drawBevelStroke`), scale rulers/technical callouts, and subtle film finish (`drawFilmFinish`).
+   - **Three.js (`cv/stage-3d`, `cv/craft-3d`)**: Pair beveled/chamfered solids with procedural PBR roughness/metalness contrast (`spread >= 0.15`), seams/instanced detail, softbox IBL, and grounded shadows.
+5. **Cinema-Calm Typography & Mobile 360px Check**: Default to `cinema-subtitle` (`phrase-calm`) above clean safe bottom zone (`<= 0.82 * H`), sized to remain crisp even in `phone_360_sheet.png` (360px mobile feed preview).
+6. **5-Dimension Look-Dev Critique**: Audit every 1080p keyframe & delivered `hook_sheet.png` for silhouette separation, material contrast, lighting depth, contact grounding, and safe-zone cleanliness. Reject and rework weak shots before release.
 
 ## Progressive References
 - `references/style-catalog.md` — All 9 built-in Style Skills.

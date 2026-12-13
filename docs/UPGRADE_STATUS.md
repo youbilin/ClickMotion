@@ -1,6 +1,10 @@
 # ClickVideo 1.1.0 upgrade history
 
-> Historical validation record for the [1.1.0 release notes](RELEASE_NOTES_1.1.0.md). See the [V8 audit and plan](FINAL_V8_PLAN.md) for current status and open work.
+> Historical validation record for the [1.1.0 release notes](RELEASE_NOTES_1.1.0.md). See [FINAL_V8_PLAN.md](FINAL_V8_PLAN.md) and [V11_REDESIGN_PLAN.md](V11_REDESIGN_PLAN.md) for subsequent architecture upgrades.
+
+| Milestone | Status | Focus |
+| --- | --- | --- |
+| V11 Redesign (M0–M5) | Complete | Anti-drift script governance & `script-review.md`, per-film `dials`, `designedHolds`, `preflightHash` redaction fix, true-pixel MP4 QA (`hook_sheet`, `phone_360_sheet`), 100ms audio dynamics, `choreo.js` physics + subframe motion blur + `clipRange`/`remuxAudio` + 20s HTML sample player, `'shape-morph'` continuity & theme-faithful transitions, reference style cloning (`style-clone.mjs`), one-take voice splitter (`split-take`), `publish_pack`, 12-tool MCP v3 sync & 5 synced Agent Skills |
 
 Requested scope: complete P0 and P1 fixes, push each verified step to GitHub, then improve onboarding, recording repair, project management, and the desktop/Studio interface.
 

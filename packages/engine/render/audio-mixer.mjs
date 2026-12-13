@@ -67,7 +67,7 @@ export function synthesizeSfx(kind, sampleRate = 48000, seed = 1, key = 'Dm') {
   return samples;
 }
 
-export function sfxEvents(timeline, config = [], { skipTransitionSfx = false } = {}) {
+export function sfxEvents(timeline, config = [], { skipTransitionSfx = false, cuesByScene = null } = {}) {
   const setting = config.find((item) => item.type === 'generated' || item.generated === true) || {};
   if (setting.enabled === false) return [];
   const events = [];
@@ -88,7 +88,30 @@ export function sfxEvents(timeline, config = [], { skipTransitionSfx = false } =
         }
       }
     }
-    if (scene.type !== 'capture-step') continue;
+    if (scene.type !== 'capture-step') {
+      const explicit = [
+        ...(Array.isArray(scene.sfxTriggers) ? scene.sfxTriggers : []),
+        ...(Array.isArray(scene.props?.sfxTriggers) ? scene.props.sfxTriggers : []),
+      ];
+      const sceneCues = cuesByScene?.get(scene.id) || {};
+      for (const trig of explicit) {
+        if (!trig || typeof trig !== 'object') continue;
+        const kind = trig.kind || 'click';
+        if (kind === 'click' && setting.click === false) continue;
+        if (kind === 'typing' && setting.typing === false) continue;
+        if ((kind === 'whoosh' || kind === 'soft-whoosh') && setting.whoosh === false) continue;
+        const atMs = Number.isFinite(Number(trig.atMs))
+          ? Number(trig.atMs)
+          : (trig.cue && Number.isFinite(Number(sceneCues[trig.cue])) ? Number(sceneCues[trig.cue]) : null);
+        if (atMs == null || atMs < 0 || atMs > scene.durationMs) continue;
+        const defaultVol = kind === 'click' ? (setting.clickVolume ?? 0.35)
+          : kind === 'typing' ? (setting.typingVolume ?? 0.24)
+          : kind === 'whoosh' ? (setting.whooshVolume ?? 0.25)
+          : 0.26;
+        events.push({ kind, timeMs: scene.startMs + atMs, volume: trig.volume ?? defaultVol });
+      }
+      continue;
+    }
     if (setting.click !== false && !['result', 'overview', 'pan'].includes(scene.kind)) events.push({ kind: 'click', timeMs: scene.startMs + scene.durationMs * 0.78, volume: setting.clickVolume ?? 0.35 });
     if (setting.typing !== false) for (const time of scene.typingSchedule?.sfxTimes || []) events.push({ kind: 'typing', timeMs: scene.startMs + time, volume: setting.typingVolume ?? 0.24 });
     if (setting.whoosh !== false && timeline.cameraTrack.some((block) => block.startMs === scene.startMs && !['lock', 'overview'].includes(block.action))) events.push({ kind: 'whoosh', timeMs: scene.startMs, volume: setting.whooshVolume ?? 0.25 });
@@ -216,7 +239,16 @@ export async function mixProjectAudio(projectPath, { outputPath, durationMs, ...
         if (bgmStem) { bgmStem[i * 2] += l; bgmStem[i * 2 + 1] += r; }
       }
     }
-    const events = sfxEvents(timeline, project.tracks.audio.sfx, { skipTransitionSfx: useScoreEngine });
+    const cuesByScene = new Map();
+    for (const blk of project.script?.blocks || []) {
+      if (!blk?.sceneId) continue;
+      const map = cuesByScene.get(blk.sceneId) || {};
+      for (const c of blk.resolvedCues || []) {
+        if (c?.id && Number.isFinite(Number(c.atMs))) map[c.id] = Number(c.atMs);
+      }
+      cuesByScene.set(blk.sceneId, map);
+    }
+    const events = sfxEvents(timeline, project.tracks.audio.sfx, { skipTransitionSfx: useScoreEngine, cuesByScene });
     for (let index = 0; index < events.length; index++) {
       const event = events[index], samples = synthesizeSfx(event.kind, sampleRate, index + 17, beatGrid?.key || 'Dm'), start = Math.round(event.timeMs * 48);
       for (let i = 0; i < samples.length && start + i < count; i++) if (start + i >= 0) {

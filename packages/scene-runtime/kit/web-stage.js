@@ -51,20 +51,39 @@ export async function loadCaptureAssets(capture) {
   if (!capture || typeof capture !== 'object') {
     throw new Error('loadCaptureAssets requires a valid capture object from context.captures.');
   }
+  const cache = new Map();
+  const loadCached = (src) => {
+    if (!src) return Promise.resolve(null);
+    if (!cache.has(src)) cache.set(src, loadHtmlImage(src));
+    return cache.get(src);
+  };
   const [image, afterImage] = await Promise.all([
-    capture.url ? loadHtmlImage(capture.url) : null,
-    capture.afterUrl ? loadHtmlImage(capture.afterUrl) : null,
+    loadCached(capture.url),
+    loadCached(capture.afterUrl),
   ]);
   const crops = {};
   const cropEntries = Object.entries(capture.crops || {});
   if (cropEntries.length) {
     const loadedCrops = await Promise.all(
-      cropEntries.map(async ([key, item]) => [key, item?.url ? await loadHtmlImage(item.url) : null]),
+      cropEntries.map(async ([key, item]) => [key, await loadCached(item?.url)]),
     );
     for (const [key, img] of loadedCrops) {
       if (img) crops[key] = img;
     }
   }
+  const interactions = await Promise.all(
+    (capture.interactions || []).map(async (item) => {
+      const [beforeImage, itemAfterImage] = await Promise.all([
+        loadCached(item.beforeUrl || capture.url),
+        loadCached(item.afterUrl || capture.afterUrl),
+      ]);
+      return {
+        ...item,
+        beforeImage: beforeImage || image,
+        afterImage: itemAfterImage || afterImage || beforeImage || image,
+      };
+    }),
+  );
   const video = capture.clipUrl ? await loadHtmlVideo(capture.clipUrl) : null;
 
   async function seekVideo(timeMs) {
@@ -90,7 +109,7 @@ export async function loadCaptureAssets(capture) {
     }
   }
 
-  return { capture, image, afterImage, crops, video, seekVideo, destroy };
+  return { capture, image, afterImage, crops, interactions, video, seekVideo, destroy };
 }
 
 function formatDisplayUrl(rawUrl, fallbackTitle = '') {
@@ -321,6 +340,299 @@ export function computeWebCamera(regions = {}, stops = [], timeMs = 0, cuesById 
   };
 }
 
+function resolveInteractionForStep(interactions, regions, step, idx) {
+  if (step?.interactionId) {
+    const found = interactions.find((it) => it.id === step.interactionId);
+    if (found) return found;
+  }
+  if (Number.isInteger(step?.index) && interactions[step.index]) return interactions[step.index];
+  if (step?.region) {
+    const byRegion = interactions.find((it) => it.region === step.region);
+    if (byRegion) return byRegion;
+    const reg = regions?.[step.region];
+    if (reg) {
+      return {
+        id: `auto_${idx}`,
+        kind: step.kind || 'click',
+        region: step.region,
+        point: { nx: reg.x + reg.w / 2, ny: reg.y + reg.h / 2 },
+        nRect: reg,
+      };
+    }
+  }
+  if (interactions[idx]) return interactions[idx];
+  return null;
+}
+
+/**
+ * Evaluates a deterministic ClickDemo-style cursor & before->after interaction choreography
+ * from recorded or step-specified webpage interactions.
+ */
+export function computeWebInteraction(captureOrAssets, steps = null, timeMs = 0, cuesById = {}) {
+  const interactions = Array.isArray(captureOrAssets?.interactions)
+    ? captureOrAssets.interactions
+    : (Array.isArray(captureOrAssets?.capture?.interactions) ? captureOrAssets.capture.interactions : []);
+  const regions = captureOrAssets?.capture?.regions || captureOrAssets?.regions || {};
+  const t = Math.max(0, Number(timeMs) || 0);
+
+  const rawSteps = Array.isArray(steps) && steps.length
+    ? steps
+    : interactions.map((it, idx) => ({ interactionId: it.id, atMs: idx * 2400 }));
+
+  if (!rawSteps.length) {
+    return {
+      cursor: { visible: false, nx: 0.78, ny: 0.76, kind: 'arrow', scale: 1, tiltDeg: 0, hoverGlow: 0, rippleInner: 0, rippleOuter: 0, opacity: 0 },
+      activeInteraction: null,
+      activeIndex: -1,
+      useAfter: false,
+      afterMix: 0,
+      typedSlice: '',
+      activeRegion: null,
+    };
+  }
+
+  let prevPoint = { nx: 0.78, ny: 0.76 };
+  const timeline = rawSteps.map((step, idx) => {
+    const atMs = Number.isFinite(Number(step?.atMs))
+      ? Number(step.atMs)
+      : (step?.cue && Number.isFinite(Number(cuesById?.[step.cue])) ? Number(cuesById[step.cue]) : idx * 2400);
+    const inter = resolveInteractionForStep(interactions, regions, step, idx);
+    const reg = (inter?.region && regions?.[inter.region]) || inter?.nRect || (step?.region && regions?.[step.region]) || null;
+    const pt = step?.point
+      ? { nx: clamp01(step.point.nx), ny: clamp01(step.point.ny) }
+      : (inter?.point ? { nx: clamp01(inter.point.nx), ny: clamp01(inter.point.ny) } : (reg ? { nx: reg.x + reg.w / 2, ny: reg.y + reg.h / 2 } : { nx: 0.5, ny: 0.5 }));
+    const fromPt = step?.startPoint ? { nx: clamp01(step.startPoint.nx), ny: clamp01(step.startPoint.ny) } : prevPoint;
+    prevPoint = pt;
+    const durationMs = Math.max(600, Number(step?.durationMs) || 1700);
+    const clickAtFraction = clamp(step?.clickAtFraction ?? 0.56, 0.25, 0.85);
+    return {
+      step,
+      idx,
+      atMs,
+      durationMs,
+      clickAtMs: atMs + durationMs * clickAtFraction,
+      clickAtFraction,
+      switchOnClick: step?.switchOnClick !== false,
+      transitionMs: Math.max(40, Number(step?.transitionMs) || 220),
+      inter,
+      reg,
+      fromPt,
+      toPt: pt,
+    };
+  }).sort((a, b) => a.atMs - b.atMs);
+
+  let activeIdx = 0;
+  for (let i = 0; i < timeline.length; i += 1) {
+    if (t >= timeline[i].atMs) activeIdx = i;
+  }
+  const cur = timeline[activeIdx];
+  const localT = t - cur.atMs;
+  if (localT < 0) {
+    return {
+      cursor: { visible: true, nx: cur.fromPt.nx, ny: cur.fromPt.ny, kind: 'arrow', scale: 1, tiltDeg: 0, hoverGlow: 0, rippleInner: 0, rippleOuter: 0, opacity: clamp01(1 - Math.abs(localT) / 900) },
+      activeInteraction: cur.inter,
+      activeIndex: cur.idx,
+      useAfter: false,
+      afterMix: 0,
+      typedSlice: '',
+      activeRegion: cur.reg,
+    };
+  }
+
+  const u = clamp01(localT / cur.durationMs);
+  const glideEnd = Math.min(0.42, cur.clickAtFraction - 0.12);
+  const clickFrac = cur.clickAtFraction;
+  const moveP = easeInOutCubic(clamp01(u / Math.max(0.12, glideEnd)));
+
+  const dx = cur.toPt.nx - cur.fromPt.nx;
+  const dy = cur.toPt.ny - cur.fromPt.ny;
+  const dist = Math.hypot(dx, dy);
+  const nxNorm = dist > 1e-4 ? -dy / dist : 0;
+  const nyNorm = dist > 1e-4 ? dx / dist : 0;
+  const bow = Math.sin(moveP * Math.PI) * Math.min(0.048, dist * 0.22);
+  const nx = cur.fromPt.nx + dx * moveP + nxNorm * bow;
+  const ny = cur.fromPt.ny + dy * moveP + nyNorm * bow;
+
+  const isType = cur.inter?.kind === 'type';
+  const isHoverOnly = cur.inter?.kind === 'hover';
+  const moving = u < glideEnd;
+  const inHover = u >= glideEnd && u < clickFrac;
+  const inPress = !isHoverOnly && u >= clickFrac && u < clickFrac + 0.14;
+
+  let kind = 'arrow';
+  if (inHover) kind = isType ? 'text' : 'pointer';
+  else if (inPress) kind = isType ? 'text' : 'click';
+  else if (u >= clickFrac && !isType && !isHoverOnly) kind = 'pointer';
+  else if (isType && u >= clickFrac) kind = 'text';
+
+  let scale = 1;
+  if (!isHoverOnly && u >= clickFrac && u < clickFrac + 0.18) {
+    const cp = (u - clickFrac) / 0.18;
+    scale = cp < 0.45 ? 1 - 0.17 * easeOutCubic(cp / 0.45) : 0.83 + 0.17 * easeOutCubic((cp - 0.45) / 0.55);
+  }
+  const tiltDeg = moving ? clamp(dx * 18, -10, 10) * Math.sin(moveP * Math.PI) : 0;
+  const hoverGlow = u >= glideEnd * 0.72 ? easeOutCubic(clamp01((u - glideEnd * 0.72) / 0.24)) * (u > clickFrac + 0.30 ? clamp01(1 - (u - (clickFrac + 0.30)) / 0.25) : 1) : 0;
+
+  let rippleInner = 0;
+  let rippleOuter = 0;
+  if (!isHoverOnly && t >= cur.clickAtMs) {
+    const sinceClick = t - cur.clickAtMs;
+    if (sinceClick < 520) rippleInner = easeOutCubic(sinceClick / 520);
+    if (sinceClick >= 75 && sinceClick < 740) rippleOuter = easeOutCubic((sinceClick - 75) / 665);
+  }
+
+  const idleAfter = Math.max(0, localT - cur.durationMs);
+  const opacity = idleAfter > 900 ? clamp(1 - (idleAfter - 900) / 700, 0.35, 1) : 1;
+
+  const clicked = t >= cur.clickAtMs;
+  const useAfter = cur.switchOnClick && clicked && !isHoverOnly;
+  const afterMix = useAfter ? easeOutCubic(clamp01((t - cur.clickAtMs) / cur.transitionMs)) : 0;
+
+  let typedSlice = '';
+  if (isType && cur.inter?.typedText && clicked) {
+    const full = cur.inter.typedText;
+    const typeElapsed = Math.max(0, t - cur.clickAtMs);
+    const stamps = cur.inter.timestamps;
+    if (Array.isArray(stamps) && stamps.length) {
+      const count = stamps.filter((ts) => ts <= typeElapsed).length;
+      typedSlice = [...full].slice(0, count).join('');
+    } else {
+      const charMs = cur.inter.charDelayMs || 40;
+      const chars = Math.min([...full].length, Math.floor(typeElapsed / charMs));
+      typedSlice = [...full].slice(0, chars).join('');
+    }
+  }
+
+  return {
+    cursor: { visible: true, nx: clamp01(nx), ny: clamp01(ny), kind, scale, tiltDeg, hoverGlow, rippleInner, rippleOuter, opacity },
+    activeInteraction: cur.inter,
+    activeIndex: cur.idx,
+    useAfter,
+    afterMix,
+    typedSlice,
+    activeRegion: cur.reg,
+  };
+}
+
+/**
+ * Renders vector cursor, hover halo, and concentric click ripples mapped to the exact camera view.
+ */
+export function drawWebCursor(ctx, stageMetrics, camera, cursorState, { accent = '#38BDF8', dark = true } = {}) {
+  if (!cursorState?.visible || !stageMetrics) return;
+  const { contentX, contentY, contentW, contentH, fit } = stageMetrics;
+  const cam = camera || { fx: 0.5, fy: 0.5, scale: 1, tx: 0, ty: 0 };
+  const s = clamp(cam.scale ?? 1, 1, 2.8);
+  const tx = Number.isFinite(cam.tx) ? cam.tx : clamp(0.5 - s * (cam.fx ?? 0.5), 1 - s, 0);
+  const ty = Number.isFinite(cam.ty) ? cam.ty : clamp(0.5 - s * (cam.fy ?? 0.5), 1 - s, 0);
+  const fx = fit ? fit.x + cursorState.nx * fit.w : cursorState.nx * contentW;
+  const fy = fit ? fit.y + cursorState.ny * fit.h : cursorState.ny * contentH;
+  const px = contentX + tx * contentW + s * fx;
+  const py = contentY + ty * contentH + s * fy;
+
+  const uiScale = Math.max(0.85, Math.min(1.6, contentW / 1100));
+  const opacity = clamp01(cursorState.opacity ?? 1);
+  if (opacity <= 0.02) return;
+
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+
+  // Hover glow under pointer tip
+  if ((cursorState.hoverGlow || 0) > 0.02) {
+    const r = 28 * uiScale;
+    const g = ctx.createRadialGradient(px, py, 2, px, py, r);
+    g.addColorStop(0, `rgba(56, 189, 248, ${(0.38 * cursorState.hoverGlow).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Double concentric expanding click ripples
+  for (const [prog, maxR, widthMul] of [
+    [cursorState.rippleInner || 0, 34 * uiScale, 1],
+    [cursorState.rippleOuter || 0, 56 * uiScale, 0.72],
+  ]) {
+    if (prog > 0.01 && prog < 0.99) {
+      ctx.save();
+      ctx.globalAlpha *= (1 - prog) * 0.85;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = Math.max(1.5, 2.6 * uiScale * widthMul);
+      ctx.beginPath();
+      ctx.arc(px, py, 6 * uiScale + maxR * prog, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.translate(px, py);
+  ctx.rotate(((cursorState.tiltDeg || 0) * Math.PI) / 180);
+  const cScale = (cursorState.scale ?? 1) * uiScale;
+  ctx.scale(cScale, cScale);
+
+  ctx.shadowColor = dark ? 'rgba(2, 6, 23, 0.58)' : 'rgba(15, 23, 42, 0.36)';
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetX = 1.5;
+  ctx.shadowOffsetY = 3;
+
+  if (cursorState.kind === 'text') {
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -11); ctx.lineTo(0, 11);
+    ctx.moveTo(-4.5, -11); ctx.lineTo(4.5, -11);
+    ctx.moveTo(-4.5, 11); ctx.lineTo(4.5, 11);
+    ctx.stroke();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if (cursorState.kind === 'pointer' || cursorState.kind === 'click') {
+    const pressDown = cursorState.kind === 'click' ? 1.5 : 0;
+    ctx.beginPath();
+    ctx.moveTo(0, pressDown);
+    ctx.lineTo(0, 15 + pressDown);
+    ctx.lineTo(4.2, 12.2 + pressDown);
+    ctx.lineTo(7.4, 19.2 + pressDown);
+    ctx.lineTo(10.2, 17.8 + pressDown);
+    ctx.lineTo(7.0, 11.0 + pressDown);
+    ctx.lineTo(12.2, 10.6 + pressDown);
+    ctx.closePath();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Accent dot ring on click tip
+    if (cursorState.kind === 'click') {
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(0, pressDown, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 19);
+    ctx.lineTo(4.8, 14.8);
+    ctx.lineTo(8.4, 22.6);
+    ctx.lineTo(11.4, 21.1);
+    ctx.lineTo(7.8, 13.4);
+    ctx.lineTo(14.0, 13.0);
+    ctx.closePath();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function drawCornerBrackets(ctx, rx, ry, rw, rh, color, alpha, scale = 1) {
   const len = Math.max(10, Math.min(24 * scale, rw * 0.28, rh * 0.28));
   ctx.save();
@@ -362,6 +674,9 @@ export function drawWebStage(ctx, img, box, camera, {
   safeBottomY = null,
   shadow = true,
   chromeHeight = 40,
+  afterImg = null,
+  interaction = null,
+  showCursor = true,
 } = {}) {
   const frame = drawBrowserFrame(ctx, box.x, box.y, box.w, box.h, { url, title, dark, accent, shadow, chromeHeight });
   const { contentX, contentY, contentW, contentH } = frame;
@@ -370,8 +685,10 @@ export function drawWebStage(ctx, img, box, camera, {
   const tx = Number.isFinite(cam.tx) ? cam.tx : clamp(0.5 - s * (cam.fx ?? 0.5), 1 - s, 0);
   const ty = Number.isFinite(cam.ty) ? cam.ty : clamp(0.5 - s * (cam.fy ?? 0.5), 1 - s, 0);
 
-  const srcW = img?.naturalWidth || img?.width || contentW;
-  const srcH = img?.naturalHeight || img?.height || contentH;
+  const beforeImg = interaction?.activeInteraction?.beforeImage || img;
+  const resolvedAfterImg = interaction?.activeInteraction?.afterImage || afterImg;
+  const srcW = beforeImg?.naturalWidth || beforeImg?.width || resolvedAfterImg?.naturalWidth || contentW;
+  const srcH = beforeImg?.naturalHeight || beforeImg?.height || resolvedAfterImg?.naturalHeight || contentH;
   const fit = containBox(srcW, srcH, contentW, contentH);
 
   ctx.save();
@@ -382,13 +699,17 @@ export function drawWebStage(ctx, img, box, camera, {
   ctx.rect(contentX, contentY, contentW, contentH);
   ctx.clip();
 
-  if (img) {
+  if (beforeImg) {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.translate(contentX + tx * contentW, contentY + ty * contentH);
     ctx.scale(s, s);
-    ctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
+    ctx.drawImage(beforeImg, fit.x, fit.y, fit.w, fit.h);
+    if (interaction?.useAfter && resolvedAfterImg && (interaction.afterMix ?? 1) > 0.01) {
+      ctx.globalAlpha *= clamp01(interaction.afterMix ?? 1);
+      ctx.drawImage(resolvedAfterImg, fit.x, fit.y, fit.w, fit.h);
+    }
     ctx.restore();
   }
 
@@ -489,6 +810,33 @@ export function drawWebStage(ctx, img, box, camera, {
       });
     }
   }
+  if (interaction?.typedSlice) {
+    const tReg = interaction.activeRegion || interaction.activeInteraction?.nRect;
+    if (tReg) {
+      const rx = contentX + tx * contentW + s * (fit.x + tReg.x * fit.w);
+      const ry = contentY + ty * contentH + s * (fit.y + tReg.y * fit.h);
+      const rw = Math.max(120, s * (tReg.w * fit.w));
+      const rh = Math.max(30, s * (tReg.h * fit.h));
+      ctx.save();
+      ctx.fillStyle = dark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, rw, rh, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = dark ? '#F8FAFC' : '#0F172A';
+      const fpx = Math.max(13, Math.min(20, Math.round(rh * 0.48)));
+      ctx.font = `600 ${fpx}px "IBM Plex Mono", "Noto Sans SC", monospace`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${interaction.typedSlice}|`, rx + 12, ry + rh / 2 + 1, rw - 24);
+      ctx.restore();
+    }
+  }
+  if (showCursor && interaction?.cursor?.visible) {
+    drawWebCursor(ctx, { ...frame, fit }, { fx: cam.fx, fy: cam.fy, scale: s, tx, ty }, interaction.cursor, { accent, dark });
+  }
   ctx.restore();
 
   return { frame, focusAnchor };
@@ -510,6 +858,9 @@ export function drawSplitExplain(ctx, W, H, {
   panelSubtitle = '',
   beamProgress = 1,
   safeBottomFraction = 0.18,
+  afterImg = null,
+  interaction = null,
+  showCursor = true,
   renderMechanism = null,
 } = {}) {
   const padX = Math.round(W * 0.036);
@@ -539,6 +890,9 @@ export function drawSplitExplain(ctx, W, H, {
     dark,
     accent,
     safeBottomY: topY + availH,
+    afterImg,
+    interaction,
+    showCursor,
     ...browserOpts,
   });
 

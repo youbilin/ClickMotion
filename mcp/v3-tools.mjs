@@ -169,9 +169,9 @@ export const V3_TOOLS = [
   ),
   v3Tool(
     'web_capture',
-    'Capture real webpages as 16:9 semantic packs (decluttered DOM, normalized target regions, redacted element crops, optional smooth scroll clip), or run interactive browser flow/auth.',
+    'Capture real webpages as 16:9 semantic packs (decluttered DOM, normalized target regions, before/after interaction states, redacted element crops, optional interactive clip), promote existing extension/flow steps into V9 captures, or run browser flow/auth.',
     {
-      action: enumeration(['pack', 'flow', 'step', 'auth', 'close']),
+      action: enumeration(['pack', 'promote_steps', 'flow', 'step', 'auth', 'close']),
       url: string,
       cdpUrl: string,
       authProfile: string,
@@ -186,6 +186,9 @@ export const V3_TOOLS = [
       hideSelectors: { type: 'array', items: string },
       pages: { type: 'array', maxItems: 24, items: object },
       targets: { type: 'array', maxItems: 64, items: object },
+      interactions: { type: 'array', maxItems: 16, items: object },
+      stepIds: { type: 'array', items: string },
+      prefix: string,
       clip: object,
       id: string,
       label: string,
@@ -238,6 +241,7 @@ export const V3_TOOLS = [
       chapterTitle: string,
       audioLeadMs: number(0, 600),
       audioTailMs: number(0, 600),
+      sfxTriggers: { type: 'array', maxItems: 64, items: object },
       assets: { type: 'array', maxItems: 100, items: object },
       shotId: string,
       issue: { type: 'array', maxItems: 100, items: string },
@@ -705,6 +709,9 @@ export async function handleV3Tool(name, args = {}, context = {}) {
     case 'web_capture': {
       const action = args.action || 'pack';
       const recorder = await recorderFor(configDir);
+      if (action === 'promote_steps') {
+        return textResult(await recorder.promoteStepsToCaptures(path, options));
+      }
       if (action === 'close') {
         if (args.sessionId) await recorder.close(args.sessionId);
         else await recorder.closeAll();

@@ -5,10 +5,13 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
 import { createProject, createStep, createSession, normalizeCaptureRegionMap, normalizeWebCapture, projectKey, MAX_STEPS } from '../../core/model.js';
+import { prepareExportFrames } from '../../core/export-safety.js';
+import { dataUrlToBytes } from '../../core/storage.js';
 import { redactMetadata, sanitizePublicUrl } from '../../core/privacy-metadata.js';
 import { detectPiiMatches } from '../../core/pii-redactor.js';
 import { launchBrowser } from '../browser.mjs';
-import { readProject, writeProject, writeAsset, resolveProjectAsset } from '../workspace.mjs';
+import { renderRedactedFrame } from '../raster.mjs';
+import { readProject, readProjectFrames, writeProject, writeAsset, resolveProjectAsset } from '../workspace.mjs';
 import { defaultFfmpegBinary, probeMedia, runMediaCommand } from '../render/media.mjs';
 import { createAuthStore } from './auth-store.mjs';
 import { createPixelScanner, safeScreenshot } from './privacy.mjs';
@@ -137,10 +140,73 @@ async function downscalePreview(pngBytes, maxW = 960) {
   return await canvas.encode('png');
 }
 
+async function toPngBytes(dataUrl) {
+  const raw = dataUrlToBytes(dataUrl);
+  if (/^data:image\/png;base64,/i.test(dataUrl)) {
+    const img = await loadImage(raw);
+    return { bytes: raw, width: img.width, height: img.height };
+  }
+  const img = await loadImage(raw);
+  const canvas = createCanvas(img.width, img.height);
+  canvas.getContext('2d').drawImage(img, 0, 0);
+  return { bytes: await canvas.encode('png'), width: img.width, height: img.height };
+}
+
+async function inspectTypeTarget(locator, text, charDelayMs, viewport, rect) {
+  if (text.length > 2000) throw new Error('Auto-recorded input is limited to 2000 characters per step.');
+  const props = await locator.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return {
+      initialText: 'value' in el ? el.value : el.textContent,
+      sensitive: el.type === 'password' || /password|secret|token|api.?key|ssn|otp/i.test([el.id, el.name, el.autocomplete, el.getAttribute('aria-label')].join(' ')),
+      multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
+      computedStyle: {
+        fontFamily: s.fontFamily, fontSizePx: parseFloat(s.fontSize), fontWeight: parseInt(s.fontWeight),
+        color: s.color, backgroundColor: s.backgroundColor,
+        paddingPx: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].map(parseFloat),
+        textAlign: s.textAlign, lineHeightPx: parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.4,
+      },
+    };
+  });
+  const masked = props.sensitive || detectPiiMatches(text).length > 0 || detectPiiMatches(props.initialText).length > 0;
+  const input = {
+    ...props,
+    masked,
+    typedText: masked ? '•'.repeat(Math.min(16, [...text].length)) : text,
+    initialText: masked ? '' : props.initialText,
+    charCount: [...text].length,
+    charDelayMs: Math.max(12, Math.min(200, Number(charDelayMs) || 30)),
+    timestamps: [],
+  };
+  delete input.sensitive;
+  const protectedRegion = masked && rect
+    ? { x: rect.x / viewport.width, y: rect.y / viewport.height, w: rect.width / viewport.width, h: rect.height / viewport.height, mode: 'solid', piiTypes: ['sensitive_input'] }
+    : null;
+  return { input, protectedRegion };
+}
+
+async function performTypeAction(locator, text, input) {
+  await locator.fill('', { timeout: 10000 });
+  await locator.evaluate((el) => {
+    const start = performance.now(), times = [];
+    const listener = (event) => { if (!event.isComposing) times.push(performance.now() - start); };
+    el.addEventListener('input', listener);
+    el.__cvInputClock = { times, listener };
+  });
+  await locator.pressSequentially(text, { delay: input.charDelayMs, timeout: Math.min(120000, 15000 + input.charCount * input.charDelayMs) });
+  return await locator.evaluate((el) => {
+    const state = el.__cvInputClock;
+    el.removeEventListener('input', state.listener);
+    delete el.__cvInputClock;
+    return state.times.map(Math.round);
+  });
+}
+
 async function recordSmoothClip(browser, projectDir, capId, pageSpec, { storageState, viewport, colorScheme, signal }) {
   const clipSpec = typeof pageSpec.clip === 'object' ? pageSpec.clip : {};
   const durationMs = Math.max(1500, Math.min(15000, Number(clipSpec.durationMs) || 4000));
   const scrollY = Number.isFinite(Number(clipSpec.scrollY)) ? Number(clipSpec.scrollY) : 640;
+  const actions = Array.isArray(clipSpec.actions) ? clipSpec.actions.slice(0, 12) : null;
   const tmpDir = mkdtempSync(join(tmpdir(), 'cv-webclip-'));
   let context = null;
   try {
@@ -161,16 +227,39 @@ async function recordSmoothClip(browser, projectDir, capId, pageSpec, { storageS
     }).catch(() => {});
     const video = page.video();
     await page.waitForTimeout(350);
-    const steps = Math.max(12, Math.min(90, Math.round(durationMs / 45)));
     const startScroll = Number(pageSpec.scrollY) || 0;
     if (startScroll) await page.evaluate((y) => window.scrollTo(0, y), startScroll);
-    const moveMs = Math.max(600, durationMs - 800);
-    for (let i = 1; i <= steps; i += 1) {
-      signal?.throwIfAborted?.();
-      const t = i / steps;
-      const eased = t * t * (3 - 2 * t);
-      await page.evaluate((y) => window.scrollTo(0, y), Math.round(startScroll + scrollY * eased));
-      await page.waitForTimeout(Math.max(16, Math.round(moveMs / steps)));
+
+    if (actions?.length) {
+      for (const act of actions) {
+        signal?.throwIfAborted?.();
+        const type = act?.type || 'hover';
+        if ((type === 'hover' || type === 'click') && typeof act.selector === 'string' && act.selector.trim()) {
+          const loc = page.locator(act.selector.trim()).first();
+          if (await loc.count()) {
+            await loc.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+            const box = await loc.boundingBox().catch(() => null);
+            if (box && box.width > 1 && box.height > 1) {
+              await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 18 });
+              await page.waitForTimeout(160);
+              if (type === 'click') await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            }
+          }
+        } else if (type === 'scroll') {
+          await page.evaluate((y) => window.scrollBy(0, y), Number(act.scrollY) || 320);
+        }
+        await page.waitForTimeout(Math.max(120, Math.min(4000, Number(act.waitMs) || 450)));
+      }
+    } else {
+      const steps = Math.max(12, Math.min(90, Math.round(durationMs / 45)));
+      const moveMs = Math.max(600, durationMs - 800);
+      for (let i = 1; i <= steps; i += 1) {
+        signal?.throwIfAborted?.();
+        const t = i / steps;
+        const eased = t * t * (3 - 2 * t);
+        await page.evaluate((y) => window.scrollTo(0, y), Math.round(startScroll + scrollY * eased));
+        await page.waitForTimeout(Math.max(16, Math.round(moveMs / steps)));
+      }
     }
     await page.waitForTimeout(450);
     const webmPath = await video.path();
@@ -247,13 +336,9 @@ export class AutoRecorder {
       const viewport = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       let rect = locator ? await locator.boundingBox() : null, input = null, protectedRegion;
       if (type === 'type') {
-        const text = String(action.text ?? ''); if (text.length > 2000) throw new Error('Auto-recorded input is limited to 2000 characters per step.');
-        const props = await locator.evaluate((el) => { const s = getComputedStyle(el); return { initialText: 'value' in el ? el.value : el.textContent, sensitive: el.type === 'password' || /password|secret|token|api.?key|ssn|otp/i.test([el.id, el.name, el.autocomplete, el.getAttribute('aria-label')].join(' ')), multiline: el.tagName === 'TEXTAREA' || el.isContentEditable,
-          computedStyle: { fontFamily: s.fontFamily, fontSizePx: parseFloat(s.fontSize), fontWeight: parseInt(s.fontWeight), color: s.color, backgroundColor: s.backgroundColor, paddingPx: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].map(parseFloat), textAlign: s.textAlign, lineHeightPx: parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.4 } }; });
-        const masked = props.sensitive || detectPiiMatches(text).length > 0 || detectPiiMatches(props.initialText).length > 0;
-        input = { ...props, masked, typedText: masked ? '•'.repeat(Math.min(16, [...text].length)) : text, initialText: masked ? '' : props.initialText, charCount: [...text].length, charDelayMs: Math.max(12, Math.min(200, Number(action.charDelayMs) || 30)), timestamps: [] };
-        delete input.sensitive;
-        if (masked && rect) protectedRegion = { x: rect.x / viewport.width, y: rect.y / viewport.height, w: rect.width / viewport.width, h: rect.height / viewport.height, mode: 'solid', piiTypes: ['sensitive_input'] };
+        const inspected = await inspectTypeTarget(locator, String(action.text ?? ''), action.charDelayMs, viewport, rect);
+        input = inspected.input;
+        protectedRegion = inspected.protectedRegion;
       }
       if (action.declutter) await declutterPage(page, { declutter: true, hideSelectors: action.hideSelectors });
       const semantic = Array.isArray(action.targets) && action.targets.length ? await extractTargets(page, action.targets, viewport) : null;
@@ -262,11 +347,9 @@ export class AutoRecorder {
       if (type === 'navigate') await page.goto(webUrl(action.url), { waitUntil: 'domcontentloaded', timeout: 30000 });
       else if (type === 'click') await locator.click({ timeout: 10000 });
       else if (type === 'type') {
-        await locator.fill('', { timeout: 10000 });
-        await locator.evaluate((el) => { const start = performance.now(), times = []; const listener = (event) => { if (!event.isComposing) times.push(performance.now() - start); }; el.addEventListener('input', listener); el.__cvInputClock = { times, listener }; });
-        await locator.pressSequentially(String(action.text ?? ''), { delay: input.charDelayMs, timeout: Math.min(120000, 15000 + input.charCount * input.charDelayMs) });
+        const times = await performTypeAction(locator, String(action.text ?? ''), input);
         input.capturedDurationMs = Math.round(performance.now() - start);
-        input.timestamps = await locator.evaluate((el) => { const state = el.__cvInputClock; el.removeEventListener('input', state.listener); delete el.__cvInputClock; return state.times.map(Math.round); });
+        input.timestamps = times;
       } else if (type === 'scroll') await page.evaluate(({ x, y }) => scrollBy(x, y), { x: Number(action.x) || 0, y: Number(action.y) || 500 });
       else if (type === 'wait' && action.selector) await locator.waitFor({ state: action.state || 'visible', timeout: Math.min(30000, action.timeoutMs || 10000) });
       if (action.waitMs) await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(10000, action.waitMs))));
@@ -302,7 +385,7 @@ export class AutoRecorder {
   async captureWebPack(projectPath, options = {}) {
     const pages = Array.isArray(options.pages) && options.pages.length
       ? options.pages
-      : (options.url ? [{ id: options.id, url: options.url, label: options.label, targets: options.targets, clip: options.clip, waitMs: options.waitMs, scrollY: options.scrollY, scrollToSelector: options.scrollToSelector, hideSelectors: options.hideSelectors, declutter: options.declutter }] : []);
+      : (options.url ? [{ id: options.id, url: options.url, label: options.label, targets: options.targets, interactions: options.interactions, clip: options.clip, waitMs: options.waitMs, scrollY: options.scrollY, scrollToSelector: options.scrollToSelector, hideSelectors: options.hideSelectors, declutter: options.declutter }] : []);
     if (!pages.length || pages.length > 24) throw new Error('Provide 1 to 24 pages (or url) for captureWebPack.');
     const info = readProject(projectPath);
     if (options.expectedRevision !== undefined && info.project.revision !== options.expectedRevision) throw new Error('The project changed. Reload before capturing.');
@@ -350,7 +433,90 @@ export class AutoRecorder {
           const cropSrc = writeAsset(info.projectDir, 'assets/captures', crop.bytes, 'png', `crop_${crop.key}`);
           crops[crop.key] = { src: cropSrc, width: crop.width, height: crop.height, x: crop.x, y: crop.y, w: crop.w, h: crop.h, label: crop.label };
         }
+
         const capId = projectKey(pageSpec.id) || `cap_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+        let currentBeforeSrc = src;
+        let finalAfterSrc = null;
+        const recordedInteractions = [];
+        const regionsMap = { ...targetData.regions };
+
+        if (Array.isArray(pageSpec.interactions) && pageSpec.interactions.length) {
+          const protectedRegions = [];
+          for (const [actIdx, item] of pageSpec.interactions.slice(0, 12).entries()) {
+            const actKind = ['click', 'hover', 'type', 'scroll'].includes(item?.kind) ? item.kind : 'click';
+            const sel = typeof item?.selector === 'string' ? item.selector.trim() : '';
+            if (!sel && actKind !== 'scroll') { warnings.push(`Interaction ${actIdx} missing selector.`); continue; }
+            try {
+              let box = null;
+              let loc = null;
+              if (sel) {
+                loc = page.locator(sel).first();
+                if ((await loc.count()) === 0) { warnings.push(`Interaction ${actIdx} (${sel}) not found.`); continue; }
+                await loc.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+                box = await loc.boundingBox();
+              }
+              const vw = Math.max(1, currentVp.width);
+              const vh = Math.max(1, currentVp.height);
+              const nRect = box && box.width >= 2 && box.height >= 2 ? {
+                x: Math.max(0, Math.min(1, box.x / vw)),
+                y: Math.max(0, Math.min(1, box.y / vh)),
+                w: Math.max(0.002, Math.min(1 - Math.max(0, box.x / vw), box.width / vw)),
+                h: Math.max(0.002, Math.min(1 - Math.max(0, box.y / vh), box.height / vh)),
+              } : null;
+              const point = nRect
+                ? { nx: nRect.x + nRect.w / 2, ny: nRect.y + nRect.h / 2 }
+                : { nx: 0.5, ny: 0.5 };
+              const regionKey = projectKey(item?.region || item?.id) || `inter_${actIdx}`;
+              if (nRect && !regionsMap[regionKey]) {
+                regionsMap[regionKey] = {
+                  ...nRect,
+                  label: typeof item?.label === 'string' && item.label.trim() ? item.label.trim() : regionKey,
+                  selector: sel,
+                };
+              }
+
+              let typedMeta = null;
+              if (actKind === 'type' && loc) {
+                const rawText = String(item?.text ?? '');
+                const inspected = await inspectTypeTarget(loc, rawText, item?.charDelayMs, currentVp, box);
+                if (inspected.protectedRegion) protectedRegions.push(inspected.protectedRegion);
+                const times = await performTypeAction(loc, rawText, inspected.input);
+                typedMeta = {
+                  typedText: inspected.input.typedText,
+                  charDelayMs: inspected.input.charDelayMs,
+                  timestamps: times,
+                };
+              } else if (actKind === 'hover' && loc) {
+                await loc.hover({ timeout: 10000 });
+              } else if (actKind === 'click' && loc) {
+                await loc.click({ timeout: 10000 });
+              } else if (actKind === 'scroll') {
+                await page.evaluate(({ x, y }) => window.scrollBy(x, y), { x: Number(item?.x) || 0, y: Number(item?.y) || 480 });
+              }
+              await page.waitForTimeout(Math.max(80, Math.min(5000, Number(item?.waitMs ?? 350))));
+              await page.evaluate(() => document.fonts.ready).catch(() => {});
+              const afterShot = await safeScreenshot(page, session.scanner, protectedRegions, { privacyMode, redactionMode });
+              const afterSrc = writeAsset(info.projectDir, 'assets/captures', afterShot.bytes, 'png', 'inter_after');
+              finalAfterSrc = afterSrc;
+              recordedInteractions.push({
+                id: projectKey(item?.id) || `act_${actIdx}`,
+                kind: actKind,
+                region: regionKey,
+                selector: sel,
+                ...(typeof item?.label === 'string' && item.label.trim() ? { label: item.label.trim() } : {}),
+                point,
+                ...(nRect ? { nRect } : {}),
+                beforeSrc: currentBeforeSrc,
+                afterSrc,
+                ...(typedMeta || {}),
+              });
+              currentBeforeSrc = afterSrc;
+            } catch (err) {
+              warnings.push(`Interaction ${actIdx} failed: ${String(err?.message || err).slice(0, 120)}`);
+            }
+          }
+        }
+
         let clipMeta = null;
         if (pageSpec.clip && pageSpec.url && !options.cdpUrl) {
           try {
@@ -368,14 +534,16 @@ export class AutoRecorder {
           title: redactMetadata(await page.title().catch(() => '')),
           label: typeof pageSpec.label === 'string' && pageSpec.label.trim() ? pageSpec.label.trim() : redactMetadata(await page.title().catch(() => '')) || `Web page ${idx + 1}`,
           src,
+          ...(finalAfterSrc ? { afterSrc: finalAfterSrc } : {}),
           width: shot.width,
           height: shot.height,
           viewport: currentVp,
           devicePixelRatio: shot.width / Math.max(1, currentVp.width),
           colorScheme,
           privacyMode,
-          regions: targetData.regions,
+          regions: normalizeCaptureRegionMap(regionsMap),
           crops,
+          ...(recordedInteractions.length ? { interactions: recordedInteractions } : {}),
           ...(clipMeta || {}),
           sha256,
           capturedAt: Date.now(),
@@ -394,5 +562,83 @@ export class AutoRecorder {
       if (!options.sessionId && options.keepOpen !== true) await this.close(opened.sessionId).catch(() => {});
     }
   }
+  async promoteStepsToCaptures(projectPath, options = {}) {
+    const info = readProject(projectPath);
+    if (options.expectedRevision !== undefined && info.project.revision !== options.expectedRevision) {
+      throw new Error('The project changed. Reload before promoting steps.');
+    }
+    const safe = await prepareExportFrames(info.project, readProjectFrames(info), {
+      renderFrame: renderRedactedFrame,
+      transformAll: true,
+    });
+    const wantedIds = Array.isArray(options.stepIds) && options.stepIds.length ? new Set(options.stepIds) : null;
+    const prefix = projectKey(options.prefix || 'step');
+    const existing = new Map((info.project.captures || []).map((c) => [c.id, c]));
+    const promoted = [];
+
+    for (const [idx, step] of safe.session.steps.entries()) {
+      if (wantedIds && !wantedIds.has(step.id)) continue;
+      const beforeUrl = safe.frames[step.id];
+      if (!beforeUrl) continue;
+      const beforeImg = await toPngBytes(beforeUrl);
+      const beforeSrc = writeAsset(info.projectDir, 'assets/captures', beforeImg.bytes, 'png', 'prom_before');
+      const afterUrl = safe.frames[`${step.id}:after`];
+      let afterSrc = null;
+      if (afterUrl) {
+        const afterImg = await toPngBytes(afterUrl);
+        afterSrc = writeAsset(info.projectDir, 'assets/captures', afterImg.bytes, 'png', 'prom_after');
+      }
+      const capId = projectKey(options.prefix ? `${prefix}_${step.id}` : `cap_${step.id}`) || `cap_step_${idx}`;
+      const vp = step.viewport || { width: 1440, height: 810 };
+      const regions = { ...(step.semanticRegions || {}) };
+      if (step.nRect && !regions.target) {
+        regions.target = { ...step.nRect, label: step.label || 'Target', ...(step.selector ? { selector: step.selector } : {}) };
+      }
+      const record = normalizeWebCapture({
+        id: capId,
+        kind: 'web-page',
+        pageUrl: step.pageUrl || '',
+        title: step.label || `Step ${idx + 1}`,
+        label: step.label || `Step ${idx + 1}`,
+        src: beforeSrc,
+        ...(afterSrc ? { afterSrc } : {}),
+        width: beforeImg.width,
+        height: beforeImg.height,
+        viewport: vp,
+        devicePixelRatio: beforeImg.width / Math.max(1, vp.width),
+        privacyMode: 'authenticated',
+        regions: normalizeCaptureRegionMap(regions),
+        interactions: [{
+          id: 'act_0',
+          kind: step.kind === 'input' ? 'type' : 'click',
+          region: regions.target ? 'target' : Object.keys(regions)[0],
+          selector: step.selector || '',
+          label: step.label || '',
+          point: { nx: step.nx ?? 0.5, ny: step.ny ?? 0.5 },
+          ...(step.nRect ? { nRect: step.nRect } : {}),
+          beforeSrc,
+          ...(afterSrc ? { afterSrc } : {}),
+          ...(step.input?.typedText ? { typedText: step.input.typedText } : {}),
+          ...(step.input?.charDelayMs ? { charDelayMs: step.input.charDelayMs } : {}),
+          ...(Array.isArray(step.input?.timestamps) ? { timestamps: step.input.timestamps } : {}),
+        }],
+        sha256: 'sha256:' + createHash('sha256').update(beforeImg.bytes).digest('hex'),
+        capturedAt: Date.now(),
+      });
+      if (record) {
+        existing.set(record.id, record);
+        promoted.push(record);
+      }
+    }
+    info.project.captures = [...existing.values()];
+    const saved = writeProject(info.projectDir, createProject(info.project), {
+      expectedRevision: info.project.revision,
+      updatedBy: 'auto-recorder',
+    });
+    return { projectPath: info.projectDir, revision: saved.revision, promotedCount: promoted.length, captures: promoted };
+  }
+}
+export async function promoteStepsToCaptures(projectPath, options = {}) {
+  return autoRecorder.promoteStepsToCaptures(projectPath, options);
 }
 export const autoRecorder = new AutoRecorder();

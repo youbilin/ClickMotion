@@ -63,9 +63,17 @@ function capturePackDigest(pack, dir) {
   return [
     pack.id,
     pack.src ? digest(resolveProjectAsset(dir, pack.src)) : null,
+    pack.afterSrc ? digest(resolveProjectAsset(dir, pack.afterSrc)) : null,
     pack.clipSrc ? digest(resolveProjectAsset(dir, pack.clipSrc)) : null,
     Object.entries(pack.crops || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([k, v]) => [k, v?.src ? digest(resolveProjectAsset(dir, v.src)) : null]),
+    (pack.interactions || []).map((it) => [
+      it.id,
+      it.kind,
+      it.point,
+      it.beforeSrc ? digest(resolveProjectAsset(dir, it.beforeSrc)) : null,
+      it.afterSrc ? digest(resolveProjectAsset(dir, it.afterSrc)) : null,
+    ]),
     pack.regions || {},
   ];
 }

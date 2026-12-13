@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { createProject, isValidThemeId, normalizeTransition, projectKey, SCENE_THEMES } from '../core/model.js';
+import { createProject, isValidThemeId, normalizeSfxTriggers, normalizeTransition, projectKey, SCENE_THEMES } from '../core/model.js';
 import { atomicWrite, readProject, resolveProjectAsset, writeAsset, writeProject } from './workspace.mjs';
 import { BUILTIN_SKILLS_ROOT, listAllVisualSkills, resolveSkillEntry, validateSceneHtml } from './assets-library.mjs';
 
@@ -79,6 +79,7 @@ export function prepareCodeScene(projectPath, { source, props = {}, durationMs =
     }
   }
   const transition = normalizeTransition(options.transition);
+  const sfxTriggers = normalizeSfxTriggers(options.sfxTriggers || props?.sfxTriggers);
   const scene = {
     id,
     type: 'code-scene',
@@ -88,6 +89,7 @@ export function prepareCodeScene(projectPath, { source, props = {}, durationMs =
     assetsBase: `${folder}/assets/`,
     theme: isValidThemeId(theme) ? theme : project.canvas.theme,
     ...(rawRefs.length ? { captureRefs: rawRefs } : {}),
+    ...(sfxTriggers.length ? { sfxTriggers } : {}),
     ...(options.skillId ? { skillId: options.skillId } : {}),
     ...(transition ? { transition } : {}),
     ...(options.groundVariant ? { groundVariant: options.groundVariant } : {}),

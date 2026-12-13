@@ -198,6 +198,11 @@ function buildSceneCaptures() {
     for (const [k, v] of Object.entries(cap.crops || {})) {
       if (v?.src) crops[k] = { ...v, url: assetUrl(v.src) };
     }
+    const interactions = (cap.interactions || []).map((it) => ({
+      ...it,
+      beforeUrl: it.beforeSrc ? assetUrl(it.beforeSrc) : (cap.src ? assetUrl(cap.src) : null),
+      afterUrl: it.afterSrc ? assetUrl(it.afterSrc) : (cap.afterSrc ? assetUrl(cap.afterSrc) : null),
+    }));
     map[cap.id] = {
       id: cap.id,
       kind: cap.kind || 'web-page',
@@ -207,16 +212,19 @@ function buildSceneCaptures() {
       width: cap.width || 1440,
       height: cap.height || 810,
       url: cap.src ? assetUrl(cap.src) : null,
+      afterUrl: cap.afterSrc ? assetUrl(cap.afterSrc) : null,
       clipUrl: cap.clipSrc ? assetUrl(cap.clipSrc) : null,
       clipDurationMs: cap.clipDurationMs || 0,
       regions: cap.regions || {},
       crops,
+      interactions,
     };
   }
   for (const s of project?.tracks?.visual || []) {
     if (s?.type === 'capture-step' && s.id && !map[s.id]) {
       const beforeSrc = s.frame?.before;
       const afterSrc = s.frame?.after;
+      const regions = s.semanticRegions || (s.target?.nRect ? { target: s.target.nRect } : {});
       map[s.id] = {
         id: s.id,
         kind: s.source === 'desktop' ? 'desktop-step' : 'browser-step',
@@ -227,8 +235,22 @@ function buildSceneCaptures() {
         height: s.frame?.viewport?.height || s.viewport?.height || 810,
         url: beforeSrc ? assetUrl(beforeSrc) : null,
         afterUrl: afterSrc ? assetUrl(afterSrc) : null,
-        regions: s.semanticRegions || (s.target?.nRect ? { target: s.target.nRect } : {}),
+        regions,
         crops: {},
+        interactions: [{
+          id: 'act_0',
+          kind: s.kind === 'input' ? 'type' : 'click',
+          selector: s.selector || '',
+          region: 'target',
+          label: s.label || '',
+          point: { nx: s.point?.x ?? 0.5, ny: s.point?.y ?? 0.5 },
+          ...(s.target?.nRect ? { nRect: s.target.nRect } : {}),
+          beforeUrl: beforeSrc ? assetUrl(beforeSrc) : null,
+          afterUrl: afterSrc ? assetUrl(afterSrc) : null,
+          ...(s.input?.typedText ? { typedText: s.input.typedText } : {}),
+          ...(s.input?.charDelayMs ? { charDelayMs: s.input.charDelayMs } : {}),
+          ...(Array.isArray(s.input?.timestamps) ? { timestamps: s.input.timestamps } : {}),
+        }],
       };
     }
   }

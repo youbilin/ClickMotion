@@ -406,13 +406,74 @@ export function normalizeCaptureCropMap(raw) {
   return out;
 }
 
+function normalizeCaptureInteraction(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = ['click', 'hover', 'type', 'scroll'].includes(raw.kind) ? raw.kind : 'click';
+  const beforeSrc = safeAssetSource(raw.beforeSrc);
+  const afterSrc = safeAssetSource(raw.afterSrc);
+  const nx = round(clamp(raw.point?.nx ?? raw.nx ?? (raw.nRect ? raw.nRect.x + raw.nRect.w / 2 : 0.5), 0, 1));
+  const ny = round(clamp(raw.point?.ny ?? raw.ny ?? (raw.nRect ? raw.nRect.y + raw.nRect.h / 2 : 0.5), 0, 1));
+  let nRect = null;
+  if (raw.nRect && typeof raw.nRect === 'object') {
+    const rx = round(clamp(raw.nRect.x, 0, 1));
+    const ry = round(clamp(raw.nRect.y, 0, 1));
+    const rw = round(clamp(raw.nRect.w, 0.002, Math.max(0.002, 1 - rx)));
+    const rh = round(clamp(raw.nRect.h, 0.002, Math.max(0.002, 1 - ry)));
+    nRect = { x: rx, y: ry, w: rw, h: rh };
+  }
+  const region = projectKey(raw.region || raw.target);
+  const timestamps = Array.isArray(raw.timestamps)
+    ? raw.timestamps.slice(0, 2000).map((t) => Math.max(0, Math.round(Number(t) || 0)))
+    : null;
+  return {
+    id: projectKey(raw.id) || `act_${idx}`,
+    kind,
+    ...(region ? { region } : {}),
+    ...(typeof raw.selector === 'string' && raw.selector.trim() ? { selector: raw.selector.trim().slice(0, 400) } : {}),
+    ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 120) } : {}),
+    point: { nx, ny },
+    ...(nRect ? { nRect } : {}),
+    ...(beforeSrc ? { beforeSrc } : {}),
+    ...(afterSrc ? { afterSrc } : {}),
+    ...(typeof raw.typedText === 'string' && raw.typedText ? { typedText: raw.typedText.slice(0, 2000) } : {}),
+    ...(Number.isFinite(Number(raw.charDelayMs)) ? { charDelayMs: Math.round(clamp(raw.charDelayMs, 12, 200)) } : {}),
+    ...(timestamps?.length ? { timestamps } : {}),
+  };
+}
+
+export function normalizeCaptureInteractions(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 16).map((item, idx) => normalizeCaptureInteraction(item, idx)).filter(Boolean);
+}
+
+const VALID_SFX_KINDS = new Set(['click', 'typing', 'whoosh', 'soft-whoosh', 'subtle-pop', 'bloom', 'glide', 'harp', 'hatRoll', 'glitch', 'impact', 'softImpact', 'swell']);
+
+export function normalizeSfxTriggers(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 64).map((raw) => {
+    if (!raw || typeof raw !== 'object') return null;
+    const kind = VALID_SFX_KINDS.has(raw.kind) ? raw.kind : 'click';
+    const hasAt = Number.isFinite(Number(raw.atMs));
+    const cue = typeof raw.cue === 'string' && raw.cue.trim() ? raw.cue.trim().slice(0, 80) : '';
+    if (!hasAt && !cue) return null;
+    return {
+      kind,
+      ...(hasAt ? { atMs: Math.max(0, Math.round(Number(raw.atMs))) } : {}),
+      ...(cue ? { cue } : {}),
+      ...(Number.isFinite(Number(raw.volume)) ? { volume: round(clamp(raw.volume, 0, 1), 3) } : {}),
+    };
+  }).filter(Boolean);
+}
+
 export function normalizeWebCapture(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const src = safeAssetSource(raw.src);
+  const afterSrc = safeAssetSource(raw.afterSrc);
   const clipSrc = safeAssetSource(raw.clipSrc);
   const regions = normalizeCaptureRegionMap(raw.regions);
   const crops = normalizeCaptureCropMap(raw.crops);
-  if (!src && !clipSrc && !Object.keys(crops).length) return null;
+  const interactions = normalizeCaptureInteractions(raw.interactions);
+  if (!src && !afterSrc && !clipSrc && !Object.keys(crops).length && !interactions.length) return null;
   const id = projectKey(raw.id) || createId('cap');
   const kind = ['web-page', 'web-clip', 'element-crop'].includes(raw.kind)
     ? raw.kind
@@ -426,6 +487,7 @@ export function normalizeWebCapture(raw) {
     title: typeof raw.title === 'string' ? raw.title.slice(0, 240) : '',
     label: typeof raw.label === 'string' ? raw.label.slice(0, 240) : '',
     ...(src ? { src } : {}),
+    ...(afterSrc ? { afterSrc } : {}),
     width: Math.max(2, Math.round(Number(raw.width) || vw)),
     height: Math.max(2, Math.round(Number(raw.height) || vh)),
     viewport: { width: vw, height: vh },
@@ -434,6 +496,7 @@ export function normalizeWebCapture(raw) {
     privacyMode: raw.privacyMode === 'public-site' ? 'public-site' : 'authenticated',
     regions,
     crops,
+    ...(interactions.length ? { interactions } : {}),
     ...(clipSrc ? { clipSrc } : {}),
     ...(Number.isFinite(Number(raw.clipDurationMs)) && Number(raw.clipDurationMs) > 0 ? { clipDurationMs: Math.round(clamp(raw.clipDurationMs, 100, 600000)) } : {}),
     ...(typeof raw.sha256 === 'string' && /^sha256:[a-f0-9]{64}$/i.test(raw.sha256) ? { sha256: raw.sha256.toLowerCase() } : {}),
@@ -870,9 +933,11 @@ export function normalizeTracks(steps, raw = {}) {
       const captureRefs = Array.isArray(scene.captureRefs)
         ? [...new Set(scene.captureRefs.map(projectKey).filter(Boolean))].slice(0, 32)
         : [];
+      const sfxTriggers = normalizeSfxTriggers(scene.sfxTriggers);
       visual.push({ ...structuredClone(scene), id: projectKey(scene.id) || createId('scn'),
         ...(scene.type === 'code-scene' ? { entry: safeAssetSource(scene.entry) } : { src: safeAssetSource(scene.src) }),
         ...(captureRefs.length ? { captureRefs } : {}),
+        ...(sfxTriggers.length ? { sfxTriggers } : {}),
         ...(transition ? { transition } : {}),
         ...v4Meta,
         durationMs: clamp(scene.durationMs ?? 4000, 1, 3600000), holdMs: 0 });

@@ -58,8 +58,13 @@ export async function createAssetHost(info, safeFrames = {}) {
   for (const scene of info.project.tracks.visual.filter((item) => item.type === 'capture-step')) for (const frame of stepFrameAssets(scene)) if (frame.src && safeFrames[frame.key]) safePaths.set(frame.src, safeFrames[frame.key]);
   for (const cap of info.project.captures || []) {
     if (cap.src) safePaths.set(cap.src, cap.src);
+    if (cap.afterSrc) safePaths.set(cap.afterSrc, cap.afterSrc);
     if (cap.clipSrc) safePaths.set(cap.clipSrc, cap.clipSrc);
     for (const crop of Object.values(cap.crops || {})) if (crop?.src) safePaths.set(crop.src, crop.src);
+    for (const it of cap.interactions || []) {
+      if (it?.beforeSrc) safePaths.set(it.beforeSrc, it.beforeSrc);
+      if (it?.afterSrc) safePaths.set(it.afterSrc, it.afterSrc);
+    }
   }
   let origin;
   const server = createServer((req, res) => {

@@ -346,6 +346,7 @@ export function buildTimeline(session, options = {}) {
       ...(step.chapterTitle ? { chapterTitle: step.chapterTitle } : {}),
       ...(Number(step.audioLeadMs) > 0 ? { audioLeadMs: clamp(step.audioLeadMs, 0, 600) } : {}),
       ...(Number(step.audioTailMs) > 0 ? { audioTailMs: clamp(step.audioTailMs, 0, 600) } : {}),
+      ...(Array.isArray(step.sfxTriggers) && step.sfxTriggers.length ? { sfxTriggers: step.sfxTriggers } : {}),
       zoomEnabled,
       pageUrl: step.pageUrl || '',
       label: step.label || `Step ${index + 1}`,

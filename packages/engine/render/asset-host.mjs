@@ -13,7 +13,7 @@ import { buildCustomFontsCss, listCustomFonts, resolveCustomFontFile } from '../
 import { stepFrameAssets } from '../../core/frame-assets.js';
 import { redactMetadata } from '../../core/privacy-metadata.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'), RUNTIME = join(ROOT, 'packages/scene-runtime'), CORE = join(ROOT, 'packages/core');
-const MIME = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json', '.geojson': 'application/geo+json', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.glb': 'model/gltf-binary' };
+const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8', '.json': 'application/json; charset=utf-8', '.geojson': 'application/geo+json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml; charset=utf-8', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.glb': 'model/gltf-binary' };
 function localFile(root, name) {
   const path = resolve(root, name), rel = relative(realpathSync(root), existsSync(path) ? realpathSync(path) : path);
   if (rel.startsWith('..') || isAbsolute(rel) || !existsSync(path) || !statSync(path).isFile()) throw new Error('Asset is outside its permitted directory.');
@@ -46,7 +46,7 @@ export function sceneDocument(source, baseUrl, options = {}) {
   const styleTokensHref = options.styleTokensHref || `${baseUrl}style/${styleId}/tokens.css`;
   const styleLink = `<link rel="stylesheet" href="${styleTokensHref}">`;
   const customFontsLink = `<link rel="stylesheet" href="${baseUrl}custom-fonts.css">`;
-  const head = `<script src="${runtime}clock.js"></script><link rel="stylesheet" href="${runtime}dist/fonts.css">${customFontsLink}<link rel="stylesheet" href="${runtime}tokens.css">${styleLink}<link rel="stylesheet" href="${skills}scenes.css"><script type="importmap">${imports}</script>`;
+  const head = `<meta charset="utf-8"><script src="${runtime}clock.js"></script><link rel="stylesheet" href="${runtime}dist/fonts.css">${customFontsLink}<link rel="stylesheet" href="${runtime}tokens.css">${styleLink}<link rel="stylesheet" href="${skills}scenes.css"><script type="importmap">${imports}</script>`;
   const html = source.replaceAll('__CLICKVIDEO_RUNTIME__', runtime.replace(/\/$/, '')).replaceAll('__CLICKVIDEO_SKILLS__', skills.replace(/\/$/, ''));
   const body = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (match) => match + head) : `<html><head>${head}</head><body>${html}</body></html>`;
   return body.replace(/<\/body>/i, `<script src="${runtime}bootstrap.js"></script></body>`);
@@ -73,7 +73,7 @@ export async function createAssetHost(info, safeFrames = {}) {
       res.setHeader('Content-Security-Policy', csp);
       if (route === 'stage') {
         const parent = String(info.embed?.parentOrigin || '').replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-        res.setHeader('Content-Type', 'text/html'); res.end(`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${prefix}runtime/dist/fonts.css"><link rel="stylesheet" href="${prefix}custom-fonts.css"><link rel="stylesheet" href="${prefix}runtime/stage.css"></head><body data-base="${prefix}" data-parent-origin="${parent}"><div id="visual"><canvas id="capture"></canvas><video id="clip" muted playsinline></video></div><canvas id="webcam"></canvas><div id="captions"></div><script type="module" src="${prefix}runtime/${info.embed ? 'stage-embed' : 'stage'}.js"></script></body></html>`); return;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(`<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${prefix}runtime/dist/fonts.css"><link rel="stylesheet" href="${prefix}custom-fonts.css"><link rel="stylesheet" href="${prefix}runtime/stage.css"></head><body data-base="${prefix}" data-parent-origin="${parent}"><div id="visual"><canvas id="capture"></canvas><video id="clip" muted playsinline></video></div><canvas id="webcam"></canvas><div id="captions"></div><script type="module" src="${prefix}runtime/${info.embed ? 'stage-embed' : 'stage'}.js"></script></body></html>`); return;
       }
       if (route === 'custom-fonts.css') {
         const fonts = listCustomFonts({ projectDir: info.projectDir, configDir: info.configDir });
@@ -118,12 +118,12 @@ export async function createAssetHost(info, safeFrames = {}) {
         try { styleInfo = resolveStyleSkill(styleId, { configDir: info.configDir }); }
         catch { styleInfo = resolveStyleSkill('obsidian-glass', { configDir: info.configDir }); }
         if (subFile === 'tokens.css') {
-          res.setHeader('Content-Type', 'text/css');
+          res.setHeader('Content-Type', 'text/css; charset=utf-8');
           res.end(styleInfo.tokensFile ? readFileSync(styleInfo.tokensFile, 'utf8') : '');
           return;
         }
         if (subFile === 'backdrop.js') {
-          res.setHeader('Content-Type', 'text/javascript');
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
           res.end(styleInfo.backdropFile ? readFileSync(styleInfo.backdropFile, 'utf8') : 'export function drawBackdrop(){}');
           return;
         }
@@ -152,7 +152,7 @@ export async function createAssetHost(info, safeFrames = {}) {
         if (!scene || scene.type !== 'code-scene') throw new Error('Scene not found.');
         const file = scene.virtualSkill ? localFile(SKILLS_ROOT, `scenes/${scene.virtualSkill}/index.html`) : resolveProjectAsset(info.projectDir, scene.entry);
         const sceneStyleId = scene.theme || info.project.canvas?.theme || 'obsidian-glass';
-        res.setHeader('Content-Type', 'text/html');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(sceneDocument(readFileSync(file, 'utf8'), `${origin}${prefix}`, { styleId: sceneStyleId }));
         return;
       }

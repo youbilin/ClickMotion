@@ -35,12 +35,12 @@ V11 established deep engine quality (`dials`, anti-drift `script-review.md`, `de
 
 | Milestone | Scope & Key Deliverables | Status | Commit |
 |---|---|---|---|
-| **M0** | Delete legacy docs & obsolete `scene-authoring` skill; rebuild clean v1.0.0 documentation (`README.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `llms.txt`, `docs/{V12_PLAN,ARCHITECTURE,MCP,USAGE,PRIVACY}.md`); unify `click-video` slug & `1.0.0` version across manifests, CI, and release scripts | In Progress | — |
-| **M1** | Core schema & engine V12 upgrades: `normalizeReviewNotes`, `normalizeSpeedRamps`, `toggleTimeCut`/`isRangeCut`, `project-snapshot.mjs`, `review-notes.mjs`, `telemetry-planner.mjs`, and unified `clickvideo` CLI commands (`setup`, `init`, `snapshot`, `script-audit`, `sample`, `publish-pack`, `telemetry`, `mcp-config`) | Pending | — |
-| **M2** | Zero-flicker stage hot-patch (`stage.js` `patch()`, `stage-embed.js` `clickvideo.stage.patch`, `asset-host.mjs` `update()`) + Bridge V12 parity (`POST /v1/stage-sessions/:id/sync`, V11/V12 `ACTIONS`, `/script-audit`, `/snapshot`, `/delivered-qa`, `/review-prompt`, and `sample_html`/`remux_audio`/`publish_pack`/`delivered_qa` render jobs) | Pending | — |
-| **M3** | Studio 2.0 React Workbench V12 overhaul: zero-flicker preview + direct canvas redaction & review-note overlay, `PropsPanel` V12 (`shape-morph`, `dials`, brief anchors, reference `style-clone`, `designedHolds`, telemetry auto-zoom/ramp), `ScriptPanel` (anti-drift audit, Edit-by-Transcript, Review Notes tab), Dubbing `split_take`, `ExportPanel` V12 targets + `QaReview.tsx` workspace | Pending | — |
-| **M4** | MCP v3 V12 sync (`project_inspect` `snapshot` & `review_notes`; `project_configure` `reviewNote`, `resolveReviewNoteId`, `deleteReviewNoteId`, `telemetryPlan`, `transcriptCuts`), 4 Archetype Playbooks (`repo-launch`, `saas-demo`, `tech-explainer`, `raw-take-polish`), Clean-Context Blind Critic Protocol, and cross-agent v1.0.0 Skills sync | Pending | — |
-| **M5** | Full end-to-end build & regression (`studio-app` tsc+Vite build, extension zip `clickvideo-extension-1.0.0.zip`, desktop-web bundle, `scripts/check.mjs`, full `scripts/test.mjs`, `cargo test --locked`) and final status publication | Pending | — |
+| **M0** | Delete legacy docs & obsolete `scene-authoring` skill; rebuild clean v1.0.0 documentation (`README.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `llms.txt`, `docs/{V12_PLAN,ARCHITECTURE,MCP,USAGE,PRIVACY}.md`); unify `click-video` slug & `1.0.0` version across manifests, CI, and release scripts | Complete | `ab78d81` |
+| **M1** | Core schema & engine V12 upgrades: `normalizeReviewNotes`, `normalizeSpeedRamps`, `toggleTimeCut`/`isRangeCut`, `project-snapshot.mjs`, `review-notes.mjs`, `telemetry-planner.mjs`, and unified `clickvideo` CLI commands (`setup`, `init`, `snapshot`, `script-audit`, `sample`, `publish-pack`, `telemetry`, `mcp-config`) | Complete | `226a23c` |
+| **M2** | Zero-flicker stage hot-patch (`stage.js` `patch()`, `stage-embed.js` `clickvideo.stage.patch`, `asset-host.mjs` `update()`) + Bridge V12 parity (`POST /v1/stage-sessions/:id/sync`, V11/V12 `ACTIONS`, `/script-audit`, `/snapshot`, `/delivered-qa`, `/review-prompt`, and `sample_html`/`remux_audio`/`publish_pack`/`delivered_qa` render jobs) | Complete | `f033115` |
+| **M3** | Studio 2.0 React Workbench V12 overhaul: zero-flicker preview + direct canvas redaction & review-note overlay, `PropsPanel` V12 (`shape-morph`, `dials`, brief anchors, reference `style-clone`, `designedHolds`, telemetry auto-zoom/ramp), `ScriptPanel` (anti-drift audit, Edit-by-Transcript, Review Notes tab), Dubbing `split_take`, `ExportPanel` V12 targets + `QaReview.tsx` workspace | Complete | `05e7503` |
+| **M4** | MCP v3 V12 sync (`project_inspect` `snapshot` & `review_notes`; `project_configure` `reviewNote`, `resolveReviewNoteId`, `deleteReviewNoteId`, `telemetryPlan`, `transcriptCuts`), 4 Archetype Playbooks (`repo-launch`, `saas-demo`, `tech-explainer`, `raw-take-polish`), Clean-Context Blind Critic Protocol, and cross-agent v1.0.0 Skills sync | Complete | `f2e8698` |
+| **M5** | Full end-to-end build & regression (`studio-app` tsc+Vite build, extension zip `clickvideo-extension-1.0.0.zip`, desktop-web bundle, `scripts/check.mjs`, full `scripts/test.mjs`, `cargo test --locked`) and final status publication | Complete | Release |
 
 ---
 
@@ -63,3 +63,12 @@ V11 established deep engine quality (`dials`, anti-drift `script-review.md`, `de
 ### M4 — MCP v3, Archetypes & Blind Critic Contracts
 - Preserves the exact 12-tool `V3_TOOLS` surface while routing `snapshot`, `review_notes`, `reviewNote`, `resolveReviewNoteId`, `deleteReviewNoteId`, `telemetryPlan`, and `transcriptCuts`.
 - Ships 4 end-to-end Archetype Playbooks and enforces Clean-Context Blind Critic visual QA before release.
+
+---
+
+## 5. Verification Record (`v1.0.0`)
+
+- **Static & Version Checks**: `npm run check` (`node scripts/check.mjs` — 212 JS files, MV3 manifest, zero `chrome.*` leaks, zero root npm deps, 381 secret-scan files, complete doc set) and `node scripts/prepare-release.mjs --check-versions` (`{"ok":true,"version":"1.0.0"}`) passed.
+- **Studio 2.0 & Web Bundles**: `npm --prefix packages/studio-app run check` (`tsc --noEmit`), `npm --prefix packages/studio-app run build` (500 modules transformed via Vite), `node scripts/build-ext.mjs`, `node scripts/package.mjs` (`dist/clickvideo-extension-1.0.0.zip`, 59 files), and `node scripts/build-desktop-web.mjs` exited cleanly.
+- **Full JS Test Suite**: `node scripts/test.mjs --test-concurrency=1` across 55 test files — **297 passed, 0 failed, 2 skipped** (optional local SenseVoice & MODNet weights not installed).
+- **Desktop Rust Tauri Suite**: `node scripts/desktop.mjs test --locked` (`clickvideo-desktop v1.0.0`, `stable-x86_64-pc-windows-gnu`) — **38 passed, 0 failed, 0 ignored**.

@@ -32,7 +32,7 @@ jobs:
           $lib = & ./scripts/prepare-capture-runtime.ps1 -Destination "$env:RUNNER_TEMP/clickcapture-sherpa"
           "SHERPA_ONNX_LIB_DIR=$lib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run ClickCapture Rust tests
-        run: cargo test --manifest-path apps/capture-studio/src-tauri/Cargo.toml
+        run: node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
       - name: Build ClickCapture NSIS installer
         working-directory: apps/capture-studio
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis

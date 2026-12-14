@@ -42,63 +42,6 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // Cargo runs tests in deps/. Windows looks there, then in System32
-        // before PATH, where an incompatible system ONNX runtime may win.
-        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        // Cargo can nest the hash under the package name or join both
-        // into one directory. Both layouts share <profile>/build/.
-        let profile = out
-            .ancestors()
-            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
-            .and_then(std::path::Path::parent)
-            .expect("Expected Cargo profile directory above build/");
-        // A restored Cargo cache can retain the extracted libraries but omit
-        // the profile-level DLLs. Use the exact same pinned archive as sys.
-        let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-            Ok("x86_64") => "x64",
-            Ok("aarch64") => "arm64",
-            _ => panic!("Unsupported Windows speech runtime architecture"),
-        };
-        println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
-        let lib = std::env::var_os("SHERPA_ONNX_LIB_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                profile
-                    .parent()
-                    .unwrap()
-                    .join("sherpa-onnx-prebuilt")
-                    .join(format!(
-                        "sherpa-onnx-v2.0.4-win-{arch}-shared-MT-Release-lib"
-                    ))
-                    .join("lib")
-            });
-        std::fs::create_dir_all(profile.join("deps")).unwrap();
-        for name in [
-            "onnxruntime.dll",
-            "sherpa-onnx-c-api.dll",
-            "onnxruntime_providers_shared.dll",
-        ] {
-            let src = if lib.join(name).is_file() {
-                lib.join(name)
-            } else {
-                profile.join(name)
-            };
-            println!("cargo:rerun-if-changed={}", src.display());
-            let bytes = std::fs::read(&src).unwrap_or_else(|err| {
-                panic!(
-                    "Missing {} ({err}), also checked {}",
-                    src.display(),
-                    lib.display()
-                )
-            });
-            for dest in [profile.join(name), profile.join("deps").join(name)] {
-                if dest != src && std::fs::read(&dest).as_deref().ok() != Some(bytes.as_slice()) {
-                    std::fs::copy(&src, dest).expect("Failed to stage sherpa runtime");
-                }
-            }
-        }
-    }
     // Rust's self-contained GNU runtime uses SEH. Some MinGW C++ toolchains
     // use SJLJ instead and require their own unwinder for Signalsmith.
     if std::env::var("TARGET").is_ok_and(|t| t.ends_with("windows-gnu")) {

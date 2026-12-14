@@ -29,6 +29,8 @@ const COMMANDS: &[&str] = &[
     "capture_save_edit",
     "capture_asr_status",
     "capture_download_asr_model",
+    "capture_transcribe_audio",
+    "capture_auto_trim_silences",
     "capture_preview_frame",
     "capture_close_preview",
     "capture_recluster_zooms",
@@ -40,6 +42,26 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // Cargo runs tests in deps/. Windows looks there, then in System32
+        // before PATH, where an incompatible system ONNX runtime may win.
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let profile = out.ancestors().nth(3).unwrap();
+        for name in [
+            "onnxruntime.dll",
+            "sherpa-onnx-c-api.dll",
+            "onnxruntime_providers_shared.dll",
+        ] {
+            let src = profile.join(name);
+            let dest = profile.join("deps").join(name);
+            println!("cargo:rerun-if-changed={}", src.display());
+            if std::fs::read(&dest).ok()
+                != Some(std::fs::read(&src).expect("Missing sherpa runtime"))
+            {
+                std::fs::copy(&src, dest).expect("Failed to stage sherpa runtime for Rust tests");
+            }
+        }
+    }
     // Rust's self-contained GNU runtime uses SEH. Some MinGW C++ toolchains
     // use SJLJ instead and require their own unwinder for Signalsmith.
     if std::env::var("TARGET").is_ok_and(|t| t.ends_with("windows-gnu")) {

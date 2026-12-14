@@ -35,6 +35,8 @@
     "allow-capture-save-edit",
     "allow-capture-asr-status",
     "allow-capture-download-asr-model",
+    "allow-capture-transcribe-audio",
+    "allow-capture-auto-trim-silences",
     "allow-capture-preview-frame",
     "allow-capture-close-preview",
     "allow-capture-recluster-zooms",

@@ -849,6 +849,8 @@ pub fn run() {
             capture_save_edit,
             asr::capture_asr_status,
             asr::capture_download_asr_model,
+            asr::capture_transcribe_audio,
+            asr::capture_auto_trim_silences,
             gpu::preview::capture_preview_frame,
             gpu::preview::capture_close_preview,
             capture_recluster_zooms,

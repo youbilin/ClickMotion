@@ -136,6 +136,12 @@ impl Asset {
 }
 
 impl Model {
+    pub fn path(self, dir: &Path, index: usize) -> String {
+        dir.join(self.assets()[index].local)
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn assets(self) -> &'static [Asset] {
         match self {
             Self::Paraformer => &PARA,
@@ -210,7 +216,7 @@ mod tests {
     #[test]
     fn shared_runtime_loads_without_models() {
         assert!(sherpa_onnx::version().contains("2.0.4"));
-        assert!(!sherpa_onnx::onnxruntime_version().is_empty());
+        assert!(sherpa_onnx::onnxruntime_version().starts_with("1.28."));
     }
 
     #[test]

@@ -30,6 +30,8 @@ pollster = "0.4"
 ssstretch = "0.1"
 bytemuck = "1"
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+# Direct links dependency orders its native DLL staging before our build.rs.
+sherpa-onnx-sys = { version = "=2.0.4", default-features = false, features = ["shared"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 sha2 = "0.11"
 windows = { version = "0.62", features = [
@@ -55,6 +57,10 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_HiDpi",
 ] }
+
+# Cache checks scan up to 246 MB before inference, even during local development.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 opt-level = "z"

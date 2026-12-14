@@ -14,7 +14,9 @@
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node scripts/test.mjs --test-concurrency=1",
+    "clean": "node scripts/clean.mjs",
     "build:capture": "node scripts/build-capture-studio.mjs",
+    "smoke:capture": "node scripts/smoke-capture-studio.mjs",
     "test:rust:cvcap": "node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml",
     "check:rust:capture": "node scripts/v2-rust.mjs check apps/capture-studio/src-tauri/Cargo.toml",
     "mcp": "node mcp/server.mjs",

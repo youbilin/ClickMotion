@@ -237,12 +237,50 @@ mod tests {
     #[test]
     #[ignore = "requires cached models and CLICKCAPTURE_ASR_WAV (60 s speech with gaps)"]
     fn real_asr_60s() {
+        use cvcap::{CvcapReader, CvcapWriter, CvcapWriterConfig, TileEncoding};
+        use std::fs;
         let dir = super::super::models::directory().unwrap();
         let wav = std::path::PathBuf::from(std::env::var_os("CLICKCAPTURE_ASR_WAV").unwrap());
         assert_eq!(wav.metadata().unwrap().len(), 44 + 60000 * 192);
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("speech.cvcap");
+        fs::create_dir_all(package.join("audio")).unwrap();
+        fs::copy(&wav, package.join("audio/mic.wav")).unwrap();
+        let mut writer = CvcapWriter::create(
+            &package,
+            CvcapWriterConfig {
+                id: "asr-test".into(),
+                width: 160,
+                height: 90,
+                nominal_fps: 30,
+                encoding: TileEncoding::Qoi,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer
+            .write_frame_rgba(0, &[32, 32, 32, 255].repeat(160 * 90))
+            .unwrap();
+        writer.set_mic_audio_rel(Some("audio/mic.wav".into()));
+        writer.finish(Some(60000), false).unwrap();
+        let reader = CvcapReader::open(&package, 1).unwrap();
+        let track = audio::track(&package, &reader.manifest.tracks).unwrap();
         for model in [Model::Paraformer, Model::SenseVoice, Model::Vad] {
             let start = std::time::Instant::now();
-            let output = analyze(&dir, &wav, 60000, model, 600, |_| {}).unwrap();
+            let mut progress = 0;
+            let output = analyze(
+                &dir,
+                &track,
+                reader.manifest.video.duration_ms,
+                model,
+                600,
+                |pct| {
+                    assert!(pct >= progress);
+                    progress = pct;
+                },
+            )
+            .unwrap();
+            assert_eq!(progress, 100);
             eprintln!(
                 "{model:?} {:?}, {} gaps, {} cues, {} unaligned",
                 start.elapsed(),
@@ -251,23 +289,41 @@ mod tests {
                 output.segment_count_without_timestamps
             );
             assert!(!output.silences.is_empty());
+            let mut edit = reader.get_edit_recipe().unwrap();
             if model != Model::Vad {
-                eprintln!(
-                    "{:?}",
-                    output
-                        .cues
-                        .iter()
-                        .take(30)
-                        .map(|c| &c.word)
-                        .collect::<Vec<_>>()
-                );
                 assert!(output.cues.len() > 10);
                 assert!(output
                     .cues
                     .iter()
                     .all(|c| c.start_ms < c.end_ms && c.end_ms <= 60000));
                 assert!(output.cues.windows(2).all(|p| p[0].end_ms <= p[1].start_ms));
+                edit.captions.cues = output
+                    .cues
+                    .iter()
+                    .map(|c| serde_json::to_value(c).unwrap())
+                    .collect();
+                let cue = &output.cues[0];
+                edit.cuts = vec![CutEntry {
+                    id: "word".into(),
+                    start_ms: cue.start_ms,
+                    end_ms: cue.end_ms,
+                    reason: "transcript".into(),
+                }];
             }
+            let gaps = output.silences.len();
+            let edit = output.trim(edit);
+            reader.save_edit_recipe(&edit).unwrap();
+            let saved = CvcapReader::open(&package, 1)
+                .unwrap()
+                .get_edit_recipe()
+                .unwrap();
+            assert_eq!(saved.captions.cues, edit.captions.cues);
+            assert_eq!(saved.cuts.len(), gaps + 1);
+            assert_eq!(saved.cuts[0].reason, "transcript");
+            assert!(saved.cuts[1..]
+                .iter()
+                .all(|cut| cut.reason == "silence" && cut.start_ms < cut.end_ms));
         }
+        assert_eq!(fs::read(track).unwrap(), fs::read(wav).unwrap());
     }
 }

@@ -11,6 +11,8 @@ crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs needs the runtime staged before it can copy DLLs beside the tests.
+sherpa-onnx-sys = { version = "=2.0.4", default-features = false, features = ["shared"] }
 
 [dependencies]
 cvcap = { path = "../../../packages/cvcap/rust" }
@@ -30,8 +32,6 @@ pollster = "0.4"
 ssstretch = "0.1"
 bytemuck = "1"
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
-# Direct links dependency orders its native DLL staging before our build.rs.
-sherpa-onnx-sys = { version = "=2.0.4", default-features = false, features = ["shared"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 sha2 = "0.11"
 windows = { version = "0.62", features = [

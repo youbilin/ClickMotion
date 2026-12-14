@@ -35,7 +35,40 @@ Remove-Item Env:CLICKCAPTURE_COMPOSITOR, Env:CLICKCAPTURE_AUDIO_STRETCH
 
 本机 RTX 4060 Laptop GPU、Vulkan、调试构建，1 秒静态底图加光标和缩放，FFprobe 核对输出为 3840 × 2160 共 60 帧。首次单次测量 GPU 为 4.20 秒，CPU 为 25.66 秒。测试只对比当前两个合成后端，发行版与 V2 基线仍需独立测量。
 
+## M1-2 本地转写和点字删剪
+
+在桌面工作台打开有录音的采集包，进入「字幕与声音」。默认用 Paraformer 识别中英混读。展开模型设置可切换到开启 ITN 的 SenseVoice，选择 Hugging Face 或国内镜像，也能调整最短停顿。第一次使用会下载所需模型并继续处理。缓存目录为 `%LOCALAPPDATA%\ClickCapture\models`。下载固定版本，按字节数和 SHA-256 校验后原子替换，推理前重新校验。只有模型下载访问网络。
+
+- 读取包内的麦克风音轨，文件缺失时尝试系统音轨。支持录制器写出的 48 kHz 双声道 PCM16 WAV，分块转成 16 kHz 单声道。Silero VAD 在源时间轴上切分语音。
+- 点击词语可跳过对应片段，再次点击恢复。时间戳缺失时保留整段语音的边界，并提示用户该段只能整段剪辑。空转写会保留已有字幕。
+- 「自动去气口」只需约 2.3 MB 的 VAD 模型。默认处理语音之间至少 600 ms 的停顿，前后各保留 100 ms，保留片头和片尾。重复操作仅替换 `reason: "silence"` 的区间。点字剪辑、手动剪辑和字幕样式随当前编辑保留。
+- 结果进入撤销和重做历史，由工作台串行保存到 `edit.json`。浏览器演示模式和无音轨的项目禁用语音操作。CI 使用小型测试夹具，构建时会获取原生运行库，两个大型模型只在显式请求时下载。
+
+### 复现真实模型测试
+
+在仓库根目录用 PowerShell 执行。首次运行需要联网，两个模型连同词表和 VAD 共约 485 MB。也可以用有语音和停顿的 60 秒录制器音轨替代下方混读样音。测试在临时目录创建采集包、回读字幕和剪辑、逐字节比对音轨。
+
+```powershell
+New-Item -ItemType Directory -Force .tmp | Out-Null
+curl.exe -fsSL https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14/resolve/def027084691107096b5ebba69785756d63de6c5/test_wavs/6-zh-en.wav -o .tmp/mixed.wav
+ffmpeg -v error -i .tmp/mixed.wav -af "apad=whole_dur=10,aloop=loop=5:size=160000" -t 60 -ac 2 -ar 48000 -c:a pcm_s16le -fflags +bitexact .tmp/asr-60.wav
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- fetch_asr_models --ignored --nocapture
+$env:CLICKCAPTURE_ASR_WAV = (Resolve-Path .tmp/asr-60.wav).Path
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- real_asr_60s --ignored --nocapture
+```
+
+在 Windows、i7-13700H、GNU 调试构建下，8.1 秒混读样音补静音并重复 6 次。计时包含本地校验、模型加载、读取音轨、重采样、VAD 和识别，排除网络、构建、配方写入。采集包测试单次记录如下。
+
+| 处理方式 | 60 秒样音耗时 | 词条 | 内部停顿 |
+| --- | ---: | ---: | ---: |
+| Paraformer int8 | 3.84 秒 | 84 | 5 |
+| SenseVoice int8 | 3.05 秒 | 84 | 5 |
+| 仅 Silero VAD | 0.40 秒 | — | 5 |
+
+两种模型均返回单调的词级时间戳。该样本只用于回归和计时，尚未测量自然长录音和噪声下的字错率。浏览器交互使用模拟桌面接口验证下载失败重试、转写期间切换样式、点字恢复和剪辑撤销重做。
+
 ## 后续验证
 
 - GPU 仍需上传解码后的 RGBA 并回读帧数据。D3D11 共享纹理零拷贝、完整人像分割和长素材吞吐量尚未验收。
-- M1-2 仍需用本地 ASR 和 VAD 替换工作台模拟字幕。M1-3 仍需完成可分发的编码器、授权材料与签名流程。
+- M1-2 仍需验证其他音频格式、繁体中文转换和纯英文轻量模型。国内镜像及安装后的桌面端全流程还需独立验证。
+- M1-3 仍需完成可分发的编码器、第三方授权材料、安装包验证与签名流程。

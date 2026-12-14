@@ -21,6 +21,7 @@ export async function mount(container, spec, ctx = {}) {
   `;
 
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('font-family', 'Inter, "Noto Sans SC", sans-serif');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.style.cssText = 'position: absolute; inset: 0; width: 100%; height: 100%;';
 
@@ -150,6 +151,8 @@ export async function mount(container, spec, ctx = {}) {
         const p = easeOutCubic((localTimeMs - appear) / 360);
         const pos = posById.get(n.id);
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.setAttribute('data-layout-id', n.id);
+        g.setAttribute('class', 'cm-node');
         g.setAttribute('transform', `translate(${pos.x}, ${pos.y}) scale(${lerp(0.84, 1, p).toFixed(3)})`);
         g.setAttribute('opacity', p.toFixed(3));
 

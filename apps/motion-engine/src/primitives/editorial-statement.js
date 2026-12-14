@@ -20,6 +20,7 @@ export async function mount(container, spec, ctx = {}) {
 
   const inner = document.createElement('div');
   inner.style.cssText = 'max-width: 1280px; display: flex; flex-direction: column; gap: 28px; align-items: center;';
+  inner.dataset.layoutId = 'statement';
   root.appendChild(inner);
   container.appendChild(root);
 

@@ -18,5 +18,8 @@
     "@napi-rs/canvas": "1.2.1",
     "playwright": "1.65.2",
     "ws": "8.23.0"
+  },
+  "optionalDependencies": {
+    "elkjs": "0.12.2"
   }
 }

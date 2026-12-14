@@ -207,6 +207,10 @@ export async function renderMaster({
     throw new Error('render_master requires a composed timeline.');
   }
 
+  if (timeline.geometryAudit?.ok === false) {
+    throw new Error('Geometry audit failed. Correct the reported layout errors and run compose_scenes again.');
+  }
+
   const outDir = path.resolve(
     workspaceDir || (outputPath ? path.dirname(path.resolve(outputPath)) : path.dirname(path.resolve(timelinePath || 'timeline.json'))),
   );

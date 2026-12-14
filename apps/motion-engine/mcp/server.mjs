@@ -6,6 +6,8 @@ import { buildChoreographyScript } from '../src/script/choreography.mjs';
 import { mineRepositoryEvidence } from '../src/script/evidence-mining.mjs';
 import { exportShotlistFromScript } from '../src/script/shotlist-exporter.mjs';
 import { captureWeb } from '../src/web-capture/index.mjs';
+import { layoutCanvases } from '../src/render/canvas-layout.mjs';
+import { auditGeometry } from '../src/render/geometry-audit.mjs';
 import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { voiceAndCaptions } from '../src/voice/index.mjs';
@@ -100,6 +102,8 @@ export const TOOLS = Object.freeze([
         script: { type: 'object' },
         voiceManifestPath: { type: 'string' },
         voiceResult: { type: 'object' },
+        skipGeometryAudit: { type: 'boolean' },
+        generateContactSheet: { type: 'boolean' },
         cvcapPaths: { type: 'object' },
         webCaptures: { type: 'object' },
         palette: { type: 'string', enum: ['obsidian-amber', 'editorial-paper', 'graphite-mint', 'cobalt-ink'] },
@@ -301,7 +305,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         }
       }
 
-      const { timeline, timelinePath } = composeTimeline({
+      const { timeline } = composeTimeline({
         script,
         cvcapPaths: mergedCvcap,
         webCaptures: args.webCaptures || {},
@@ -310,12 +314,16 @@ export async function handleToolCall(name, args = {}, context = {}) {
         aspectRatio: args.aspectRatio,
         resolution: args.resolution || '1080p',
         fps: args.fps || 60,
-        outputDir: wsDir,
       });
+      await layoutCanvases(timeline);
+      const { geometryAudit, contactSheetPath } = await auditGeometry(timeline, wsDir, args);
+      const timelinePath = path.join(wsDir, 'timeline.json');
+      if (geometryAudit) timeline.geometryAudit = geometryAudit;
+      fs.writeFileSync(timelinePath, JSON.stringify(timeline, null, 2), 'utf8');
 
       return mcpResult({
         workspaceDir: wsDir,
-        timelinePath,
+        timelinePath, geometryAudit, contactSheetPath,
         totalDurationMs: timeline.totalDurationMs,
         segmentCount: timeline.segments.length,
         width: timeline.width,

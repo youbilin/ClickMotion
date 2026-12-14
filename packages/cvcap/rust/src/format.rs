@@ -500,7 +500,7 @@ pub fn cluster_events_to_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<
         .filter(|e| {
             matches!(e.kind.as_str(), "click" | "dblclick" | "typing-burst")
                 && e.t < duration_ms
-                && !e.target.as_ref().is_some_and(|t| t.is_password)
+                && !(e.kind == "typing-burst" && e.target.as_ref().is_some_and(|t| t.is_password))
                 && (0.0..=1.0).contains(&e.nx)
                 && (0.0..=1.0).contains(&e.ny)
         })

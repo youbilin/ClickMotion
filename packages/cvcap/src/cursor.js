@@ -45,7 +45,7 @@ export function clusterEventsToZooms(events, durationMs, { minGapMs = 1800, defa
   if (!Number.isFinite(durationMs) || durationMs < hold) return [];
   const list = (Array.isArray(events) ? events : [])
     .filter((e) => e && ['click', 'dblclick', 'typing-burst'].includes(e.kind)
-      && !e.target?.isPassword && Number.isFinite(e.t) && e.t >= 0 && e.t < durationMs
+      && !(e.kind === 'typing-burst' && e.target?.isPassword) && Number.isFinite(e.t) && e.t >= 0 && e.t < durationMs
       && [e.nx, e.ny].every((n) => Number.isFinite(n) && n >= 0 && n <= 1))
     .sort((a, b) => a.t - b.t);
   const zooms = [];

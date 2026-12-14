@@ -3,6 +3,7 @@ pub mod audio_capture;
 pub mod capture;
 pub mod cvcap_recorder;
 pub mod export;
+mod gpu;
 pub mod input_hook;
 pub mod overlay;
 pub mod protocol;

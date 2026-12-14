@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditRecipe, OpenedPackage, ZoomEntry } from '../types';
 import { reclusterZooms, saveEditRecipe } from '../bridge';
-import { nextOutputStepMs, renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
+import { nextOutputStepMs, framePoint } from '../renderer/motion.js';
+import { renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
 import { Inspector } from './Inspector';
 import { Timeline } from './Timeline';
 import { ExportModal } from './ExportModal';
@@ -20,7 +21,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   onBack,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const frameRectRef = useRef({ x: 0, y: 0, w: 1, h: 1 });
+  const frameRectRef = useRef({ x: 0, y: 0, w: 1, h: 1, fx: 0.5, fy: 0.5, scale: 1 });
   const [recipe, setRecipe] = useState<EditRecipe | null>(null);
   const [undoStack, setUndoStack] = useState<EditRecipe[]>([]);
   const [redoStack, setRedoStack] = useState<EditRecipe[]>([]);
@@ -115,11 +116,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     const scaleY = canvas.height / Math.max(1, rect.height);
     const cx = (clientX - rect.left) * scaleX;
     const cy = (clientY - rect.top) * scaleY;
-    const fr = frameRectRef.current;
-    return {
-      nx: Math.max(0, Math.min(1, (cx - fr.x) / Math.max(1, fr.w))),
-      ny: Math.max(0, Math.min(1, (cy - fr.y) / Math.max(1, fr.h))),
-    };
+    return framePoint(frameRectRef.current, cx, cy);
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -132,7 +129,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         commitRecipe({
           ...recipe,
           zooms: recipe.zooms.map((z) =>
-            z.id === targetZoom.id ? { ...z, fx: pt.nx, fy: pt.ny, source: 'manual' } : z,
+            z.id === targetZoom.id ? { ...z, fx: pt.nx, fy: pt.ny, focusPoints: undefined, source: 'manual' } : z,
           ),
         });
       }

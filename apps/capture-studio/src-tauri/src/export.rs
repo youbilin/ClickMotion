@@ -1,3 +1,4 @@
+use crate::gpu::physics::{Motion, Pose};
 use cvcap::{CvcapReader, EditRecipe};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -373,24 +374,6 @@ fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
     [r, g, b]
 }
 
-fn sample_zoom(recipe: &EditRecipe, src_ms: u64) -> (f64, f64, f64) {
-    for z in &recipe.zooms {
-        if src_ms >= z.start_ms && src_ms <= z.end_ms {
-            let ease_ms = 260.0f64;
-            let t_in = ((src_ms - z.start_ms) as f64 / ease_ms).clamp(0.0, 1.0);
-            let t_out = ((z.end_ms - src_ms) as f64 / ease_ms).clamp(0.0, 1.0);
-            let w = smoothstep(t_in.min(t_out));
-            return (z.fx, z.fy, 1.0 + (z.scale - 1.0) * w);
-        }
-    }
-    (0.5, 0.5, 1.0)
-}
-
-fn smoothstep(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn apply_redactions_rgba(rgba: &mut [u8], w: u32, h: u32, recipe: &EditRecipe, src_ms: u64) {
     for red in &recipe.redactions {
         if src_ms < red.start_ms || src_ms > red.end_ms {
@@ -459,7 +442,7 @@ fn composite_cvcap_frame(
     out_w: u32,
     out_h: u32,
     recipe: &EditRecipe,
-    cursor: &cvcap::CursorSample,
+    pose: &Pose,
     src_ms: u64,
 ) -> Vec<u8> {
     let mut canvas = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
@@ -488,7 +471,7 @@ fn composite_cvcap_frame(
         }
     }
 
-    let pad = (recipe.frame.padding as f64 * (out_w as f64 / 1920.0)).round() as i32;
+    let pad = (recipe.frame.padding as f64 * (out_w as f64 / 1280.0)).round() as i32;
     let inner_w = (out_w as i32 - pad * 2).max(64) as f64;
     let inner_h = (out_h as i32 - pad * 2).max(64) as f64;
     let fit = (inner_w / src_w as f64).min(inner_h / src_h as f64);
@@ -496,9 +479,10 @@ fn composite_cvcap_frame(
     let draw_h = (src_h as f64 * fit).round() as i32;
     let ox = ((out_w as i32 - draw_w) / 2).max(0);
     let oy = ((out_h as i32 - draw_h) / 2).max(0);
-    let radius = (recipe.frame.radius as f64 * (out_w as f64 / 1920.0)).max(0.0);
+    let radius = (recipe.frame.radius as f64 * (out_w as f64 / 1280.0)).max(0.0);
 
-    let (fx, fy, zoom) = sample_zoom(recipe, src_ms);
+    let (fx, fy, zoom) = (pose.fx, pose.fy, pose.scale);
+    let cursor = &pose.cursor;
     let mut work_src = src_rgba.to_vec();
     apply_redactions_rgba(&mut work_src, src_w, src_h, recipe, src_ms);
 
@@ -539,7 +523,8 @@ fn composite_cvcap_frame(
         let src_cy = cursor.ny * src_h as f64;
         let cx = ox as f64 + ((src_cx - vx0) / view_w) * draw_w as f64;
         let cy = oy as f64 + ((src_cy - vy0) / view_h) * draw_h as f64;
-        let size = (16.0 * recipe.cursor.scale * (out_w as f64 / 1920.0)).round() as i32;
+        let size =
+            (20.0 * pose.press * recipe.cursor.scale * (out_w as f64 / 1280.0)).round() as i32;
         draw_pointer_triangle(
             &mut canvas,
             out_w,
@@ -547,6 +532,7 @@ fn composite_cvcap_frame(
             cx.round() as i32,
             cy.round() as i32,
             size,
+            pose.tilt,
             cursor.down,
         );
     }
@@ -582,14 +568,15 @@ fn draw_pointer_triangle(
     cx: i32,
     cy: i32,
     size: i32,
+    tilt: f64,
     down: bool,
 ) {
     let s = size.max(8);
     for dy in 0..=s {
         let max_dx = ((dy as f64) * 0.65).round() as i32;
         for dx in 0..=max_dx {
-            let px = cx + dx;
-            let py = cy + dy;
+            let px = cx + (dx as f64 * tilt.cos() - dy as f64 * tilt.sin()).round() as i32;
+            let py = cy + (dy as f64 * tilt.cos() + dx as f64 * tilt.sin()).round() as i32;
             if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
                 continue;
             }
@@ -644,14 +631,14 @@ fn pipe_frames(
         let _ = std::io::Read::read_to_end(&mut stderr, &mut buf);
         String::from_utf8_lossy(&buf).trim().to_owned()
     });
+    let mut motion = Motion::new(recipe, reader.get_cursor_at(0));
     let result = (0..frame_count).try_for_each(|index| {
         let output_ms = index as f64 * 1000.0 / fps as f64;
         let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
         let src_ms = span.source_time_ms(output_ms);
         let raw = reader.get_frame_at(src_ms as u32)?;
-        let cursor = reader.get_cursor_at(src_ms);
-        let frame =
-            composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &cursor, src_ms);
+        let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
+        let frame = composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
         stdin.write_all(&frame).map_err(|e| e.to_string())
     });
     drop(stdin);

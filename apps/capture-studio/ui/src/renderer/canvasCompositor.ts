@@ -1,3 +1,4 @@
+import { createMotionSampler } from './motion.js';
 import type { CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
 
 export interface CompositeFrameState {
@@ -9,10 +10,8 @@ export interface CompositeFrameState {
 
 const offscreenCache = new WeakMap<CvcapReaderHandle, HTMLCanvasElement>();
 
-function smoothstep(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return c * c * (3 - 2 * c);
-}
+const motionCache = new WeakMap<CvcapReaderHandle, { recipe: EditRecipe; sample: ReturnType<typeof createMotionSampler> }>();
+const pending = new WeakMap<HTMLCanvasElement, symbol>();
 
 export function getAspectDimensions(aspect: EditRecipe['aspectRatio']): { w: number; h: number } {
   if (aspect === '9:16') return { w: 720, h: 1280 };
@@ -20,39 +19,8 @@ export function getAspectDimensions(aspect: EditRecipe['aspectRatio']): { w: num
   return { w: 1280, h: 720 };
 }
 
-export function sampleCameraZoom(recipe: EditRecipe, timeMs: number): { fx: number; fy: number; scale: number; activeId: string | null } {
-  for (const z of recipe.zooms) {
-    if (timeMs >= z.startMs && timeMs <= z.endMs) {
-      const ramp = 260;
-      const inW = smoothstep((timeMs - z.startMs) / ramp);
-      const outW = smoothstep((z.endMs - timeMs) / ramp);
-      const w = Math.min(inW, outW);
-      return {
-        fx: z.fx,
-        fy: z.fy,
-        scale: 1 + (z.scale - 1) * w,
-        activeId: z.id,
-      };
-    }
-  }
-  return { fx: 0.5, fy: 0.5, scale: 1, activeId: null };
-}
-
 function isTimeCut(recipe: EditRecipe, timeMs: number): boolean {
   return recipe.cuts.some((c) => timeMs >= c.startMs && timeMs < c.endMs);
-}
-
-export function nextOutputStepMs(recipe: EditRecipe, currentMs: number, deltaWallMs: number): number {
-  let next = currentMs;
-  const speed = recipe.speedRamps.find((sr) => next >= sr.startMs && next < sr.endMs);
-  const rate = speed ? speed.rate : 1;
-  next += deltaWallMs * rate;
-  for (const cut of recipe.cuts) {
-    if (next >= cut.startMs && next < cut.endMs) {
-      next = cut.endMs;
-    }
-  }
-  return next;
 }
 
 function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -137,6 +105,7 @@ function drawVectorCursor(
   cy: number,
   cursor: CursorSample,
   scale: number,
+  tilt: number,
   clickRipple: boolean,
   recentClickAgeMs: number | null,
 ) {
@@ -151,6 +120,7 @@ function drawVectorCursor(
   }
 
   ctx.translate(cx, cy);
+  ctx.rotate(tilt);
   ctx.scale(scale, scale);
   ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
   ctx.shadowBlur = 6;
@@ -241,9 +211,23 @@ export async function renderCvcapFrameToCanvas(
   reader: CvcapReaderHandle,
   recipe: EditRecipe,
   timeMs: number,
-  options: { selectedRedactionId?: string | null; drawFrameRectOut?: { x: number; y: number; w: number; h: number } } = {},
+  options: { selectedRedactionId?: string | null; drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number } } = {},
 ): Promise<CompositeFrameState> {
   const { w, h } = getAspectDimensions(recipe.aspectRatio);
+  const request = Symbol();
+  pending.set(canvas, request);
+  timeMs = Math.max(0, Math.round(timeMs));
+  const [frame, events] = await Promise.all([
+    reader.getFrameAt(timeMs),
+    recipe.cursor.clickRipple ? reader.getEvents({ startMs: Math.max(0, timeMs - 360), endMs: timeMs }) : [],
+  ]);
+  if (pending.get(canvas) !== request) return { timeMs, width: w, height: h, activeZoomId: null };
+  let motion = motionCache.get(reader);
+  if (motion?.recipe !== recipe) {
+    motion = { recipe, sample: createMotionSampler(recipe, (t: number) => reader.getCursorAt(t)) };
+    motionCache.set(reader, motion);
+  }
+  const zoom = motion.sample(timeMs);
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
@@ -268,7 +252,6 @@ export async function renderCvcapFrameToCanvas(
   }
 
   // 2. Decode lossless frame from .cvcap into reusable offscreen surface
-  const frame = await reader.getFrameAt(timeMs);
   let off = offscreenCache.get(reader);
   if (!off || off.width !== frame.width || off.height !== frame.height) {
     off = document.createElement('canvas');
@@ -293,13 +276,15 @@ export async function renderCvcapFrameToCanvas(
   const ox = (w - drawW) / 2;
   const oy = (h - drawH) / 2;
   if (options.drawFrameRectOut) {
+    options.drawFrameRectOut.fx = zoom.fx;
+    options.drawFrameRectOut.fy = zoom.fy;
+    options.drawFrameRectOut.scale = zoom.scale;
     options.drawFrameRectOut.x = ox;
     options.drawFrameRectOut.y = oy;
     options.drawFrameRectOut.w = drawW;
     options.drawFrameRectOut.h = drawH;
   }
 
-  const zoom = sampleCameraZoom(recipe, timeMs);
   const viewW = frame.width / zoom.scale;
   const viewH = frame.height / zoom.scale;
   const vx0 = Math.max(0, Math.min(frame.width - viewW, zoom.fx * frame.width - viewW * 0.5));
@@ -323,30 +308,13 @@ export async function renderCvcapFrameToCanvas(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(off, vx0, vy0, viewW, viewH, ox, oy, drawW, drawH);
 
-  // 4. Independent vector cursor with spring smoothing lookahead + idle auto-hide
-  const cursor = reader.getCursorAt(timeMs);
-  const prevCursor = reader.getCursorAt(Math.max(0, timeMs - Math.round(recipe.cursor.hideWhenIdleMs || 2200)));
-  const movedRecently =
-    Math.hypot(cursor.nx - prevCursor.nx, cursor.ny - prevCursor.ny) > 0.004 || cursor.down;
-  const shouldShowCursor =
-    cursor.visible && (recipe.cursor.hideWhenIdleMs <= 0 || timeMs < 800 || movedRecently);
-
-  if (shouldShowCursor) {
-    const smoothLag = Math.round(recipe.cursor.smoothing * 48);
-    const lagged = smoothLag > 0 ? reader.getCursorAt(Math.max(0, timeMs - smoothLag)) : cursor;
-    const sx = (cursor.nx * 0.65 + lagged.nx * 0.35) * frame.width;
-    const sy = (cursor.ny * 0.65 + lagged.ny * 0.35) * frame.height;
-    const cx = ox + ((sx - vx0) / viewW) * drawW;
-    const cy = oy + ((sy - vy0) / viewH) * drawH;
-
-    let recentClickAgeMs: number | null = null;
-    if (recipe.cursor.clickRipple) {
-      const evs = await reader.getEvents({ startMs: Math.max(0, timeMs - 360), endMs: timeMs });
-      const lastClick = [...evs].reverse().find((e) => e.kind === 'click' || e.kind === 'dblclick');
-      if (lastClick) recentClickAgeMs = timeMs - lastClick.t;
-    }
-
-    drawVectorCursor(ctx, cx, cy, cursor, recipe.cursor.scale * (w / 1280), recipe.cursor.clickRipple, recentClickAgeMs);
+  const { cursor } = zoom;
+  if (cursor.visible) {
+    const cx = ox + ((cursor.nx * frame.width - vx0) / viewW) * drawW;
+    const cy = oy + ((cursor.ny * frame.height - vy0) / viewH) * drawH;
+    const click = [...events].reverse().find((e) => e.kind === 'click' || e.kind === 'dblclick');
+    drawVectorCursor(ctx, cx, cy, cursor, recipe.cursor.scale * zoom.press * (w / 1280),
+      zoom.tilt, recipe.cursor.clickRipple, click ? timeMs - click.t : null);
   }
   ctx.restore();
 

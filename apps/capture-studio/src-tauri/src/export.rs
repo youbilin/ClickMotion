@@ -153,7 +153,7 @@ fn build_audio_filter_complex(
     let mut filters = Vec::new();
     let mut track_outputs = Vec::new();
     for (track_index, (input_index, volume)) in audio_inputs.iter().enumerate() {
-        let mut combined_label = None;
+        let mut labels = String::new();
         for (span_index, span) in spans.iter().enumerate() {
             let segment_label = format!("track{track_index}span{span_index}");
             let output_duration_ms = span.output_duration_ms();
@@ -166,33 +166,31 @@ fn build_audio_filter_complex(
                 chain.push(',');
                 chain.push_str(&ffmpeg_atempo_chain(span.rate));
             }
+            let samples = output_duration_ms * 48;
             chain.push_str(&format!(
-                ",asetpts=N/SR/TB,apad=whole_len={0},atrim=end_sample={0},asetpts=N/SR/TB[{segment_label}]",
-                output_duration_ms * 48,
+                ",asetpts=N/SR/TB,apad=whole_len={samples},atrim=end_sample={samples},asetpts=N/SR/TB"
             ));
-            filters.push(chain);
-
-            if let Some(previous_label) = combined_label {
-                let joined_label = format!("track{track_index}joined{span_index}");
-                if spans[span_index - 1].output_duration_ms() >= 30 && output_duration_ms >= 30 {
-                    filters.push(format!(
-                        "[{previous_label}][{segment_label}]acrossfade=d=0.010:o=0:c1=tri:c2=tri[{joined_label}]"
-                    ));
-                } else {
-                    filters.push(format!(
-                        "[{previous_label}][{segment_label}]concat=n=2:v=0:a=1[{joined_label}]"
-                    ));
+            // Fade each side independently. Cascading acrossfade can truncate a later
+            // input while draining several short, tempo-adjusted branches.
+            if output_duration_ms >= 30 {
+                if span_index > 0 && spans[span_index - 1].output_duration_ms() >= 30 {
+                    chain.push_str(",afade=t=in:ss=0:ns=480");
                 }
-                combined_label = Some(joined_label);
-            } else {
-                combined_label = Some(segment_label);
+                if spans
+                    .get(span_index + 1)
+                    .is_some_and(|s| s.output_duration_ms() >= 30)
+                {
+                    chain.push_str(&format!(",afade=t=out:ss={}:ns=480", samples - 480));
+                }
             }
+            filters.push(format!("{chain}[{segment_label}]"));
+            labels.push_str(&format!("[{segment_label}]"));
         }
 
         let output_label = format!("aout{track_index}");
         filters.push(format!(
-            "[{}]volume={volume:.4}[{output_label}]",
-            combined_label.expect("nonempty spans always produce a filter label"),
+            "{labels}concat=n={}:v=0:a=1,volume={volume:.4}[{output_label}]",
+            spans.len(),
         ));
         track_outputs.push(format!("[{output_label}]"));
     }
@@ -975,7 +973,9 @@ mod tests {
         }
         assert!(filter.contains("atrim=start=0.500000:end=1.000000"));
         assert!(filter.contains("atempo=2.000000"));
-        assert!(filter.contains("acrossfade=d=0.010:o=0"));
+        assert!(filter.contains("afade=t=in:ss=0:ns=480"));
+        assert!(filter.contains("afade=t=out:ss=11520:ns=480"));
+        assert!(filter.contains("concat=n=2:v=0:a=1"));
         assert!(filter.contains("amix=inputs=2:duration=longest:normalize=0"));
 
         let slow_recipe = EditRecipe {

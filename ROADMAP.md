@@ -1,9 +1,14 @@
-# ClickVideo Roadmap (`v1.0.0`)
+# ClickVideo Roadmap
 
-Architecture specs and live milestone execution status are maintained in [docs/V12_PLAN.md](docs/V12_PLAN.md).
+## V2 Architecture Refactor (Completed)
 
-- **P0 — Foundation, Documentation & Core V12 Reliability**: Unified `click-video` `v1.0.0` release alignment, clean documentation rebuild, compact context snapshots (`project-snapshot.md`), reversible Edit-by-Transcript cuts, and telemetry-driven auto-zoom + idle speed-ramp planning.
-- **P1 — Studio 2.0 & Agent–Human Co-Editing**: Zero-flicker stage hot-patching (`clickvideo.stage.patch`), direct canvas redaction & review-note pinning, full V11/V12 Studio UI parity (`dials`, `shape-morph`, `designedHolds`, `style-clone`, `split_take`, `QaReview` workspace), and 4 Archetype Playbooks + Clean-Context Blind Critic QA.
-- **P2 — Cross-Platform Capture & Distribution**: Enhanced native desktop recording ergonomics, automated Windows/Web Store release artifacts (`latest.json`, `SHA256SUMS.txt`, `clickvideo-extension-1.0.0.zip`), and extended scene authoring ecosystem.
+- [x] **Phase 0 — CVCap Protocol (`packages/cvcap`)**: Versioned `.cvcap` container (`screen.cvf`, `frames.idx`, `cursor.jsonl`, `events.jsonl`, `edit.json`, `manifest.json`) & `clickvideo.shotlist/1` SDK across Node.js, Browser/WebView2, and Rust with zero-byte `FRAME_SKIP` and `<15ms` random-access seek.
+- [x] **Phase 1 — ClickCapture (`apps/capture-studio`)**: Rust/Tauri v2 desktop recorder with cursor-free WGC frame capture, 120Hz cursor & UIA metadata logging, dual WASAPI audio, 3 minimalist HTML/CSS overlays (`>=12px` typography), guided Shotlist mode (`cvcap://shoot?list=...`), and lean React + Canvas2D quick-editor (`<=15` inspector controls, 2-track timeline, 3-exit Export Modal).
+- [x] **Phase 2 — ClickMotion (`apps/motion-engine`)**: Depth-First 3-stage authoring with strict evidence gates & spoken-craft audits, 5 non-PPT cinematic primitives (`cvcap-stage`, `continuous-canvas`, `code-magic-move`, `terminal-trace`, `editorial-statement`), Playwright `web-capture`, voice (`tts` + `split-take`) & `0.82H` word-level captions, single-pass Chromium -> FFmpeg master renderer, Web Review Player (`review.html`), and 6-tool MCP server.
+- [x] **Phase 3 — Dual-Project Closed Loop & V1 Cleanup**: Full MCP-driven closed-loop integration test, V1 archival to `archive/v1`, legacy V1 cleanup, CI/docs/check updates.
 
-See [docs/USAGE.md](docs/USAGE.md), [docs/MCP.md](docs/MCP.md), and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for daily usage and developer contracts.
+## Next Milestones (Post-V2.0)
+
+- [ ] macOS ScreenCaptureKit & CoreAudio backend for `apps/capture-studio`
+- [ ] Optional WebGPU / GLSL shader accent layer for dark-room `continuous-canvas` transitions
+- [ ] Packaged signed Tauri installers (`.msi` / `.dmg`) via release workflow

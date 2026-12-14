@@ -4,6 +4,10 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { CvcapWriter } from '../../../../packages/cvcap/index.js';
 import { launchBrowser } from '../render/browser.mjs';
 
+if (!globalThis.__CVCAP_NODE_CANVAS__) {
+  globalThis.__CVCAP_NODE_CANVAS__ = { createCanvas, loadImage };
+}
+
 const DECLUTTER_CSS = `
   ::-webkit-scrollbar { display: none !important; }
   html, body { scrollbar-width: none !important; }
@@ -240,20 +244,6 @@ export async function captureWeb({
             role: 'WebElement',
             name: ev.label,
             bbox: { x: bx, y: by, w: bw, h: bh },
-          },
-        });
-      }
-      if (!events.length && targets[0]) {
-        const t0 = targets[0];
-        writer.pushEvent({
-          t: 0,
-          kind: 'focus',
-          nx: t0.bbox.x + t0.bbox.w * 0.5,
-          ny: t0.bbox.y + t0.bbox.h * 0.5,
-          target: {
-            role: t0.role || 'WebElement',
-            name: t0.label || t0.selector,
-            bbox: t0.bbox,
           },
         });
       }

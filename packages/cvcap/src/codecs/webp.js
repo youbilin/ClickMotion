@@ -1,6 +1,7 @@
 let nodeCanvasModulePromise = null;
 
 async function tryLoadNodeCanvas() {
+  if (globalThis.__CVCAP_NODE_CANVAS__) return globalThis.__CVCAP_NODE_CANVAS__;
   if (typeof process === 'undefined' || !process.versions?.node) return null;
   if (!nodeCanvasModulePromise) {
     nodeCanvasModulePromise = (async () => {
@@ -10,14 +11,17 @@ async function tryLoadNodeCanvas() {
       const { fileURLToPath } = await import('node:url');
 
       const here = dirname(fileURLToPath(import.meta.url));
-      const repoRoot = resolve(here, '../../../..');
       const candidates = [
         resolve(here, '../../package.json'),
-        resolve(repoRoot, 'apps/motion-engine/package.json'),
-        resolve(repoRoot, 'packages/engine/package.json'),
-        resolve(repoRoot, 'mcp/package.json'),
-        resolve(repoRoot, 'package.json'),
+        resolve(process.cwd(), 'package.json'),
       ];
+      if (process.argv[1]) {
+        try {
+          candidates.push(resolve(process.argv[1]));
+        } catch {
+          // ignore invalid argv[1]
+        }
+      }
 
       for (const pkgPath of candidates) {
         if (!existsSync(pkgPath)) continue;
@@ -26,7 +30,7 @@ async function tryLoadNodeCanvas() {
           const mod = req('@napi-rs/canvas');
           if (mod?.createCanvas && mod?.loadImage) return mod;
         } catch {
-          // Try next isolated workspace package.
+          // Try next caller resolution boundary; falls back cleanly to ffmpeg libwebp.
         }
       }
       return null;

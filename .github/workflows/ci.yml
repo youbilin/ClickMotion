@@ -1,312 +1,62 @@
-name: CI
+name: ClickVideo V2 CI
 
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
+    branches: [main]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  test:
-    name: Test (Node ${{ matrix.node }})
+  v2-node-and-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
-      fail-fast: false
       matrix:
-        node: [20, 22, 24]
+        node-version: ['20', '22']
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-
-      - name: Install local agent image renderer
-        run: npm ci --prefix mcp --no-audit --no-fund
-
-      - name: Install isolated video engine
-        run: npm ci --prefix packages/engine --no-audit --no-fund
-
-      - name: Build and typecheck React Studio
-        if: matrix.node == 22
+          node-version: ${{ matrix.node-version }}
+      - name: Install system FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Install isolated V2 app dependencies
         run: |
-          npm ci --prefix packages/studio-app --no-audit --no-fund
-          npm run build --prefix packages/studio-app
-
-      - name: Install media test tools
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Install Chromium for render regression tests
-        if: matrix.node == 22
-        run: npx --prefix packages/engine playwright install --with-deps chromium
-
-      - name: Unit tests
-        run: node scripts/test.mjs --test-concurrency=1 --test-timeout=180000
-
-      - name: Repository checks
+          npm ci --prefix apps/motion-engine
+          npm ci --prefix apps/capture-studio/ui
+      - name: Install Playwright Chromium for ClickMotion
+        run: npx --prefix apps/motion-engine playwright install chromium
+      - name: Static V2 checks & visual constitution
         run: node scripts/check.mjs
+      - name: Build ClickCapture React workbench
+        run: node scripts/build-capture-studio.mjs
+      - name: Run V2 unit, Chromium stage & closed-loop E2E tests
+        run: node scripts/test.mjs --test-concurrency=1
 
-      - name: Build unpacked extension
-        run: node scripts/build-ext.mjs
-
-      - name: Sample export still builds
-        run: node scripts/export-sample.mjs
-
-      - name: Upload sample export
-        if: matrix.node == 22
-        uses: actions/upload-artifact@v4
-        with:
-          name: sample-export
-          path: dist/
-          retention-days: 14
-
-  browser:
-    name: Browser E2E
+  v2-rust-cvcap:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: test
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Playwright + Chromium
-        working-directory: .e2e
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
-
-      - name: Run the extension in a real browser
-        working-directory: .e2e
-        env:
-          CLICKVIDEO_E2E_LONG_EXPORT: '1'
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" node run-e2e.mjs
-
-      - name: Install isolated Engine for bridge verification
-        run: npm ci --prefix packages/engine --no-audit --no-fund
-
-      - name: Verify extension pairing and shared workspace push
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" node .e2e/bridge-e2e.mjs
-
-      - name: Build React Studio and install media tools
-        run: |
-          npm ci --prefix packages/studio-app --no-audit --no-fund
-          npm run build --prefix packages/studio-app
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Verify the complete v2 workbench and separate ADR takes
-        run: node .e2e/studio-e2e.mjs
-
-      - name: Verify shipped activeTab permissions and failure recovery
-        working-directory: .e2e
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y xdotool
-          xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" node permissions-e2e.mjs
-
-      - name: Verify responsive Studio controls
-        run: node .e2e/ui-e2e.mjs
-
-      - name: Upload browser artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-artifacts
-          path: .e2e/artifacts/
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Upload interface artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-artifacts
-          path: output/playwright/
-          retention-days: 14
-          if-no-files-found: warn
-
-  package:
-    name: Web Store package
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: test
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build zip
-        run: node scripts/package.mjs
-
-      - name: Verify the zip contains a loadable extension
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import zipfile, json, sys
-          from pathlib import Path
-          source_manifest = json.loads(Path('apps/extension/manifest.json').read_text())
-          z = zipfile.ZipFile(f"dist/clickvideo-extension-{source_manifest['version']}.zip")
-          names = set(z.namelist())
-          required = {
-              'manifest.json',
-              'src/background/service-worker.js',
-              'src/content/recorder.js',
-              'src/popup/popup.html',
-              'src/studio/studio.html',
-              'assets/icons/icon-128.png',
-          }
-          missing = required - names
-          if missing:
-              sys.exit(f'missing from zip: {sorted(missing)}')
-          manifest = json.loads(z.read('manifest.json'))
-          assert manifest['manifest_version'] == 3, 'not MV3'
-          assert 'host_permissions' not in manifest, 'must stay activeTab-only'
-          # Every path the manifest points at must be inside the archive.
-          refs = [manifest['action']['default_popup'], manifest['background']['service_worker']]
-          refs += list(manifest['icons'].values())
-          for ref in refs:
-              if ref not in names:
-                  sys.exit(f'manifest references {ref} which is not in the zip')
-          print(f'zip OK — {len(names)} entries, {len(z.read("manifest.json"))} byte manifest')
-          PY
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: click-video-extension-zip
-          path: dist/*.zip
-
-  pages-build:
-    name: Build demo site
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build the gallery
-        run: |
-          node scripts/export-sample.mjs
-          cp docs/assets/demo.gif dist/demo.gif || true
-          cp docs/assets/studio.png dist/studio.png || true
-
-      - uses: actions/configure-pages@v5
-
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: dist
-
-  pages:
-    name: Deploy demo site
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: pages-build
-    permissions:
-      contents: read
-      actions: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Wait for the uploaded artifact to become visible
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/wait-pages-artifact.mjs
-      - id: deploy
-        uses: actions/deploy-pages@v4
-
-  desktop-windows:
-    name: Desktop (Windows Tauri)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    needs: [test, browser]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: e2e-artifacts
-          path: .e2e/browser-artifacts
-
-      - name: Verify browser project transfer fixture
-        run: |
-          $browserFixturePath = '.e2e/browser-artifacts/browser.clickdemo.json'
-          if (!(Test-Path -LiteralPath $browserFixturePath -PathType Leaf)) {
-            throw "Browser transfer fixture is missing: $browserFixturePath"
-          }
-          $browserBundle = Get-Content -LiteralPath $browserFixturePath -Raw -Encoding utf8 | ConvertFrom-Json
-          if ($browserBundle.format -ne 'clickdemo-bundle' -or $browserBundle.session.steps.Count -lt 1 -or !$browserBundle.frames) {
-            throw 'Browser transfer fixture is not a captured project bundle'
-          }
-
       - uses: dtolnay/rust-toolchain@stable
+      - name: Run CVCap Rust crate tests
+        run: cargo test --manifest-path packages/cvcap/rust/Cargo.toml
 
-      - name: Build React Studio 2.0 and desktop web payload
+  v2-capture-studio-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build ClickCapture UI
         run: |
-          npm ci --prefix packages/studio-app --no-audit --no-fund
-          npm run build --prefix packages/studio-app
-          node scripts/make-icons.mjs
-          node scripts/build-desktop-web.mjs
-
-      - name: Run Tauri Rust tests and check
-        run: |
-          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-          cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-
-      - name: Build Windows release executable
-        run: node scripts/desktop.mjs build --locked
-
-      - name: Install desktop test harness
-        run: npm install --prefix .e2e --no-audit --no-fund
-
-      - name: Verify desktop recording and project transfer
-        env:
-          CLICKVIDEO_E2E_OUTPUT: .e2e/desktop.clickdemo.json
-          CLICKVIDEO_E2E_DEBUG_PORT: '9222'
-        run: |
-          # Elevated WebView2 hosts ignore the browser-arguments environment override.
-          # Enable loopback debugging for this executable on the hosted runner only.
-          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          $exe = 'clickvideo-desktop.exe'
-          if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
-          if (Get-ItemProperty -LiteralPath $key -Name $exe -ErrorAction SilentlyContinue) {
-            throw "WebView2 policy already exists for $exe"
-          }
-          New-ItemProperty -LiteralPath $key -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:CLICKVIDEO_E2E_DEBUG_PORT" | Out-Null
-          try {
-            node .e2e/desktop-e2e.mjs .e2e/browser-artifacts/browser.clickdemo.json
-            if ($LASTEXITCODE -ne 0) { throw "Desktop E2E exited with $LASTEXITCODE" }
-          } finally {
-            Remove-ItemProperty -LiteralPath $key -Name $exe
-          }
-
-      - name: Verify the extension imports a Windows project
-        working-directory: .e2e
-        env:
-          CLICKVIDEO_E2E_IMPORT: desktop.clickdemo.json
-        run: |
-          npx playwright install chromium
-          node run-e2e.mjs
+          npm ci --prefix apps/capture-studio/ui
+          node scripts/build-capture-studio.mjs
+      - name: Check ClickCapture Tauri v2 Rust crate
+        run: cargo check --manifest-path apps/capture-studio/src-tauri/Cargo.toml

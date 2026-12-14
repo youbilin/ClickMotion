@@ -1,53 +1,24 @@
 {
-  "name": "click-video",
-  "version": "1.0.0",
-  "description": "Local-first AI product demo, interactive walkthrough, and technical explainer video studio (Chrome MV3 + Tauri Desktop + Studio 2.0 + MCP v3).",
+  "name": "clickvideo",
+  "version": "2.0.0",
+  "description": "ClickVideo V2: Decoupled lossless desktop recorder (ClickCapture), narrative AI video engine (ClickMotion), and .cvcap lossless tile protocol.",
   "license": "MIT",
   "type": "module",
-  "private": false,
   "bin": {
-    "clickvideo": "packages/engine/cli.mjs"
+    "clickmotion": "apps/motion-engine/src/cli.mjs",
+    "clickvideo-mcp": "mcp/server.mjs"
   },
-  "keywords": [
-    "click-video",
-    "clickvideo",
-    "product-demo",
-    "ai-video-studio",
-    "mcp",
-    "chrome-extension",
-    "manifest-v3",
-    "screen-recording",
-    "privacy"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/youbilin/click-video.git"
-  },
-  "bugs": {
-    "url": "https://github.com/youbilin/click-video/issues"
-  },
-  "homepage": "https://youbilin.github.io/click-video/",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "test": "node scripts/test.mjs",
-    "test:watch": "node --test --watch tests/",
-    "sample": "node scripts/export-sample.mjs",
-    "icons": "node scripts/make-icons.mjs",
     "check": "node scripts/check.mjs",
-    "build:ext": "node scripts/build-ext.mjs",
-    "build:desktop-web": "node scripts/build-desktop-web.mjs",
-    "desktop:check": "node scripts/desktop.mjs check",
-    "desktop:test": "node scripts/desktop.mjs test",
-    "desktop:dev": "node scripts/desktop.mjs dev",
-    "desktop:build": "node scripts/desktop.mjs bundle",
-    "desktop:exe": "node scripts/desktop.mjs build",
-    "desktop:bundle": "node scripts/desktop.mjs bundle",
-    "release:signing": "node scripts/setup-signing.mjs",
-    "release:prepare": "node scripts/prepare-release.mjs",
-    "install:skills": "node scripts/install-skills.mjs",
-    "package": "node scripts/package.mjs"
+    "test": "node scripts/test.mjs --test-concurrency=1",
+    "build:capture": "node scripts/build-capture-studio.mjs",
+    "test:rust:cvcap": "node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml",
+    "check:rust:capture": "node scripts/v2-rust.mjs check apps/capture-studio/src-tauri/Cargo.toml",
+    "mcp": "node mcp/server.mjs",
+    "motion:doctor": "node apps/motion-engine/src/cli.mjs doctor"
   },
   "dependencies": {},
   "devDependencies": {}

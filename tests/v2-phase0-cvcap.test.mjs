@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
+
+const motionPkg = join(process.cwd(), 'apps', 'motion-engine', 'package.json');
+if (existsSync(motionPkg)) {
+  try {
+    const req = createRequire(motionPkg);
+    const mod = req('@napi-rs/canvas');
+    if (mod?.createCanvas && mod?.loadImage) {
+      globalThis.__CVCAP_NODE_CANVAS__ = mod;
+    }
+  } catch {
+    // Fall back to ffmpeg WebP codec if optional @napi-rs/canvas is not installed
+  }
+}
 import {
   buildShotlistDeepLink,
   CvcapWriter,

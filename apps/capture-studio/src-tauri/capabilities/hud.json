@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "hud-local",
+  "description": "Local ClickCapture HUD commands (4-control minimalist bar)",
+  "local": true,
+  "windows": ["hud"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-capture-get-config",
+    "allow-capture-get-status",
+    "allow-capture-pause",
+    "allow-capture-resume",
+    "allow-capture-retake",
+    "allow-capture-stop",
+    "allow-capture-start-hud-drag"
+  ]
+}

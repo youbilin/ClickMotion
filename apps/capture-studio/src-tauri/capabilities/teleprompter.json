@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "teleprompter-local",
+  "description": "Local stealth teleprompter and shotlist guide commands",
+  "local": true,
+  "windows": ["teleprompter"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-capture-teleprompter-state",
+    "allow-capture-teleprompter-hide",
+    "allow-capture-start-teleprompter-drag"
+  ]
+}

@@ -304,3 +304,20 @@ export function findFrameIndexAt(entries, timeMs) {
   }
   return Math.max(0, hi);
 }
+
+/**
+ * Formats decoded `frames.idx` entries as readable JSON Lines for debugging/inspection.
+ */
+export function dumpFramesIndexJsonl(entries) {
+  const kindLabel = (k) => (k === FRAME_KEYFRAME ? 'KEYFRAME' : k === FRAME_DELTA_TILES ? 'DELTA_TILES' : 'SKIP');
+  return (Array.isArray(entries) ? entries : [])
+    .map((e) => JSON.stringify({
+      tMs: e.tMs,
+      kind: kindLabel(e.kind),
+      keyframeIndex: e.keyframeIndex,
+      offset: e.offset,
+      length: e.length,
+    }))
+    .join('\n') + (entries?.length ? '\n' : '');
+}
+

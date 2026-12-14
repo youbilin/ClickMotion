@@ -1,0 +1,187 @@
+export type CaptureScope = 'window' | 'region' | 'display';
+
+export interface CvcapManifest {
+  schema: string;
+  id: string;
+  shotId: string | null;
+  createdAt: number;
+  source: {
+    mode: CaptureScope;
+    appName: string;
+    windowTitle: string;
+    os: string;
+  };
+  video: {
+    width: number;
+    height: number;
+    dpiScale: number;
+    nominalFps: number;
+    durationMs: number;
+    encoding: string;
+    tileSize: number;
+    keyframeIntervalMs: number;
+    frameCount: number;
+  };
+  tracks: {
+    framesIndex: string | null;
+    screenStream: string | null;
+    cursor: string | null;
+    events: string | null;
+    micAudio: string | null;
+    systemAudio: string | null;
+    camera: string | null;
+    edit: string | null;
+  };
+}
+
+export interface ZoomEntry {
+  id: string;
+  startMs: number;
+  endMs: number;
+  fx: number;
+  fy: number;
+  scale: number;
+  source: 'auto' | 'manual';
+}
+
+export interface SpeedRamp {
+  id: string;
+  startMs: number;
+  endMs: number;
+  rate: number;
+}
+
+export interface CutEntry {
+  id: string;
+  startMs: number;
+  endMs: number;
+  reason: string;
+}
+
+export interface RedactionEntry {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  mode: 'blur' | 'mosaic' | 'solid';
+  startMs: number;
+  endMs: number;
+}
+
+export interface CaptionWordCue {
+  id: string;
+  word: string;
+  startMs: number;
+  endMs: number;
+  emphasis?: boolean;
+}
+
+export interface EditRecipe {
+  schema: string;
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  frame: {
+    background: { type: 'gradient'; from: string; to: string } | { type: 'solid'; color: string };
+    padding: number;
+    radius: number;
+    shadow: number;
+  };
+  cursor: {
+    scale: number;
+    smoothing: number;
+    hideWhenIdleMs: number;
+    clickRipple: boolean;
+  };
+  zooms: ZoomEntry[];
+  speedRamps: SpeedRamp[];
+  cuts: CutEntry[];
+  redactions: RedactionEntry[];
+  captions: {
+    style: 'cinema-subtitle' | 'apple-glass' | 'minimal-outline' | 'editorial-serif';
+    cues: CaptionWordCue[];
+  };
+  audio: {
+    micVolume: number;
+    systemVolume: number;
+  };
+}
+
+export interface CursorSample {
+  t: number;
+  nx: number;
+  ny: number;
+  visible: boolean;
+  shape: string;
+  down: boolean;
+}
+
+export interface CvcapEvent {
+  t: number;
+  kind: string;
+  nx: number;
+  ny: number;
+  keys?: string[];
+  target?: {
+    name?: string;
+    controlType?: string;
+    bbox?: { x: number; y: number; w: number; h: number };
+    isPassword?: boolean;
+  };
+}
+
+export interface CvcapReaderHandle {
+  readonly manifest: CvcapManifest;
+  readonly durationMs: number;
+  getFrameAt(timeMs: number): Promise<{ width: number; height: number; data: Uint8Array }>;
+  getCursorAt(timeMs: number): CursorSample;
+  getEvents(range?: { startMs?: number; endMs?: number }): Promise<CvcapEvent[]>;
+  getMediaPaths(): { micAudio: string | null; systemAudio: string | null; camera: string | null };
+  getEditRecipe(): Promise<EditRecipe>;
+  saveEditRecipe(recipe: EditRecipe): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface ShotItem {
+  shotId: string;
+  title: string;
+  appHint: string;
+  captureMode: CaptureScope;
+  durationTargetSec: number;
+  steps: string[];
+  expectedEndState: string;
+  teleprompter?: string | null;
+  status: 'pending' | 'recorded' | 'approved';
+  cvcapPath?: string | null;
+}
+
+export interface ShotlistDoc {
+  schema: string;
+  projectId: string;
+  projectTitle: string;
+  outputDir: string;
+  shots: ShotItem[];
+}
+
+export interface LoadedShotlist {
+  filePath: string;
+  resolvedOutputDir: string;
+  shotlist: ShotlistDoc;
+}
+
+export interface RecentCaptureItem {
+  id: string;
+  path: string;
+  title: string;
+  durationMs: number;
+  width: number;
+  height: number;
+  createdAt: number;
+  shotId?: string | null;
+}
+
+export interface OpenedPackage {
+  packageId: string;
+  packageDir: string;
+  baseUrl?: string;
+  reader: CvcapReaderHandle;
+}

@@ -67,3 +67,13 @@ test('Canvas Gaussian smooths edges symmetrically and preserves alpha', () => {
   assert.equal(pixels[49 * 4 + 3], 0);
   assert.equal(pixels[50 * 4 + 3], 255);
 });
+
+test('Desktop preview commands are registered and allowed on the main window', () => {
+  const read = (file) => readFileSync(new URL('../apps/capture-studio/src-tauri/' + file, import.meta.url), 'utf8');
+  const permissions = JSON.parse(read('capabilities/main.json')).permissions;
+  for (const name of ['capture_preview_frame', 'capture_close_preview']) {
+    assert.ok(read('build.rs').includes('"' + name + '"'));
+    assert.ok(read('src/lib.rs').includes('gpu::preview::' + name));
+    assert.ok(permissions.includes('allow-' + name.replaceAll('_', '-')));
+  }
+});

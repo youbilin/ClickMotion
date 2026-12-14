@@ -33,6 +33,8 @@
     "allow-capture-list-recent",
     "allow-capture-open-package",
     "allow-capture-save-edit",
+    "allow-capture-preview-frame",
+    "allow-capture-close-preview",
     "allow-capture-recluster-zooms",
     "allow-capture-export-mp4",
     "allow-capture-export-gif",

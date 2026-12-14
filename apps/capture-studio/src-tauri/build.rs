@@ -27,6 +27,8 @@ const COMMANDS: &[&str] = &[
     "capture_list_recent",
     "capture_open_package",
     "capture_save_edit",
+    "capture_preview_frame",
+    "capture_close_preview",
     "capture_recluster_zooms",
     "capture_export_mp4",
     "capture_export_gif",

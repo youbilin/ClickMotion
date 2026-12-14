@@ -79,12 +79,38 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     saveEditRecipe(pkg, next).catch(() => {});
   };
 
+  const preview = useRef<{ busy: boolean; next?: () => Promise<unknown> }>({ busy: false });
+  useEffect(() => () => {
+    preview.current.next = undefined;
+    if (pkg.baseUrl) {
+      window.__TAURI__?.core.invoke('capture_close_preview', { packageDir: pkg.packageDir }).catch(console.warn);
+    }
+  }, [pkg]);
+
   useEffect(() => {
-    if (!canvasRef.current || !recipe) return;
-    renderCvcapFrameToCanvas(canvasRef.current, pkg.reader, recipe, timeMs, {
+    const canvas = canvasRef.current;
+    if (!canvas || !recipe) return;
+    const queue = preview.current;
+    // Keep one in-flight and one pending frame. Cancelling every in-flight
+    // result on a slow machine would leave the canvas empty during playback.
+    queue.next = () => renderCvcapFrameToCanvas(canvas, pkg.reader, recipe, timeMs, {
       selectedRedactionId,
+      packageDir: pkg.baseUrl ? pkg.packageDir : undefined,
       drawFrameRectOut: frameRectRef.current,
-    }).catch(() => {});
+    });
+    if (queue.busy) return;
+    queue.busy = true;
+    void (async () => {
+      try {
+        while (queue.next) {
+          const draw = queue.next;
+          queue.next = undefined;
+          await draw().catch(console.warn);
+        }
+      } finally {
+        queue.busy = false;
+      }
+    })();
   }, [pkg, recipe, timeMs, selectedRedactionId]);
 
   useEffect(() => {

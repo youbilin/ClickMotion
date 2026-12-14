@@ -799,6 +799,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .manage(gpu::preview::Preview::default())
         .manage(AppState {
             workspace: Mutex::new(store),
             recording: RecordingController::default(),
@@ -844,6 +845,8 @@ pub fn run() {
             capture_list_recent,
             capture_open_package,
             capture_save_edit,
+            gpu::preview::capture_preview_frame,
+            gpu::preview::capture_close_preview,
             capture_recluster_zooms,
             capture_export_mp4,
             capture_export_gif,

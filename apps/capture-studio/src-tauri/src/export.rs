@@ -832,7 +832,12 @@ pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBu
         resolve_ffmpeg_binary().ok_or_else(|| "FFmpeg not found for GIF export.".to_string())?;
     let mut reader = CvcapReader::open(cvcap_dir, 32)?;
     let recipe = reader.get_edit_recipe()?;
-    let (out_w, out_h) = (960u32, 540u32);
+    let (out_w, out_h) = match recipe.aspect_ratio.as_str() {
+        "9:16" => (540, 960),
+        "1:1" => (720, 720),
+        _ => (960, 540),
+    };
+    let size_arg = format!("{out_w}x{out_h}");
     let fps = 15u32;
     let spans = build_timeline_spans(&recipe, reader.manifest.video.duration_ms);
 
@@ -851,7 +856,7 @@ pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBu
         "-pix_fmt",
         "rgba",
         "-s",
-        "960x540",
+        &size_arg,
         "-r",
         "15",
         "-i",
@@ -944,6 +949,96 @@ mod tests {
         assert!(bytes.len() > 256);
         assert!(bytes.windows(4).any(|w| w == b"ftyp"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[ignore = "Opt-in 4K60 wall-clock benchmark; requires FFmpeg and a physical GPU"]
+    fn benchmark_4k60_export() {
+        let root = tempfile::tempdir().unwrap();
+        let pkg = root.path().join("sample.cvcap");
+        let mut writer = CvcapWriter::create(
+            &pkg,
+            CvcapWriterConfig {
+                id: "bench".into(),
+                width: 3840,
+                height: 2160,
+                nominal_fps: 60,
+                encoding: TileEncoding::Qoi,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut frame = vec![0; 3840 * 2160 * 4];
+        for (i, p) in frame.chunks_exact_mut(4).enumerate() {
+            let x = i % 3840;
+            let y = i / 3840;
+            p.copy_from_slice(&[
+                (x / 16) as u8,
+                (y / 10) as u8,
+                if y % 30 < 4 { 230 } else { 55 },
+                255,
+            ]);
+        }
+        writer.write_frame_rgba(0, &frame).unwrap();
+        writer.push_cursor(CursorSample {
+            t: 0,
+            nx: 0.3,
+            ny: 0.3,
+            visible: true,
+            down: false,
+            shape: "arrow".into(),
+        });
+        writer.push_cursor(CursorSample {
+            t: 1000,
+            nx: 0.7,
+            ny: 0.7,
+            visible: true,
+            down: false,
+            shape: "arrow".into(),
+        });
+        writer.edit_recipe_mut().zooms.push(cvcap::ZoomEntry {
+            id: "bench".into(),
+            start_ms: 100,
+            end_ms: 750,
+            fx: 0.7,
+            fy: 0.6,
+            scale: 1.6,
+            source: "manual".into(),
+            focus_points: vec![],
+        });
+        writer.finish(Some(1000), false).unwrap();
+        let output = root.path().join("out.mp4");
+        let start = std::time::Instant::now();
+        export_cvcap_to_mp4(
+            &pkg,
+            &output,
+            &Mp4ExportOptions {
+                resolution: "4k".into(),
+                fps: 60,
+            },
+        )
+        .unwrap();
+        eprintln!(
+            "4K60 elapsed={:?}, bytes={}, compositor={:?}",
+            start.elapsed(),
+            output.metadata().unwrap().len(),
+            std::env::var("CLICKCAPTURE_COMPOSITOR")
+        );
+        let info = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,nb_frames",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&info.stdout).trim(), "3840,2160,60");
     }
 
     #[test]

@@ -31,7 +31,7 @@ struct State {
     last_move: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct Pose {
     pub fx: f64,
     pub fy: f64,

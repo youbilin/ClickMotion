@@ -12,7 +12,7 @@ export interface CompositeFrameState {
 const offscreenCache = new WeakMap<CvcapReaderHandle, HTMLCanvasElement>();
 
 const motionCache = new WeakMap<CvcapReaderHandle, { recipe: EditRecipe; sample: ReturnType<typeof createMotionSampler> }>();
-const pending = new WeakMap<HTMLCanvasElement, symbol>();
+const softwarePreview = new WeakSet<CvcapReaderHandle>();
 
 export function getAspectDimensions(aspect: EditRecipe['aspectRatio']): { w: number; h: number } {
   if (aspect === '9:16') return { w: 720, h: 1280 };
@@ -220,24 +220,19 @@ export async function renderCvcapFrameToCanvas(
   reader: CvcapReaderHandle,
   recipe: EditRecipe,
   timeMs: number,
-  options: { selectedRedactionId?: string | null; drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number } } = {},
+  options: { packageDir?: string; selectedRedactionId?: string | null; drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number } } = {},
 ): Promise<CompositeFrameState> {
   const { w, h } = getAspectDimensions(recipe.aspectRatio);
-  const request = Symbol();
-  pending.set(canvas, request);
   timeMs = Math.max(0, Math.round(timeMs));
-  const lookback = Math.max(recipe.cursor.clickRipple ? 360 : 0,
-    recipe.keystrokeHud?.enabled ? Math.min(10000, recipe.keystrokeHud.durationMs ?? 1400) : 0);
-  const [frame, events] = await Promise.all([
-    reader.getFrameAt(timeMs),
-    lookback ? reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [],
-  ]);
-  if (pending.get(canvas) !== request) return { timeMs, width: w, height: h, activeZoomId: null };
   let motion = motionCache.get(reader);
   if (motion?.recipe !== recipe) {
     motion = { recipe, sample: createMotionSampler(recipe, (t: number) => reader.getCursorAt(t)) };
     motionCache.set(reader, motion);
   }
+  const priorMs = Math.max(0, timeMs - 17);
+  const useNative = Boolean(options.packageDir && window.__TAURI__?.core && !softwarePreview.has(reader));
+  const prior = useNative && !recipe.cuts.some((c) => c.startMs <= timeMs && c.endMs > priorMs)
+    ? motion.sample(priorMs) : null;
   const zoom = motion.sample(timeMs);
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
@@ -246,6 +241,56 @@ export async function renderCvcapFrameToCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return { timeMs, width: w, height: h, activeZoomId: null };
 
+  // Layout screen inside background with padding, shadow & rounded corners
+  const pad = recipe.frame.padding * (w / 1280);
+  const availW = Math.max(64, w - pad * 2);
+  const availH = Math.max(64, h - pad * 2);
+  const fit = Math.min(availW / reader.manifest.video.width, availH / reader.manifest.video.height);
+  const drawW = reader.manifest.video.width * fit;
+  const drawH = reader.manifest.video.height * fit;
+  const ox = (w - drawW) / 2;
+  const oy = (h - drawH) / 2;
+  if (options.drawFrameRectOut) {
+    options.drawFrameRectOut.fx = zoom.fx;
+    options.drawFrameRectOut.fy = zoom.fy;
+    options.drawFrameRectOut.scale = zoom.scale;
+    options.drawFrameRectOut.x = ox;
+    options.drawFrameRectOut.y = oy;
+    options.drawFrameRectOut.w = drawW;
+    options.drawFrameRectOut.h = drawH;
+  }
+
+  if (useNative) {
+    try {
+      const bytes = await window.__TAURI__!.core.invoke('capture_preview_frame', {
+        packageDir: options.packageDir, edit: recipe, ms: timeMs, pose: zoom, previous: prior || zoom,
+      });
+      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== w * h * 4) throw new Error('Invalid preview dimensions');
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), w, h), 0, 0);
+      const selected = recipe.redactions.find((r) => r.id === options.selectedRedactionId && timeMs >= r.startMs && timeMs <= r.endMs);
+      if (selected) {
+        ctx.save();
+        drawRoundedRectPath(ctx, ox, oy, drawW, drawH, recipe.frame.radius * (w / 1280));
+        ctx.clip();
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(ox + ((selected.x - zoom.fx) * zoom.scale + 0.5) * drawW,
+          oy + ((selected.y - zoom.fy) * zoom.scale + 0.5) * drawH,
+          selected.w * drawW * zoom.scale, selected.h * drawH * zoom.scale);
+        ctx.restore();
+      }
+      return { timeMs, width: w, height: h, activeZoomId: zoom.activeId };
+    } catch (e) {
+      softwarePreview.add(reader);
+      console.warn('Using Canvas preview', e);
+    }
+  }
+  const lookback = Math.max(recipe.cursor.clickRipple ? 360 : 0,
+    recipe.keystrokeHud?.enabled ? Math.min(10000, recipe.keystrokeHud.durationMs ?? 1400) : 0);
+  const [frame, events] = await Promise.all([
+    reader.getFrameAt(timeMs),
+    lookback ? reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [],
+  ]);
   // 1. Background fill
   if (recipe.frame.background.type === 'solid') {
     ctx.fillStyle = recipe.frame.background.color || '#13151a';
@@ -276,25 +321,6 @@ export async function renderCvcapFrameToCanvas(
   offCtx.putImageData(imgData, 0, 0);
 
   applyRedactionsToCanvas(offCtx, frame.width, frame.height, recipe, timeMs, options.selectedRedactionId || null);
-
-  // 3. Layout screen inside background with padding, shadow & rounded corners
-  const pad = recipe.frame.padding * (w / 1280);
-  const availW = Math.max(64, w - pad * 2);
-  const availH = Math.max(64, h - pad * 2);
-  const fit = Math.min(availW / frame.width, availH / frame.height);
-  const drawW = frame.width * fit;
-  const drawH = frame.height * fit;
-  const ox = (w - drawW) / 2;
-  const oy = (h - drawH) / 2;
-  if (options.drawFrameRectOut) {
-    options.drawFrameRectOut.fx = zoom.fx;
-    options.drawFrameRectOut.fy = zoom.fy;
-    options.drawFrameRectOut.scale = zoom.scale;
-    options.drawFrameRectOut.x = ox;
-    options.drawFrameRectOut.y = oy;
-    options.drawFrameRectOut.w = drawW;
-    options.drawFrameRectOut.h = drawH;
-  }
 
   const viewW = frame.width / zoom.scale;
   const viewH = frame.height / zoom.scale;

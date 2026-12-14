@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCargo } from './v2-rust.mjs';
+import { runCargo, resolveWindowsCargoEnv } from './v2-rust.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = 'apps/capture-studio/src-tauri/Cargo.toml';
@@ -41,6 +41,7 @@ const rawOut = execFileSync(exePath, args, {
   cwd: ROOT,
   encoding: 'utf8',
   windowsHide: true,
+  env: resolveWindowsCargoEnv().env,
 });
 
 const report = JSON.parse(rawOut.trim());

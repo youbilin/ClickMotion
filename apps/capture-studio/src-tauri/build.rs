@@ -38,6 +38,22 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    // Rust's self-contained GNU runtime uses SEH. Some MinGW C++ toolchains
+    // use SJLJ instead and require their own unwinder for Signalsmith.
+    if std::env::var("TARGET").is_ok_and(|t| t.ends_with("windows-gnu")) {
+        let cxx = std::env::var_os("CXX").unwrap_or_else(|| "g++".into());
+        for name in ["libstdc++.dll.a", "libgcc_s.a"] {
+            if let Ok(out) = std::process::Command::new(&cxx)
+                .arg(format!("-print-file-name={name}"))
+                .output()
+            {
+                let path = String::from_utf8_lossy(&out.stdout);
+                if std::path::Path::new(path.trim()).is_file() {
+                    println!("cargo:rustc-link-arg={}", path.trim());
+                }
+            }
+        }
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

@@ -788,31 +788,49 @@ pub fn export_cvcap_to_mp4(
         .map(|rel| cvcap_dir.join(rel))
         .filter(|p| p.is_file());
 
-    let mut audio_tracks = Vec::new();
-    if let Some(ref mic) = mic_path {
-        cmd.arg("-i").arg(mic);
-        audio_tracks.push((audio_tracks.len() + 1, recipe.audio.mic_volume));
+    let mut inputs = Vec::new();
+    if let Some(mic) = mic_path.as_deref() {
+        inputs.push((mic, recipe.audio.mic_volume));
     }
-    if let Some(ref sys) = sys_path {
-        cmd.arg("-i").arg(sys);
-        audio_tracks.push((audio_tracks.len() + 1, recipe.audio.system_volume));
+    if let Some(sys) = sys_path.as_deref() {
+        inputs.push((sys, recipe.audio.system_volume));
     }
-
+    let edited = timeline_spans.iter().any(|s| s.rate != 1.0) || !recipe.cuts.is_empty();
+    let mix = if !inputs.is_empty()
+        && edited
+        && std::env::var("CLICKCAPTURE_AUDIO_STRETCH").as_deref() != Ok("ffmpeg")
+    {
+        crate::audio_stretch::prepare(&timeline_spans, &inputs)
+            .map_err(|e| eprintln!("Using FFmpeg for audio: {e}"))
+            .ok()
+    } else {
+        None
+    };
     let mut filter_script = None;
-    if let Some(filter) = build_audio_filter_complex(&timeline_spans, &audio_tracks) {
-        // Keep long edits below the Windows command-line length limit.
-        if filter.len() > 16000 {
-            let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-            file.write_all(filter.as_bytes())
-                .map_err(|e| e.to_string())?;
-            cmd.arg("-filter_complex_script").arg(file.path());
-            filter_script = Some(file);
-        } else {
-            cmd.arg("-filter_complex").arg(filter);
+    if let Some(track) = &mix {
+        cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+            .arg(track.path())
+            .args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac"]);
+    } else {
+        let mut audio_tracks = Vec::new();
+        for (path, volume) in inputs {
+            cmd.arg("-i").arg(path);
+            audio_tracks.push((audio_tracks.len() + 1, volume));
         }
-        cmd.args(["-map", "0:v:0", "-map", "[aout]", "-c:a", "aac"]);
+        if let Some(filter) = build_audio_filter_complex(&timeline_spans, &audio_tracks) {
+            // Keep long edits below the Windows command-line length limit.
+            if filter.len() > 16000 {
+                let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+                file.write_all(filter.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                cmd.arg("-filter_complex_script").arg(file.path());
+                filter_script = Some(file);
+            } else {
+                cmd.arg("-filter_complex").arg(filter);
+            }
+            cmd.args(["-map", "0:v:0", "-map", "[aout]", "-c:a", "aac"]);
+        }
     }
-
     let selected = select_encoder(&ffmpeg, &size_arg, fps);
     cmd.args(mp4_video_encoder_args(selected)).arg(output_mp4);
     pipe_frames(
@@ -1066,17 +1084,17 @@ mod tests {
     fn test_sine_wave_wav(start_ms: u64, end_ms: u64) -> Vec<u8> {
         let sample_rate = 48_000u32;
         let sample_count = sample_rate as usize;
-        let data_bytes = (sample_count * 2) as u32;
+        let data_bytes = (sample_count * 4) as u32;
         let mut wav = Vec::with_capacity(data_bytes as usize + 44);
         wav.extend_from_slice(b"RIFF");
         wav.extend_from_slice(&(data_bytes + 36).to_le_bytes());
         wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
         wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
         wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
         wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_bytes.to_le_bytes());
@@ -1090,6 +1108,7 @@ mod tests {
             } else {
                 0
             };
+            wav.extend_from_slice(&sample.to_le_bytes());
             wav.extend_from_slice(&sample.to_le_bytes());
         }
         wav

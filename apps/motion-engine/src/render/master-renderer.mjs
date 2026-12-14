@@ -1,12 +1,11 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { exportSrt } from '../captions/captions.js';
 import { generateReviewPlayer } from '../review-player/index.mjs';
 import { mixMasterAudio } from './audio-mixer.mjs';
 import { launchBrowser } from './browser.mjs';
-import { resolveEncoder, videoCodecArgs } from './hw-encoder.mjs';
+import { renderVideo } from './video-renderer.mjs';
+import { resolveEncoder } from './hw-encoder.mjs';
 import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
 
@@ -180,8 +179,7 @@ export async function captureStageFrames({ timeline, timestampsMs = [0] } = {}) 
 }
 
 /**
- * Renders the single-pass Master MP4 directly from Chromium stage frames piped
- * over stdin into FFmpeg, alongside `captions.srt` and `review.html` (zero intermediate MP4s).
+ * Render cached shots or a single stream, then deliver MP4, SRT and review HTML.
  */
 export async function renderMaster({
   timeline: inputTimeline = null,
@@ -193,11 +191,14 @@ export async function renderMaster({
   fps = null,
   scorePreset = 'editorial-minimal',
   encoder = 'auto',
+  renderQuality = 'jpeg',
+  segmentCache = process.env.CLICKMOTION_SEG_CACHE !== '0',
   crf = null,
   ffmpeg = defaultFfmpegBinary(),
   onProgress = null,
   signal = null,
 } = {}) {
+  signal?.throwIfAborted();
   let timeline = inputTimeline;
   if (!timeline && timelinePath) {
     timeline = JSON.parse(fs.readFileSync(path.resolve(timelinePath), 'utf8'));
@@ -248,93 +249,17 @@ export async function renderMaster({
     title: renderTimeline.title || 'ClickMotion Production',
   });
 
-  // 3. Boot ONE Chromium stage & ONE FFmpeg process for true single-pass encoding
-  const host = await startStageHost({
-    cvcapMounts: renderTimeline.cvcapMounts || {},
-    assetMounts: renderTimeline.assetMounts || {},
+  const video = await renderVideo({
+    timeline: renderTimeline, outputPath: absOut, outDir, audioPath: audioRes.wavPath,
+    encoder: resolveEncoder({ preferred: encoder, ffmpeg }),
+    crf: crf ?? (mode === 'preview' ? 23 : 18),
+    preset: mode === 'preview' ? 'veryfast' : 'medium',
+    cached: segmentCache, lossless: renderQuality === 'lossless' || (!segmentCache &&
+      renderTimeline.segments.some((s) => s.renderQuality === 'lossless' || s.props?.renderQuality === 'lossless')),
+    ffmpeg, onProgress, signal,
   });
-  const browser = await launchBrowser();
-  const context = await browser.newContext({
-    viewport: { width: dims.width, height: dims.height },
-    deviceScaleFactor: 1,
-  });
-  const page = await context.newPage();
-
-  const resolvedEncoder = resolveEncoder({ preferred: encoder, ffmpeg });
-  const targetCrf = crf ?? (mode === 'preview' ? 23 : 18);
-  const preset = mode === 'preview' ? 'veryfast' : 'medium';
-  const totalFrames = Math.max(1, Math.ceil((renderTimeline.totalDurationMs / 1000) * targetFps));
-
-  const ffArgs = [
-    '-v', 'error', '-y',
-    '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(targetFps), '-i', 'pipe:0',
-    '-i', audioRes.wavPath,
-    '-map', '0:v:0', '-map', '1:a:0',
-    ...videoCodecArgs(resolvedEncoder, { crf: targetCrf, preset, fps: targetFps }),
-    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
-    '-shortest',
-    absOut,
-  ];
-
-  const ff = spawn(ffmpeg, ffArgs, { windowsHide: true, ...(signal ? { signal } : {}) });
-  const ffStderr = [];
-  ff.stderr.on('data', (d) => {
-    if (ffStderr.length < 32) ffStderr.push(d);
-  });
-  let ffError = null;
-  ff.on('error', (err) => { ffError = err; });
-  ff.stdin.on('error', (err) => { ffError = err; });
-
-  const ffDone = new Promise((resolve, reject) => {
-    ff.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exited with code ${code}: ${Buffer.concat(ffStderr).toString('utf8')}`));
-    });
-  });
-
-  try {
-    await page.goto(host.stageUrl, { waitUntil: 'networkidle' });
-    await page.waitForFunction(() => window.__CLICKMOTION_READY__ === true);
-    await page.evaluate((tl) => window.__CLICKMOTION_STAGE__.init(tl), renderTimeline);
-
-    for (let f = 0; f < totalFrames; f += 1) {
-      if (ffError) throw ffError;
-      if (signal?.aborted) throw new Error('Render aborted.');
-
-      const tMs = Math.min(renderTimeline.totalDurationMs, Math.round((f / targetFps) * 1000));
-      await page.evaluate((ms) => window.__CLICKMOTION_STAGE__.seek(ms), tMs);
-      const png = await page.screenshot({ type: 'png', animations: 'disabled' });
-      const writable = ff.stdin.write(png);
-      if (!writable) {
-        await once(ff.stdin, 'drain');
-      }
-      if (typeof onProgress === 'function' && (f % targetFps === 0 || f === totalFrames - 1)) {
-        onProgress({ frame: f + 1, frameCount: totalFrames });
-      }
-    }
-
-    ff.stdin.end();
-    await ffDone;
-
-    return {
-      outputPath: absOut,
-      srtPath,
-      reviewPath,
-      audioPath: audioRes.wavPath,
-      frameCount: totalFrames,
-      durationMs: renderTimeline.totalDurationMs,
-      width: dims.width,
-      height: dims.height,
-      fps: targetFps,
-      encoder: resolvedEncoder,
-      mode,
-    };
-  } catch (err) {
-    try { ff.kill('SIGKILL'); } catch { /* ignore */ }
-    throw err;
-  } finally {
-    await context.close();
-    await browser.close();
-    await host.close();
-  }
+  return {
+    outputPath: absOut, srtPath, reviewPath, audioPath: audioRes.wavPath,
+    durationMs: renderTimeline.totalDurationMs, ...dims, fps: targetFps, mode, ...video,
+  };
 }

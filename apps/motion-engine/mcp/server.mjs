@@ -131,7 +131,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'render_master',
-    description: 'Single-pass Chromium + FFmpeg master encoder emitting final H.264/AAC MP4, captions.srt, and lightweight Web Review Player (review.html) with zero intermediate MP4s.',
+    description: 'Render cached Chromium shots to H.264/AAC MP4, captions.srt and review.html. Set segmentCache=false for single-pass output.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,6 +145,8 @@ export const TOOLS = Object.freeze([
         scorePreset: { type: 'string', enum: ['editorial-minimal', 'warm-documentary', 'precision-pulse', 'silent'] },
         encoder: { type: 'string' },
         crf: { type: 'number' },
+        segmentCache: { type: 'boolean' },
+        renderQuality: { type: 'string', enum: ['jpeg', 'lossless'] },
       },
     },
   },
@@ -335,6 +337,8 @@ export async function handleToolCall(name, args = {}, context = {}) {
         scorePreset: args.scorePreset || 'editorial-minimal',
         encoder: args.encoder || 'auto',
         crf: args.crf,
+        segmentCache: args.segmentCache,
+        renderQuality: args.renderQuality,
         onProgress: context.onProgress,
         signal: context.signal,
       });

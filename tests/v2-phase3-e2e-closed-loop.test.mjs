@@ -237,6 +237,7 @@ test('Phase 3 Closed-Loop Dual-Project E2E: Research -> Shotlist -> ClickCapture
       resolution: '720p',
       fps: 24,
       crf: 23,
+      segmentCache: false,
     });
     const renderRes = renderCall.structuredContent;
     assert.ok(fs.existsSync(renderRes.outputPath), 'master.mp4 missing');

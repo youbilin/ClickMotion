@@ -29,3 +29,33 @@ Entrypoint:
 | `voice_and_captions` | Generates TTS (`synthetic` / `edge-tts` / `openai-compatible`) or slices human recordings (`split-take`) with word alignment and `[cue:id]` timing | `audio/voice/*.wav`, `captions.srt`, `voice-manifest.json` |
 | `compose_scenes` | Binds `script.json`, `.cvcap` packages, web captures, and aligned voice cues into one continuous timeline | `timeline.json` |
 | `render_master` | Single-pass Chromium stage + FFmpeg H.264/AAC encoder plus Web Review Player | `master.mp4` (or `preview.mp4`), `captions.srt`, `review.html` |
+
+## Agent Skills & DeepSeek Harness Configuration
+
+1. **Print ready-to-paste MCP client JSON** (outputs exact absolute path to `mcp/server.mjs`):
+
+```bash
+npm run mcp:config
+# Or override the server key:
+node scripts/install-skills.mjs --mcp-config --server-name clickmotion
+```
+
+2. **Install ClickVideo V2 Agent Skills** (`clickmotion-v2` and `clickcapture-shotlist` from `skills/`):
+
+```bash
+# Install for DeepSeek & generic Agent skill dirs, removing any old V1/V12 skills
+npm run install:skills -- --targets deepseek,agents --prune-legacy
+
+# Install into a custom harness skill directory
+node scripts/install-skills.mjs --dir /path/to/your-harness/skills --prune-legacy
+
+# Preview without modifying files
+node scripts/install-skills.mjs --dry-run --targets deepseek,agents --prune-legacy
+```
+
+3. **Optional OpenAI-Compatible TTS Environment Variables** (only required when calling `voice_and_captions` with `provider: "openai-compatible"`):
+
+```bash
+CLICKMOTION_TTS_BASE_URL=https://api.openai.com/v1
+CLICKMOTION_TTS_API_KEY=<your-api-key>
+```

@@ -19,6 +19,8 @@
     "smoke:capture": "node scripts/smoke-capture-studio.mjs",
     "test:rust:cvcap": "node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml",
     "check:rust:capture": "node scripts/v2-rust.mjs check apps/capture-studio/src-tauri/Cargo.toml",
+    "install:skills": "node scripts/install-skills.mjs",
+    "mcp:config": "node scripts/install-skills.mjs --mcp-config",
     "mcp": "node mcp/server.mjs",
     "motion:doctor": "node apps/motion-engine/src/cli.mjs doctor"
   },

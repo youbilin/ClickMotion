@@ -16,6 +16,7 @@ click-demo-ext/
 ├── apps/capture-studio/   # ClickCapture Tauri v2 desktop app + overlays + React/Canvas2D editor
 ├── apps/motion-engine/    # ClickMotion depth-first script engine, 5 primitives, renderer, 6-tool MCP
 ├── mcp/server.mjs         # Compatibility MCP shim delegating to apps/motion-engine/mcp/server.mjs
+├── skills/                # V2 Agent Skills (clickmotion-v2, clickcapture-shotlist)
 └── docs/v2/               # Canonical V2 architecture & protocol specifications
 ```
 
@@ -37,6 +38,10 @@ npm run check:rust:capture
 # Check Chromium/FFmpeg readiness & run V2 test suite (Phase 0..3 closed-loop E2E)
 npm run motion:doctor
 npm test
+
+# Install V2 Agent Skills & generate MCP client config (DeepSeek / Claude / Codex / Gemini)
+npm run install:skills -- --targets deepseek,agents --prune-legacy
+npm run mcp:config
 ```
 
 ## Documentation

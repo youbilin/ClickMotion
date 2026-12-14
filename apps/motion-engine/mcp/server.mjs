@@ -20,7 +20,7 @@ export const SUPPORTED_VERSIONS = Object.freeze(['2025-11-25', '2025-03-26', '20
 export const TOOLS = Object.freeze([
   {
     name: 'research_and_script',
-    description: 'Depth-first 3-stage authoring: mines hard repository/doc evidence, builds a 4-beat Argument Spine, and compiles a continuous 5-primitive script.json with explicit carryOver transitions.',
+    description: 'Depth-first 3-stage authoring: mines hard repository/doc evidence, builds a 5-beat Argument Spine (concreteStakes, mentalModel, causalMechanism, proofInAction, sharpBoundary), and compiles a continuous 5-primitive script.json with explicit carryOver transitions.',
     inputSchema: {
       type: 'object',
       required: ['topic', 'nonObviousInsight', 'hardProofs', 'tradeOffs', 'segments'],
@@ -38,7 +38,17 @@ export const TOOLS = Object.freeze([
         targetDurationSec: { type: 'number' },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         captionStyle: { type: 'string', enum: ['editorial-serif', 'cinema-subtitle', 'apple-glass', 'minimal-outline'] },
-        beats: { type: 'object' },
+        beats: {
+          type: 'object',
+          required: ['concreteStakes', 'mentalModel', 'causalMechanism', 'proofInAction', 'sharpBoundary'],
+          properties: {
+            concreteStakes: { type: 'string' },
+            mentalModel: { type: 'string' },
+            causalMechanism: { type: 'string' },
+            proofInAction: { type: 'string' },
+            sharpBoundary: { type: 'string' },
+          },
+        },
         segments: { type: 'array', items: { type: 'object' } },
       },
     },
@@ -92,7 +102,7 @@ export const TOOLS = Object.freeze([
         voiceResult: { type: 'object' },
         cvcapPaths: { type: 'object' },
         webCaptures: { type: 'object' },
-        palette: { type: 'string' },
+        palette: { type: 'string', enum: ['obsidian-amber', 'editorial-paper', 'graphite-mint', 'cobalt-ink'] },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { type: 'number' },
@@ -294,7 +304,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         cvcapPaths: mergedCvcap,
         webCaptures: args.webCaptures || {},
         voiceResult,
-        palette: args.palette || 'editorial-warm',
+        palette: args.palette || 'obsidian-amber',
         aspectRatio: args.aspectRatio,
         resolution: args.resolution || '1080p',
         fps: args.fps || 60,

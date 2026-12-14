@@ -120,6 +120,7 @@ const scanFiles = [
   ...walk(path.join(ROOT, 'packages/cvcap'), (_, n) => /\.(m?js|rs|ts|tsx|json|md)$/i.test(n)),
   ...walk(path.join(ROOT, 'apps'), (_, n) => /\.(m?js|rs|ts|tsx|json|md|html|css)$/i.test(n)),
   ...walk(path.join(ROOT, 'scripts'), (_, n) => /\.(m?js)$/i.test(n)),
+  ...walk(path.join(ROOT, 'skills'), (_, n) => /\.(md|json|m?js)$/i.test(n)),
   ...walk(path.join(ROOT, 'mcp'), (_, n) => /\.(m?js)$/i.test(n)),
 ];
 for (const f of scanFiles) {
@@ -149,6 +150,32 @@ for (const doc of requiredDocs) {
   }
 }
 console.log(`✔ V2 documentation set complete (${requiredDocs.length} files)`);
+
+// 8. Required V2 Agent Skills & valid YAML frontmatter
+const requiredSkills = ['clickmotion-v2', 'clickcapture-shotlist'];
+for (const skillName of requiredSkills) {
+  const skillFile = path.join(ROOT, 'skills', skillName, 'SKILL.md');
+  if (!fs.existsSync(skillFile)) {
+    errors.push(`Missing required V2 skill file: skills/${skillName}/SKILL.md`);
+    continue;
+  }
+  const skillText = fs.readFileSync(skillFile, 'utf8');
+  const fmMatch = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) {
+    errors.push(`Skill skills/${skillName}/SKILL.md is missing YAML frontmatter (--- ... ---).`);
+    continue;
+  }
+  const fm = fmMatch[1];
+  const nameMatch = fm.match(/^name:\s*(.+)$/m);
+  const descMatch = fm.match(/^description:\s*(.+)$/m);
+  if (!nameMatch || nameMatch[1].trim() !== skillName) {
+    errors.push(`Skill skills/${skillName}/SKILL.md frontmatter "name" must equal "${skillName}".`);
+  }
+  if (!descMatch || descMatch[1].trim().length < 16) {
+    errors.push(`Skill skills/${skillName}/SKILL.md frontmatter requires a non-empty "description".`);
+  }
+}
+console.log(`✔ V2 Agent Skills verified (${requiredSkills.length} skills)`);
 
 if (errors.length > 0) {
   console.error('\n✖ V2 repository check failed:\n- ' + errors.join('\n- '));

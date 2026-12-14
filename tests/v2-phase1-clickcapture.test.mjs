@@ -92,7 +92,7 @@ test('Phase 1: ClickCapture typography floor >= 12px and inspector control budge
   assert.ok(hudHtml.includes('stop-btn'));
 });
 
-test('Phase 1: Rust ClickCapture backend compiles and passes all unit & integration tests', () => {
+test('Phase 1: Rust ClickCapture backend compiles and passes all unit & integration tests', (t) => {
   assert.ok(
     existsSync(join(CAPTURE_ROOT, 'dist-web/index.html')),
     'apps/capture-studio/dist-web/index.html must exist before Rust Tauri check/test',
@@ -103,6 +103,11 @@ test('Phase 1: Rust ClickCapture backend compiles and passes all unit & integrat
   assert.ok(hooksText.includes('NSIS_HOOK_POSTINSTALL') && hooksText.includes('Software\\Classes\\cvcap'));
   const tauriConf = JSON.parse(readFileSync(join(CAPTURE_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'));
   assert.equal(tauriConf?.bundle?.windows?.nsis?.installerHooks, 'nsis/hooks.nsh');
+
+  if (process.platform !== 'win32' && process.env.CLICKCAPTURE_FORCE_RUST_TEST !== '1') {
+    t.diagnostic('Skipping Windows-only ClickCapture Tauri cargo test on non-Windows host (verified by v2-capture-studio-windows CI job).');
+    return;
+  }
 
   const testRes = runCargo('test', 'apps/capture-studio/src-tauri/Cargo.toml', [], { stdio: 'pipe' });
   assert.equal(

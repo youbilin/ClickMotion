@@ -35,7 +35,7 @@ export function composeTimeline({
   cvcapPaths = {},
   webCaptures = {},
   voiceResult = null,
-  palette = 'editorial-warm',
+  palette = 'obsidian-amber',
   aspectRatio = null,
   resolution = '1080p',
   fps = 60,

@@ -1,0 +1,5 @@
+[env]
+# ssstretch 0.1 checks __cplusplus before providing its C++11 make_unique
+# shim. Tell MSVC to report the language mode it actually compiles with.
+CXXFLAGS_x86_64_pc_windows_msvc = "/Zc:__cplusplus /std:c++17"
+CXXFLAGS_aarch64_pc_windows_msvc = "/Zc:__cplusplus /std:c++17"

@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -42,6 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/cvcap/rust
       - name: Run CVCap Rust crate tests
         run: cargo test --manifest-path packages/cvcap/rust/Cargo.toml
 
@@ -54,9 +61,14 @@ jobs:
         with:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/capture-studio/src-tauri
       - name: Build ClickCapture UI
         run: |
           npm ci --prefix apps/capture-studio/ui
           node scripts/build-capture-studio.mjs
-      - name: Check ClickCapture Tauri v2 Rust crate
-        run: cargo check --manifest-path apps/capture-studio/src-tauri/Cargo.toml
+      - name: Run ClickCapture Rust unit tests and check
+        run: |
+          cargo test --manifest-path apps/capture-studio/src-tauri/Cargo.toml
+          cargo check --manifest-path apps/capture-studio/src-tauri/Cargo.toml

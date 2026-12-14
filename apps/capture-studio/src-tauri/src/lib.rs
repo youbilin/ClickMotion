@@ -5,6 +5,7 @@ pub mod cvcap_recorder;
 pub mod export;
 pub mod input_hook;
 pub mod overlay;
+pub mod protocol;
 pub mod session;
 pub mod shotlist;
 pub mod teleprompter;
@@ -476,12 +477,292 @@ fn capture_quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn capture_register_protocol() -> Value {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "message": format!("current_exe failed: {e}") }),
+    };
+    match protocol::register_cvcap_protocol(&exe) {
+        Ok(()) => json!({ "ok": true, "exe": exe.to_string_lossy() }),
+        Err(e) => json!({ "ok": false, "message": e }),
+    }
+}
+
+fn make_smoke_rgba_frame(w: u32, h: u32, highlight: bool) -> Vec<u8> {
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    let (bx0, bx1, by0, by1) = (w * 2 / 5, w * 3 / 5, h * 2 / 5, h * 3 / 5);
+    for y in 0..h {
+        let row = (y * w) as usize;
+        for x in 0..w {
+            let i = (row + x as usize) * 4;
+            if x >= bx0 && x <= bx1 && y >= by0 && y <= by1 {
+                out[i] = if highlight { 234 } else { 217 };
+                out[i + 1] = if highlight { 88 } else { 119 };
+                out[i + 2] = 87;
+            } else {
+                out[i] = 18;
+                out[i + 1] = 22;
+                out[i + 2] = 30;
+            }
+            out[i + 3] = 255;
+        }
+    }
+    out
+}
+
+fn run_smoke_test(skip_registry: bool) -> Result<Value, String> {
+    use cvcap::{
+        CursorSample, CvcapWriter, CvcapWriterConfig, EventRecord, EventTarget, NormRect,
+        ShotItem, Shotlist, TileEncoding, DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
+        SHOTLIST_SCHEMA,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    let targets = list_capture_targets();
+    if targets.monitors.is_empty() {
+        return Err("No displays found via list_capture_targets().".to_string());
+    }
+    let m0 = &targets.monitors[0];
+    let display_target = CaptureTarget::Display {
+        id: m0.id.clone(),
+        name: m0.name.clone(),
+        rect: capture::PhysicalRect {
+            x: m0.x,
+            y: m0.y,
+            width: m0.width,
+            height: m0.height,
+        },
+    };
+
+    let (w, h) = (1280u32, 720u32);
+    let wgc_supported = wgc_capture::is_wgc_supported();
+    let mut wgc_captured = false;
+    let mut frame0 = None;
+    if wgc_supported {
+        if let Ok(sess) = wgc_capture::WgcSession::start(&display_target) {
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < deadline {
+                if let Some(rgba) = sess.latest_rgba_scaled(w, h) {
+                    if rgba.len() == (w * h * 4) as usize {
+                        frame0 = Some(rgba);
+                        wgc_captured = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    let f0 = frame0.unwrap_or_else(|| make_smoke_rgba_frame(w, h, false));
+    let mut f1 = f0.clone();
+    let patch = make_smoke_rgba_frame(w, h, true);
+    let patch_start = ((h / 3) * w * 4) as usize;
+    let patch_end = (((h * 2) / 3) * w * 4) as usize;
+    f1[patch_start..patch_end].copy_from_slice(&patch[patch_start..patch_end]);
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let tmp_root = std::env::temp_dir().join(format!("clickcapture-smoke-{nanos}"));
+    std::fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
+
+    let result = (|| -> Result<Value, String> {
+        let raw_pkg = tmp_root.join("shot_smoke.cvcap");
+        let mut writer = CvcapWriter::create(
+            &raw_pkg,
+            CvcapWriterConfig {
+                id: "shot_smoke".to_string(),
+                shot_id: Some("shot_smoke_1".to_string()),
+                created_at: 1_700_000_000_000,
+                mode: "display".to_string(),
+                app_name: "ClickCaptureSmoke".to_string(),
+                window_title: m0.name.clone(),
+                os: std::env::consts::OS.to_string(),
+                width: w,
+                height: h,
+                dpi_scale: m0.scale_factor,
+                nominal_fps: 30,
+                encoding: TileEncoding::Qoi,
+                tile_size: DEFAULT_TILE_SIZE,
+                keyframe_interval_ms: DEFAULT_KEYFRAME_INTERVAL_MS,
+            },
+        )?;
+        writer.write_frame_rgba(0, &f0)?;
+        writer.write_frame_rgba(200, &f0)?; // exercises zero-byte skip
+        writer.write_frame_rgba(450, &f1)?;
+        writer.push_cursor(CursorSample {
+            t: 0,
+            nx: 0.25,
+            ny: 0.25,
+            visible: true,
+            shape: "arrow".to_string(),
+            down: false,
+        });
+        writer.push_cursor(CursorSample {
+            t: 450,
+            nx: 0.5,
+            ny: 0.5,
+            visible: true,
+            shape: "hand".to_string(),
+            down: true,
+        });
+        writer.push_event(EventRecord {
+            t: 450,
+            kind: "click".to_string(),
+            nx: 0.5,
+            ny: 0.5,
+            keys: None,
+            delta_y: None,
+            target: Some(EventTarget {
+                name: "Export".to_string(),
+                control_type: "Button".to_string(),
+                bbox: Some(NormRect {
+                    x: 0.4,
+                    y: 0.4,
+                    w: 0.2,
+                    h: 0.2,
+                }),
+                source: "uia".to_string(),
+                is_password: false,
+            }),
+        });
+        let manifest = writer.finish(Some(900), true)?;
+        let reader = CvcapReader::open(&raw_pkg, 8)?;
+        if reader.manifest.video.frame_count != 3 {
+            return Err(format!("Unexpected cvcap frame_count {}", reader.manifest.video.frame_count));
+        }
+
+        // Verify loopback AssetServer HTTP serving
+        let server = AssetServer::start()?;
+        let base_url = server.register_package(&manifest.id, raw_pkg.clone());
+        let addr_part = base_url
+            .strip_prefix("http://")
+            .and_then(|s| s.split('/').next())
+            .ok_or_else(|| "Invalid asset base_url".to_string())?;
+        let mut tcp = TcpStream::connect(addr_part).map_err(|e| format!("AssetServer connect failed: {e}"))?;
+        let req = format!("GET /pkg/{}/manifest.json HTTP/1.1\r\nHost: {addr_part}\r\nConnection: close\r\n\r\n", manifest.id);
+        tcp.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        let mut resp = String::new();
+        tcp.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+        if !resp.starts_with("HTTP/1.1 200") || !resp.contains("clickvideo.cvcap/1") {
+            return Err(format!("Unexpected AssetServer manifest HTTP response: {resp}"));
+        }
+
+        // Verify real single-pass MP4 & GIF exports
+        let mp4_path = tmp_root.join("smoke.mp4");
+        let gif_path = tmp_root.join("smoke.gif");
+        export_cvcap_to_mp4(
+            &raw_pkg,
+            &mp4_path,
+            &Mp4ExportOptions {
+                resolution: "1080p".to_string(),
+                fps: 30,
+            },
+        )?;
+        export_cvcap_to_gif(&raw_pkg, &gif_path)?;
+        let mp4_bytes = std::fs::metadata(&mp4_path).map(|m| m.len()).unwrap_or(0);
+        let gif_bytes = std::fs::metadata(&gif_path).map(|m| m.len()).unwrap_or(0);
+        if mp4_bytes < 1024 || gif_bytes < 512 {
+            return Err(format!("Exported media too small: mp4={mp4_bytes}, gif={gif_bytes}"));
+        }
+
+        // Verify Shotlist approval & cvcap:// deeplink parsing
+        let sl_path = tmp_root.join("shotlist.json");
+        let sl = Shotlist {
+            schema: SHOTLIST_SCHEMA.to_string(),
+            project_id: "proj_smoke".to_string(),
+            project_title: "Smoke Check".to_string(),
+            output_dir: "./captures".to_string(),
+            shots: vec![ShotItem {
+                shot_id: "shot_smoke_1".to_string(),
+                title: "Smoke desktop shot".to_string(),
+                app_hint: "Display".to_string(),
+                capture_mode: "display".to_string(),
+                duration_target_sec: 1.0,
+                steps: vec!["Verify WGC capture".to_string()],
+                expected_end_state: "Ready".to_string(),
+                teleprompter: Some("Testing ClickCapture".to_string()),
+                status: "pending".to_string(),
+                cvcap_path: None,
+            }],
+        };
+        std::fs::write(&sl_path, serde_json::to_vec_pretty(&sl).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let approved = approve_shot_recording(&sl_path, "shot_smoke_1", &raw_pkg)?;
+        let shotlist_approved = approved.shotlist.shots[0].status == "recorded"
+            && approved.shotlist.shots[0].cvcap_path.is_some();
+        let deeplink_parsed = parse_shotlist_from_args([
+            "clickcapture.exe",
+            "cvcap://shoot?list=C%3A%5Cdemo%5Cshotlist.json",
+        ])
+        .is_some();
+
+        // Verify HKCU cvcap:// protocol registration
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let protocol_registered = if skip_registry {
+            protocol::is_cvcap_protocol_registered(&exe)?
+        } else {
+            protocol::register_cvcap_protocol(&exe)?;
+            protocol::is_cvcap_protocol_registered(&exe)?
+        };
+
+        Ok(json!({
+            "ok": true,
+            "monitorsCount": targets.monitors.len(),
+            "windowsCount": targets.windows.len(),
+            "targetsCount": targets.monitors.len() + targets.windows.len(),
+            "wgcSupported": wgc_supported,
+            "wgcCaptured": wgc_captured,
+            "cursorCaptureEnabled": wgc_capture::WGC_CURSOR_CAPTURE_ENABLED,
+            "borderRequired": wgc_capture::WGC_BORDER_REQUIRED,
+            "cvcapValid": true,
+            "assetHttpOk": true,
+            "mp4Bytes": mp4_bytes,
+            "gifBytes": gif_bytes,
+            "shotlistApproved": shotlist_approved,
+            "deeplinkParsed": deeplink_parsed,
+            "protocolRegistered": protocol_registered,
+        }))
+    })();
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let startup_args: Vec<String> = std::env::args().collect();
+    if startup_args.iter().any(|a| a == "--smoke-test") {
+        let skip_registry = startup_args.iter().any(|a| a == "--skip-registry");
+        match run_smoke_test(skip_registry) {
+            Ok(report) => {
+                println!("{report}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("{}", json!({ "ok": false, "error": err }));
+                std::process::exit(1);
+            }
+        }
+    }
+    if startup_args.iter().any(|a| a == "--register-protocol") {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Err(err) = protocol::register_cvcap_protocol(&exe) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let store = WorkspaceStore::load();
     let initial_shortcut = store.config().record_shortcut;
     let assets = AssetServer::start().expect("Failed to start local cvcap asset server");
-    let startup_args: Vec<String> = std::env::args().collect();
     let startup_shotlist = parse_shotlist_from_args(startup_args.iter().map(String::as_str));
 
     tauri::Builder::default()
@@ -528,6 +809,9 @@ pub fn run() {
             let handle = app.handle();
             setup_tray(handle)?;
             let _ = register_shortcut(handle, &initial_shortcut);
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = protocol::register_cvcap_protocol(&exe);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -564,6 +848,7 @@ pub fn run() {
             capture_export_gif,
             capture_handoff_cvcap,
             capture_reveal_path,
+            capture_register_protocol,
             capture_quit_app,
         ])
         .run(tauri::generate_context!())

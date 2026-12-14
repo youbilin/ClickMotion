@@ -96,7 +96,7 @@ if (!Array.isArray(TOOLS) || TOOLS.length !== 6) {
 }
 
 // 5. ClickCapture minimalism & >=12px overlay typography
-for (const f of walk(path.join(ROOT, 'apps/capture-studio/src-tauri/overlays'), (_, n) => /\.(html|css)$/i.test(n))) {
+for (const f of walk(path.join(ROOT, 'apps/capture-studio/overlay'), (_, n) => /\.(html|css)$/i.test(n))) {
   const src = fs.readFileSync(f, 'utf8');
   for (const m of src.matchAll(/font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi)) {
     if (Number(m[1]) < 12) {

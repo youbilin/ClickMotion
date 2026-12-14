@@ -97,6 +97,13 @@ test('Phase 1: Rust ClickCapture backend compiles and passes all unit & integrat
     existsSync(join(CAPTURE_ROOT, 'dist-web/index.html')),
     'apps/capture-studio/dist-web/index.html must exist before Rust Tauri check/test',
   );
+  const hooksPath = join(CAPTURE_ROOT, 'src-tauri/nsis/hooks.nsh');
+  assert.ok(existsSync(hooksPath), 'NSIS installer hooks nsis/hooks.nsh must exist');
+  const hooksText = readFileSync(hooksPath, 'utf8');
+  assert.ok(hooksText.includes('NSIS_HOOK_POSTINSTALL') && hooksText.includes('Software\\Classes\\cvcap'));
+  const tauriConf = JSON.parse(readFileSync(join(CAPTURE_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'));
+  assert.equal(tauriConf?.bundle?.windows?.nsis?.installerHooks, 'nsis/hooks.nsh');
+
   const testRes = runCargo('test', 'apps/capture-studio/src-tauri/Cargo.toml', [], { stdio: 'pipe' });
   assert.equal(
     testRes.status,

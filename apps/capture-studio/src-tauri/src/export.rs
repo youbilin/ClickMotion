@@ -17,6 +17,286 @@ pub struct Mp4ExportOptions {
     pub fps: u32,           // 30 | 60
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineSpan {
+    pub src_start_ms: u64,
+    pub src_end_ms: u64,
+    pub out_start_ms: u64,
+    pub out_end_ms: u64,
+    pub rate: f64,
+}
+
+impl TimelineSpan {
+    fn output_duration_ms(&self) -> u64 {
+        self.out_end_ms - self.out_start_ms
+    }
+
+    fn source_time_ms(&self, output_ms: f64) -> u64 {
+        let elapsed_ms = (output_ms - self.out_start_ms as f64).max(0.0);
+        (self.src_start_ms as f64 + elapsed_ms * self.rate)
+            .round()
+            .clamp(
+                self.src_start_ms as f64,
+                self.src_end_ms.saturating_sub(1) as f64,
+            ) as u64
+    }
+}
+
+fn build_timeline_spans(recipe: &EditRecipe, duration_ms: u64) -> Vec<TimelineSpan> {
+    let mut cuts: Vec<(u64, u64)> = recipe
+        .cuts
+        .iter()
+        .filter_map(|cut| {
+            let start = cut.start_ms.min(duration_ms);
+            let end = cut.end_ms.min(duration_ms);
+            (start < end).then_some((start, end))
+        })
+        .collect();
+    cuts.sort_unstable();
+
+    let mut merged_cuts: Vec<(u64, u64)> = Vec::with_capacity(cuts.len());
+    for (start, end) in cuts {
+        if let Some(previous) = merged_cuts.last_mut() {
+            if start <= previous.1 {
+                previous.1 = previous.1.max(end);
+                continue;
+            }
+        }
+        merged_cuts.push((start, end));
+    }
+
+    let mut boundaries = vec![0, duration_ms];
+    for (start, end) in &merged_cuts {
+        boundaries.extend([*start, *end]);
+    }
+    for ramp in &recipe.speed_ramps {
+        boundaries.extend([ramp.start_ms.min(duration_ms), ramp.end_ms.min(duration_ms)]);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut spans: Vec<TimelineSpan> = Vec::new();
+    let mut elapsed_ms = 0.0;
+    for window in boundaries.windows(2) {
+        let src_start_ms = window[0];
+        let src_end_ms = window[1];
+        if src_start_ms >= src_end_ms
+            || merged_cuts
+                .iter()
+                .any(|(cut_start, cut_end)| src_start_ms >= *cut_start && src_start_ms < *cut_end)
+        {
+            continue;
+        }
+
+        let rate = recipe
+            .speed_ramps
+            .iter()
+            .find(|ramp| src_start_ms >= ramp.start_ms && src_start_ms < ramp.end_ms)
+            .map(|ramp| {
+                if ramp.rate.is_finite() {
+                    ramp.rate.clamp(0.25, 8.0)
+                } else {
+                    1.0
+                }
+            })
+            .unwrap_or(1.0);
+        // Round cumulative boundaries only. Short ramps must not add a millisecond each.
+        elapsed_ms += (src_end_ms - src_start_ms) as f64 / rate;
+        let out_ms = (elapsed_ms.round() as u64).max(1);
+        let out_start_ms = spans.last().map_or(0, |s| s.out_end_ms);
+        if let Some(prev) = spans.last_mut() {
+            if prev.rate == rate && prev.src_end_ms == src_start_ms {
+                prev.src_end_ms = src_end_ms;
+                prev.out_end_ms = out_ms;
+                continue;
+            }
+        }
+        if out_ms <= out_start_ms {
+            continue;
+        }
+        spans.push(TimelineSpan {
+            src_start_ms,
+            src_end_ms,
+            out_start_ms,
+            out_end_ms: out_ms,
+            rate,
+        });
+    }
+    spans
+}
+
+fn ffmpeg_atempo_chain(rate: f64) -> String {
+    let mut remainder = rate;
+    let mut filters = Vec::new();
+    while remainder > 2.0 {
+        filters.push("atempo=2.000000".to_string());
+        remainder /= 2.0;
+    }
+    while remainder < 0.5 {
+        filters.push("atempo=0.500000".to_string());
+        remainder /= 0.5;
+    }
+    if (remainder - 1.0).abs() > f64::EPSILON || filters.is_empty() {
+        filters.push(format!("atempo={remainder:.6}"));
+    }
+    filters.join(",")
+}
+
+fn build_audio_filter_complex(
+    spans: &[TimelineSpan],
+    audio_inputs: &[(usize, f64)],
+) -> Option<String> {
+    if spans.is_empty() || audio_inputs.is_empty() {
+        return None;
+    }
+
+    let mut filters = Vec::new();
+    let mut track_outputs = Vec::new();
+    for (track_index, (input_index, volume)) in audio_inputs.iter().enumerate() {
+        let mut combined_label = None;
+        for (span_index, span) in spans.iter().enumerate() {
+            let segment_label = format!("track{track_index}span{span_index}");
+            let output_duration_ms = span.output_duration_ms();
+            let mut chain = format!(
+                "[{input_index}:a]aformat=sample_rates=48000:sample_fmts=fltp,atrim=start={:.6}:end={:.6},asetpts=PTS-STARTPTS",
+                span.src_start_ms as f64 / 1000.0,
+                span.src_end_ms as f64 / 1000.0,
+            );
+            if (span.rate - 1.0).abs() > f64::EPSILON {
+                chain.push(',');
+                chain.push_str(&ffmpeg_atempo_chain(span.rate));
+            }
+            chain.push_str(&format!(
+                ",asetpts=N/SR/TB,apad=whole_len={0},atrim=end_sample={0},asetpts=N/SR/TB[{segment_label}]",
+                output_duration_ms * 48,
+            ));
+            filters.push(chain);
+
+            if let Some(previous_label) = combined_label {
+                let joined_label = format!("track{track_index}joined{span_index}");
+                if spans[span_index - 1].output_duration_ms() >= 30 && output_duration_ms >= 30 {
+                    filters.push(format!(
+                        "[{previous_label}][{segment_label}]acrossfade=d=0.010:o=0:c1=tri:c2=tri[{joined_label}]"
+                    ));
+                } else {
+                    filters.push(format!(
+                        "[{previous_label}][{segment_label}]concat=n=2:v=0:a=1[{joined_label}]"
+                    ));
+                }
+                combined_label = Some(joined_label);
+            } else {
+                combined_label = Some(segment_label);
+            }
+        }
+
+        let output_label = format!("aout{track_index}");
+        filters.push(format!(
+            "[{}]volume={volume:.4}[{output_label}]",
+            combined_label.expect("nonempty spans always produce a filter label"),
+        ));
+        track_outputs.push(format!("[{output_label}]"));
+    }
+
+    let mixed = if track_outputs.len() == 1 {
+        track_outputs[0].clone()
+    } else {
+        let labels = track_outputs.join("");
+        filters.push(format!(
+            "{labels}amix=inputs={}:duration=longest:normalize=0[amixed]",
+            track_outputs.len(),
+        ));
+        "[amixed]".to_string()
+    };
+    filters.push(format!("{mixed}asetpts=N/SR/TB[aout]"));
+    Some(filters.join(";"))
+}
+
+fn select_encoder(ffmpeg: &Path, size: &str, fps: u32) -> &'static str {
+    let preference = std::env::var("CLICKCAPTURE_ENCODER")
+        .or_else(|_| std::env::var("CLICKCAPTURE_HW_ENCODER"))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let hardware: &[&str] = if cfg!(target_os = "macos") {
+        &["h264_videotoolbox"]
+    } else if cfg!(target_os = "windows") {
+        &["h264_nvenc", "h264_qsv", "h264_amf"]
+    } else {
+        &["h264_nvenc", "h264_qsv"]
+    };
+    if matches!(preference.as_str(), "libx264" | "0" | "false" | "off") {
+        return "libx264";
+    }
+    let automatic = matches!(preference.as_str(), "" | "auto" | "1" | "true");
+    hardware
+        .iter()
+        .copied()
+        .filter(|name| automatic || *name == preference)
+        .chain(["libopenh264"])
+        .find(|name| probe_encoder(ffmpeg, name, size, fps))
+        .unwrap_or("libx264") // local FFmpeg builds without OpenH264
+}
+
+fn probe_encoder(ffmpeg: &Path, encoder: &str, size: &str, fps: u32) -> bool {
+    let mut command = Command::new(ffmpeg);
+    command
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c=black:s={size}:r={fps}"),
+            "-frames:v",
+            "1",
+            "-an",
+        ])
+        .args(mp4_video_encoder_args(encoder))
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed().as_secs() < 8 => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn mp4_video_encoder_args(encoder: &str) -> Vec<String> {
+    let quality_args = match encoder {
+        "h264_nvenc" => vec!["-preset", "p5", "-rc", "vbr", "-cq", "18"],
+        "h264_qsv" => vec!["-global_quality", "20"],
+        "h264_amf" => vec!["-quality", "quality", "-qp_i", "18", "-qp_p", "18"],
+        "h264_videotoolbox" => vec!["-q:v", "68"],
+        "libopenh264" => vec!["-b:v", "16M"],
+        _ => vec!["-preset", "veryfast", "-crf", "18"],
+    };
+    let mut args = vec!["-c:v".to_string(), encoder.to_string()];
+    args.extend(quality_args.into_iter().map(str::to_string));
+    args.extend([
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+    ]);
+    args
+}
+
 pub fn resolve_ffmpeg_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CLICKVIDEO_FFMPEG_PATH") {
         let p = PathBuf::from(explicit.trim());
@@ -50,15 +330,36 @@ pub fn resolve_ffmpeg_binary() -> Option<PathBuf> {
         .stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.status().map(|s| s.success()).unwrap_or(false).then(|| PathBuf::from(exe_name))
+    cmd.status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+        .then(|| PathBuf::from(exe_name))
 }
 
 fn target_dimensions(aspect: &str, resolution: &str) -> (u32, u32) {
     let is_4k = resolution.eq_ignore_ascii_case("4k");
     match aspect {
-        "9:16" => if is_4k { (2160, 3840) } else { (1080, 1920) },
-        "1:1" => if is_4k { (2160, 2160) } else { (1080, 1080) },
-        _ => if is_4k { (3840, 2160) } else { (1920, 1080) },
+        "9:16" => {
+            if is_4k {
+                (2160, 3840)
+            } else {
+                (1080, 1920)
+            }
+        }
+        "1:1" => {
+            if is_4k {
+                (2160, 2160)
+            } else {
+                (1080, 1080)
+            }
+        }
+        _ => {
+            if is_4k {
+                (3840, 2160)
+            } else {
+                (1920, 1080)
+            }
+        }
     }
 }
 
@@ -72,13 +373,6 @@ fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
     let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(fallback[1]);
     let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(fallback[2]);
     [r, g, b]
-}
-
-fn is_cut(recipe: &EditRecipe, src_ms: u64) -> bool {
-    recipe
-        .cuts
-        .iter()
-        .any(|c| src_ms >= c.start_ms && src_ms < c.end_ms)
 }
 
 fn sample_zoom(recipe: &EditRecipe, src_ms: u64) -> (f64, f64, f64) {
@@ -220,7 +514,8 @@ fn composite_cvcap_frame(
         if py < 0 || py >= out_h as i32 {
             continue;
         }
-        let sy = ((vy0 + (dy as f64 / draw_h as f64) * view_h) as i32).clamp(0, src_h as i32 - 1) as usize;
+        let sy = ((vy0 + (dy as f64 / draw_h as f64) * view_h) as i32).clamp(0, src_h as i32 - 1)
+            as usize;
         for dx in 0..draw_w {
             if !inside_rounded_rect(dx as f64, dy as f64, draw_w as f64, draw_h as f64, radius) {
                 continue;
@@ -229,7 +524,8 @@ fn composite_cvcap_frame(
             if px < 0 || px >= out_w as i32 {
                 continue;
             }
-            let sx = ((vx0 + (dx as f64 / draw_w as f64) * view_w) as i32).clamp(0, src_w as i32 - 1) as usize;
+            let sx = ((vx0 + (dx as f64 / draw_w as f64) * view_w) as i32)
+                .clamp(0, src_w as i32 - 1) as usize;
             let si = (sy * (src_w as usize) + sx) * 4;
             let di = ((py as usize) * (out_w as usize) + (px as usize)) * 4;
             canvas[di] = work_src[si];
@@ -246,7 +542,15 @@ fn composite_cvcap_frame(
         let cx = ox as f64 + ((src_cx - vx0) / view_w) * draw_w as f64;
         let cy = oy as f64 + ((src_cy - vy0) / view_h) * draw_h as f64;
         let size = (16.0 * recipe.cursor.scale * (out_w as f64 / 1920.0)).round() as i32;
-        draw_pointer_triangle(&mut canvas, out_w, out_h, cx.round() as i32, cy.round() as i32, size, cursor.down);
+        draw_pointer_triangle(
+            &mut canvas,
+            out_w,
+            out_h,
+            cx.round() as i32,
+            cy.round() as i32,
+            size,
+            cursor.down,
+        );
     }
 
     canvas
@@ -310,21 +614,73 @@ fn draw_pointer_triangle(
     }
 }
 
+fn pipe_frames(
+    cmd: &mut Command,
+    reader: &mut CvcapReader,
+    recipe: &EditRecipe,
+    spans: &[TimelineSpan],
+    fps: u32,
+    (out_w, out_h): (u32, u32),
+) -> Result<(), String> {
+    let duration_ms = spans
+        .last()
+        .ok_or("No source video remaining after cuts.")?
+        .out_end_ms;
+    let frame_count = (duration_ms * fps as u64).div_ceil(1000);
+    let src_w = reader.manifest.video.width;
+    let src_h = reader.manifest.video.height;
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn FFmpeg: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("Missing FFmpeg stdin")?;
+    // Drain diagnostics concurrently so a full error pipe cannot block frame writes.
+    let mut stderr = child.stderr.take().ok_or("Missing FFmpeg stderr")?;
+    let diagnostics = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut buf);
+        String::from_utf8_lossy(&buf).trim().to_owned()
+    });
+    let result = (0..frame_count).try_for_each(|index| {
+        let output_ms = index as f64 * 1000.0 / fps as f64;
+        let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
+        let src_ms = span.source_time_ms(output_ms);
+        let raw = reader.get_frame_at(src_ms as u32)?;
+        let cursor = reader.get_cursor_at(src_ms);
+        let frame =
+            composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &cursor, src_ms);
+        stdin.write_all(&frame).map_err(|e| e.to_string())
+    });
+    drop(stdin);
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let message = diagnostics.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("FFmpeg export failed ({status}): {message}"));
+    }
+    result
+}
+
 pub fn export_cvcap_to_mp4(
     cvcap_dir: &Path,
     output_mp4: &Path,
     opts: &Mp4ExportOptions,
 ) -> Result<PathBuf, String> {
-    let ffmpeg = resolve_ffmpeg_binary()
-        .ok_or_else(|| "FFmpeg not found. Install FFmpeg or set CLICKVIDEO_FFMPEG_PATH.".to_string())?;
+    let ffmpeg = resolve_ffmpeg_binary().ok_or_else(|| {
+        "FFmpeg not found. Install FFmpeg or set CLICKVIDEO_FFMPEG_PATH.".to_string()
+    })?;
     let mut reader = CvcapReader::open(cvcap_dir, 64)?;
     let recipe = reader.get_edit_recipe()?;
     let (out_w, out_h) = target_dimensions(&recipe.aspect_ratio, &opts.resolution);
     let fps = if opts.fps == 60 { 60 } else { 30 };
-    let duration_ms = reader.manifest.video.duration_ms.max(200);
-    let src_w = reader.manifest.video.width;
-    let src_h = reader.manifest.video.height;
-
+    let timeline_spans = build_timeline_spans(&recipe, reader.manifest.video.duration_ms);
+    if timeline_spans.is_empty() {
+        return Err("MP4 export has no source video remaining after cuts.".to_string());
+    }
     if let Some(parent) = output_mp4.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -364,101 +720,53 @@ pub fn export_cvcap_to_mp4(
         .map(|rel| cvcap_dir.join(rel))
         .filter(|p| p.is_file());
 
-    let mut audio_inputs = 0usize;
+    let mut audio_tracks = Vec::new();
     if let Some(ref mic) = mic_path {
         cmd.arg("-i").arg(mic);
-        audio_inputs += 1;
+        audio_tracks.push((audio_tracks.len() + 1, recipe.audio.mic_volume));
     }
     if let Some(ref sys) = sys_path {
         cmd.arg("-i").arg(sys);
-        audio_inputs += 1;
+        audio_tracks.push((audio_tracks.len() + 1, recipe.audio.system_volume));
     }
 
-    if audio_inputs == 2 {
-        let filter = format!(
-            "[1:a]volume={:.2}[a1];[2:a]volume={:.2}[a2];[a1][a2]amix=inputs=2:duration=longest[aout]",
-            recipe.audio.mic_volume, recipe.audio.system_volume
-        );
-        cmd.args(["-filter_complex", &filter, "-map", "0:v:0", "-map", "[aout]", "-c:a", "aac", "-shortest"]);
-    } else if audio_inputs == 1 {
-        let vol = if mic_path.is_some() {
-            recipe.audio.mic_volume
+    let mut filter_script = None;
+    if let Some(filter) = build_audio_filter_complex(&timeline_spans, &audio_tracks) {
+        // Keep long edits below the Windows command-line length limit.
+        if filter.len() > 16000 {
+            let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+            file.write_all(filter.as_bytes())
+                .map_err(|e| e.to_string())?;
+            cmd.arg("-filter_complex_script").arg(file.path());
+            filter_script = Some(file);
         } else {
-            recipe.audio.system_volume
-        };
-        let filter = format!("[1:a]volume={vol:.2}[aout]");
-        cmd.args(["-filter_complex", &filter, "-map", "0:v:0", "-map", "[aout]", "-c:a", "aac", "-shortest"]);
-    }
-
-    cmd.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(output_mp4)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg MP4 export: {e}"))?;
-    {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open ffmpeg stdin".to_string())?;
-        let step_ms = 1000.0 / fps as f64;
-        let mut src_ms_f = 0.0f64;
-        while (src_ms_f as u64) < duration_ms {
-            let src_ms = src_ms_f.round() as u64;
-            if !is_cut(&recipe, src_ms) {
-                let raw = reader.get_frame_at(src_ms as u32)?;
-                let cursor = reader.get_cursor_at(src_ms);
-                let out_frame = composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, &recipe, &cursor, src_ms);
-                if stdin.write_all(&out_frame).is_err() {
-                    break;
-                }
-            }
-            let rate = recipe
-                .speed_ramps
-                .iter()
-                .find(|s| src_ms >= s.start_ms && src_ms < s.end_ms)
-                .map(|s| s.rate)
-                .unwrap_or(1.0);
-            src_ms_f += step_ms * rate;
+            cmd.arg("-filter_complex").arg(filter);
         }
+        cmd.args(["-map", "0:v:0", "-map", "[aout]", "-c:a", "aac"]);
     }
 
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "FFmpeg MP4 export failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
+    let selected = select_encoder(&ffmpeg, &size_arg, fps);
+    cmd.args(mp4_video_encoder_args(selected)).arg(output_mp4);
+    pipe_frames(
+        &mut cmd,
+        &mut reader,
+        &recipe,
+        &timeline_spans,
+        fps,
+        (out_w, out_h),
+    )?;
+    drop(filter_script);
     Ok(output_mp4.to_path_buf())
 }
 
 pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBuf, String> {
-    let ffmpeg = resolve_ffmpeg_binary()
-        .ok_or_else(|| "FFmpeg not found for GIF export.".to_string())?;
+    let ffmpeg =
+        resolve_ffmpeg_binary().ok_or_else(|| "FFmpeg not found for GIF export.".to_string())?;
     let mut reader = CvcapReader::open(cvcap_dir, 32)?;
     let recipe = reader.get_edit_recipe()?;
     let (out_w, out_h) = (960u32, 540u32);
     let fps = 15u32;
-    let duration_ms = reader.manifest.video.duration_ms.max(200);
-    let src_w = reader.manifest.video.width;
-    let src_h = reader.manifest.video.height;
+    let spans = build_timeline_spans(&recipe, reader.manifest.video.duration_ms);
 
     if let Some(parent) = output_gif.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -483,45 +791,15 @@ pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBu
         "-vf",
         "split[s0][s1];[s0]palettegen=max_colors=256[p];[s1][p]paletteuse=dither=bayer",
     ])
-    .arg(output_gif)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    {
-        let mut stdin = child.stdin.take().ok_or("Missing stdin")?;
-        let step_ms = 1000.0 / fps as f64;
-        let mut src_ms_f = 0.0f64;
-        while (src_ms_f as u64) < duration_ms {
-            let src_ms = src_ms_f.round() as u64;
-            if !is_cut(&recipe, src_ms) {
-                let raw = reader.get_frame_at(src_ms as u32)?;
-                let cursor = reader.get_cursor_at(src_ms);
-                let out_frame = composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, &recipe, &cursor, src_ms);
-                if stdin.write_all(&out_frame).is_err() {
-                    break;
-                }
-            }
-            src_ms_f += step_ms;
-        }
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "FFmpeg GIF export failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
+    .arg(output_gif);
+    pipe_frames(&mut cmd, &mut reader, &recipe, &spans, fps, (out_w, out_h))?;
     Ok(output_gif.to_path_buf())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cvcap::{CursorSample, CvcapWriter, CvcapWriterConfig, TileEncoding};
+    use cvcap::{CursorSample, CutEntry, CvcapWriter, CvcapWriterConfig, SpeedRamp, TileEncoding};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -529,7 +807,10 @@ mod tests {
         if resolve_ffmpeg_binary().is_none() {
             return;
         }
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("clickcapture-export-{nanos}"));
         let pkg = root.join("sample.cvcap");
         let mut w = CvcapWriter::create(
@@ -576,6 +857,342 @@ mod tests {
         let bytes = std::fs::read(&out_mp4).unwrap();
         assert!(bytes.len() > 256);
         assert!(bytes.windows(4).any(|w| w == b"ftyp"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rounds_cumulative_time_and_rejects_empty_edits() {
+        let mut recipe = EditRecipe::default();
+        for i in 0..300 {
+            recipe.speed_ramps.push(SpeedRamp {
+                id: i.to_string(),
+                start_ms: i * 100,
+                end_ms: i * 100 + 100,
+                rate: if i % 2 == 0 { 3.0 } else { 1.0 },
+            });
+        }
+        let spans = build_timeline_spans(&recipe, 30000);
+        assert_eq!(spans.last().unwrap().out_end_ms, 20000);
+        recipe.cuts.push(CutEntry {
+            id: "all".into(),
+            start_ms: 0,
+            end_ms: 30000,
+            reason: String::new(),
+        });
+        assert!(build_timeline_spans(&recipe, 30000).is_empty());
+    }
+
+    fn test_sine_wave_wav(start_ms: u64, end_ms: u64) -> Vec<u8> {
+        let sample_rate = 48_000u32;
+        let sample_count = sample_rate as usize;
+        let data_bytes = (sample_count * 2) as u32;
+        let mut wav = Vec::with_capacity(data_bytes as usize + 44);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(data_bytes + 36).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for sample_index in 0..sample_count {
+            let time_ms = sample_index as u64 * 1000 / sample_rate as u64;
+            let sample = if (start_ms..end_ms).contains(&time_ms) {
+                (i16::MAX as f64
+                    * 0.5
+                    * (std::f64::consts::TAU * 1000.0 * sample_index as f64 / sample_rate as f64)
+                        .sin()) as i16
+            } else {
+                0
+            };
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    fn fixture_recipe_with_cut_and_speed_ramp() -> EditRecipe {
+        let mut recipe = EditRecipe::default();
+        recipe.cuts = vec![
+            CutEntry {
+                id: "cut_a".to_string(),
+                start_ms: 250,
+                end_ms: 375,
+                reason: "remove silence".to_string(),
+            },
+            CutEntry {
+                id: "cut_b".to_string(),
+                start_ms: 350,
+                end_ms: 500,
+                reason: "remove silence".to_string(),
+            },
+        ];
+        recipe.speed_ramps = vec![SpeedRamp {
+            id: "ramp_2x".to_string(),
+            start_ms: 500,
+            end_ms: 1000,
+            rate: 2.0,
+        }];
+        recipe
+    }
+
+    #[test]
+    fn shared_timeline_merges_cuts_maps_frames_and_keeps_audio_on_the_same_clock() {
+        let spans = build_timeline_spans(&fixture_recipe_with_cut_and_speed_ramp(), 1000);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            spans[0],
+            TimelineSpan {
+                src_start_ms: 0,
+                src_end_ms: 250,
+                out_start_ms: 0,
+                out_end_ms: 250,
+                rate: 1.0
+            }
+        );
+        assert_eq!(
+            spans[1],
+            TimelineSpan {
+                src_start_ms: 500,
+                src_end_ms: 1000,
+                out_start_ms: 250,
+                out_end_ms: 500,
+                rate: 2.0
+            }
+        );
+        assert_eq!(spans[0].source_time_ms(200.0), 200);
+        assert_eq!(spans[1].source_time_ms(300.0), 600);
+        assert_eq!(ffmpeg_atempo_chain(3.0), "atempo=2.000000,atempo=1.500000");
+        assert_eq!(ffmpeg_atempo_chain(0.25), "atempo=0.500000,atempo=0.500000");
+
+        let filter = build_audio_filter_complex(&spans, &[(1, 1.0), (2, 0.75)]).unwrap();
+        for input_index in [1, 2] {
+            assert!(filter.contains(&format!("[{input_index}:a]")));
+            assert!(filter.contains(&format!("[{input_index}:a]aformat=sample_rates=48000")));
+        }
+        assert!(filter.contains("atrim=start=0.500000:end=1.000000"));
+        assert!(filter.contains("atempo=2.000000"));
+        assert!(filter.contains("acrossfade=d=0.010:o=0"));
+        assert!(filter.contains("amix=inputs=2:duration=longest:normalize=0"));
+
+        let slow_recipe = EditRecipe {
+            cuts: Vec::new(),
+            speed_ramps: vec![SpeedRamp {
+                id: "ramp_0_25x".to_string(),
+                start_ms: 0,
+                end_ms: 1000,
+                rate: 0.25,
+            }],
+            ..EditRecipe::default()
+        };
+        let slow_spans = build_timeline_spans(&slow_recipe, 1000);
+        assert_eq!(slow_spans[0].out_end_ms, 4000);
+        assert!(build_audio_filter_complex(&slow_spans, &[(1, 1.0)])
+            .unwrap()
+            .contains("atempo=0.500000,atempo=0.500000"));
+    }
+
+    #[test]
+    fn sync_matrix_measures_flash_and_beep_drift_after_cuts_and_speed_ramps() {
+        if resolve_ffmpeg_binary().is_none() {
+            return;
+        }
+        let probe = Command::new(if cfg!(target_os = "windows") {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        })
+        .args(["-version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+        if !matches!(probe, Ok(status) if status.success()) {
+            return;
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("clickcapture-sync-test-{nanos}"));
+        let package = root.join("sync.cvcap");
+        let audio_dir = package.join("audio");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        std::fs::write(audio_dir.join("mic.wav"), test_sine_wave_wav(100, 150)).unwrap();
+        std::fs::write(audio_dir.join("system.wav"), test_sine_wave_wav(638, 822)).unwrap();
+
+        let mut writer = CvcapWriter::create(
+            &package,
+            CvcapWriterConfig {
+                id: "sync_test".to_string(),
+                width: 160,
+                height: 90,
+                nominal_fps: 30,
+                encoding: TileEncoding::Qoi,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Sparse, jittered source timestamps simulate dropped frames.
+        for t in [0, 37, 100, 150, 197, 311, 523, 638, 729, 822, 991] {
+            let intensity = if (100..150).contains(&t) || (638..822).contains(&t) {
+                255
+            } else {
+                0
+            };
+            let frame = [intensity, intensity, intensity, 255].repeat(160 * 90);
+            writer.write_frame_rgba(t, &frame).unwrap();
+        }
+        writer.set_mic_audio_rel(Some("audio/mic.wav".to_string()));
+        writer.set_system_audio_rel(Some("audio/system.wav".to_string()));
+        writer.finish(Some(1000), false).unwrap();
+
+        let reader = CvcapReader::open(&package, 64).unwrap();
+        let mut recipe = fixture_recipe_with_cut_and_speed_ramp();
+        recipe.audio.system_volume = 0.5;
+        recipe.speed_ramps[0].rate = 3.0;
+        recipe.speed_ramps.push(SpeedRamp {
+            id: "slow".into(),
+            start_ms: 0,
+            end_ms: 200,
+            rate: 0.25,
+        });
+        reader.save_edit_recipe(&recipe).unwrap();
+        drop(reader);
+
+        let output = root.join("exports/synchronized.mp4");
+        export_cvcap_to_mp4(
+            &package,
+            &output,
+            &Mp4ExportOptions {
+                resolution: "1080p".to_string(),
+                fps: 30,
+            },
+        )
+        .unwrap();
+        let probe = Command::new(if cfg!(target_os = "windows") {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        })
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,duration",
+            "-of",
+            "compact=p=0:nk=0",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+        assert!(
+            probe.status.success(),
+            "{}",
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        let stream_durations: Vec<f64> = String::from_utf8_lossy(&probe.stdout)
+            .lines()
+            .filter_map(|line| {
+                line.split('|')
+                    .find_map(|entry| entry.strip_prefix("duration=")?.parse().ok())
+            })
+            .collect();
+        assert_eq!(
+            stream_durations.len(),
+            2,
+            "{}",
+            String::from_utf8_lossy(&probe.stdout)
+        );
+        assert!(
+            (stream_durations[0] - 1.017).abs() <= 0.04,
+            "{stream_durations:?}"
+        );
+        assert!(
+            (stream_durations[1] - 1.017).abs() <= 0.04,
+            "{stream_durations:?}"
+        );
+        assert!(
+            (stream_durations[0] - stream_durations[1]).abs() <= 0.04,
+            "{stream_durations:?}"
+        );
+
+        let decoded_audio = Command::new(resolve_ffmpeg_binary().unwrap())
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args([
+                "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-ar", "48000", "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            decoded_audio.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded_audio.stderr)
+        );
+        let samples: Vec<i16> = decoded_audio
+            .stdout
+            .chunks_exact(2)
+            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .collect();
+        let decoded_video = Command::new(resolve_ffmpeg_binary().unwrap())
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args([
+                "-an",
+                "-vf",
+                "scale=1:1,format=gray",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(decoded_video.status.success());
+        let flashes: Vec<_> = decoded_video
+            .stdout
+            .iter()
+            .enumerate()
+            .filter(|(_, y)| **y > 120)
+            .map(|(i, _)| i as i64 * 1000 / 30)
+            .collect();
+        let beeps: Vec<_> = samples
+            .chunks_exact(480)
+            .enumerate()
+            .filter(|(_, block)| {
+                block.iter().map(|&x| (x as f64).powi(2)).sum::<f64>() / 480.0 > 1_000_000.0
+            })
+            .map(|(i, _)| i as i64 * 10)
+            .collect();
+        let mut offsets = Vec::new();
+        for (start, end, expected) in [(0, 750, 500), (750, 1100, 927)] {
+            let center = |times: &[i64]| {
+                let points: Vec<_> = times
+                    .iter()
+                    .copied()
+                    .filter(|t| (start..end).contains(t))
+                    .collect();
+                assert!(
+                    !points.is_empty(),
+                    "missing pulse at {expected} ms: {times:?}"
+                );
+                points.iter().sum::<i64>() / points.len() as i64
+            };
+            let video_ms = center(&flashes);
+            let audio_ms = center(&beeps);
+            eprintln!(
+                "sync_matrix expected {expected} ms: flash {video_ms} ms, beep {audio_ms} ms"
+            );
+            assert!((video_ms - expected).abs() <= 40);
+            assert!((audio_ms - expected).abs() <= 100);
+            offsets.push(audio_ms - video_ms);
+        }
+        assert!(offsets.iter().all(|offset| offset.abs() <= 250));
+        assert!((offsets[1] - offsets[0]).abs() <= 150);
         let _ = std::fs::remove_dir_all(root);
     }
 }

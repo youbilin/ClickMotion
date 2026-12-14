@@ -69,7 +69,16 @@ jobs:
         run: |
           npm ci --prefix apps/capture-studio/ui
           node scripts/build-capture-studio.mjs
+      - name: Ensure FFmpeg and FFprobe are available for sync_matrix
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version
+          ffprobe -version
       - name: Run ClickCapture Rust unit tests and check
         run: |
           cargo test --manifest-path apps/capture-studio/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo check --manifest-path apps/capture-studio/src-tauri/Cargo.toml

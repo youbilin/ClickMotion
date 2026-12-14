@@ -16,6 +16,8 @@ pub struct Session {
     output: (u32, u32),
     reader: CvcapReader,
     gpu: Compositor,
+    camera: super::pip::Camera,
+    camera_path: Option<PathBuf>,
 }
 
 fn dimensions(aspect: &str) -> (u32, u32) {
@@ -31,7 +33,10 @@ impl Session {
         let reader = CvcapReader::open(&dir, 4)?;
         let v = &reader.manifest.video;
         let gpu = Compositor::new((v.width, v.height), output)?;
+        let camera_path = super::pip::track(&dir, reader.manifest.tracks.camera.as_deref());
         Ok(Self {
+            camera_path,
+            camera: Default::default(),
             dir,
             reader,
             gpu,
@@ -46,9 +51,20 @@ impl Session {
         pose: &Pose,
         previous: &Pose,
     ) -> Result<Vec<u8>, String> {
+        let ms = ms.min(self.reader.manifest.video.duration_ms);
         let raw = self.reader.get_frame_at(ms as u32)?;
-        self.gpu
-            .render(&raw, edit, pose, previous, ms, self.reader.events())
+        let pip = self
+            .camera
+            .layer(self.camera_path.as_deref(), edit, ms, self.output)?;
+        self.gpu.render(
+            &raw,
+            edit,
+            pose,
+            previous,
+            ms,
+            self.reader.events(),
+            pip.as_ref(),
+        )
     }
 }
 

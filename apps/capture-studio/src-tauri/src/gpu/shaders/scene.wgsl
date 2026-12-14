@@ -7,9 +7,12 @@ struct Scene {
     cursor: vec2f, size: f32, tilt: f32,
     shape: f32, down: f32, ripple: f32, pad: f32,
     panels: array<vec4f,2>, opacity: vec4f,
+    pip: vec4f,
 }
 @group(0) @binding(1) var<uniform> s: Scene;
 @group(0) @binding(2) var linear_sampler: sampler;
+
+@group(0) @binding(3) var facecam: texture_2d<f32>;
 
 fn card(p: vec2f) -> f32 {
     let q = abs(p) - s.extent * 0.5 + s.radius;
@@ -66,6 +69,16 @@ fn pointer(p: vec2f) -> f32 {
 
 fn backdrop(rgb: vec3f, pos: vec2f) -> vec4f {
     var result = rgb;
+    if s.pip.z > 0 {
+        let rel = pos - s.pip.xy;
+        let q = abs(rel) - s.pip.z * 0.5 + s.pip.w;
+        let d = length(max(q, vec2f(0))) + min(0.0, max(q.x,q.y)) - s.pip.w;
+        if d < 1.5 {
+            let sample_rgb = textureSampleLevel(facecam, linear_sampler, rel / s.pip.z + 0.5, 0.0).rgb;
+            result = mix(result, vec3f(1), clamp(1.5 - d, 0.0, 1.0) * 0.72);
+            result = mix(result, sample_rgb, clamp(0.5 - d, 0.0, 1.0));
+        }
+    }
     for (var i = 0; i < 2; i++) {
         let area = s.panels[i];
         let r = area.w * 0.45;

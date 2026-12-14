@@ -646,6 +646,7 @@ fn draw_pointer_triangle(
 }
 
 fn pipe_frames(
+    package: &Path,
     cmd: &mut Command,
     reader: &mut CvcapReader,
     recipe: &EditRecipe,
@@ -686,6 +687,8 @@ fn pipe_frames(
             .ok()
     };
     let mut previous = None;
+    let camera_path = crate::gpu::pip::track(package, reader.manifest.tracks.camera.as_deref());
+    let mut camera = crate::gpu::pip::Camera::default();
     let mut previous_end = 0;
     let mut text = crate::gpu::text_glyphon::Text::default();
     let result = (0..frame_count).try_for_each(|index| {
@@ -698,6 +701,7 @@ fn pipe_frames(
             previous = None;
         }
         previous_end = span.src_end_ms;
+        let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
         let frame = match gpu.as_mut().map(|g| {
             g.render(
                 &raw,
@@ -706,6 +710,7 @@ fn pipe_frames(
                 previous.as_ref().unwrap_or(&pose),
                 src_ms,
                 reader.events(),
+                pip.as_ref(),
             )
         }) {
             Some(Ok(frame)) => frame,
@@ -716,6 +721,9 @@ fn pipe_frames(
                 }
                 let mut frame =
                     composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
+                if let Some(layer) = pip {
+                    layer.draw(&mut frame, (out_w, out_h));
+                }
                 let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
                 text.cpu(&mut frame, out_w, out_h, &layout);
                 frame
@@ -728,7 +736,10 @@ fn pipe_frames(
     let status = child.wait().map_err(|e| e.to_string())?;
     let message = diagnostics.join().unwrap_or_default();
     if !status.success() {
-        return Err(format!("FFmpeg export failed ({status}): {message}"));
+        let detail = result.err().unwrap_or_default();
+        return Err(format!(
+            "FFmpeg export failed ({status}): {message} {detail}"
+        ));
     }
     result
 }
@@ -834,6 +845,7 @@ pub fn export_cvcap_to_mp4(
     let selected = select_encoder(&ffmpeg, &size_arg, fps);
     cmd.args(mp4_video_encoder_args(selected)).arg(output_mp4);
     pipe_frames(
+        cvcap_dir,
         &mut cmd,
         &mut reader,
         &recipe,
@@ -883,7 +895,15 @@ pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBu
         "split[s0][s1];[s0]palettegen=max_colors=256[p];[s1][p]paletteuse=dither=bayer",
     ])
     .arg(output_gif);
-    pipe_frames(&mut cmd, &mut reader, &recipe, &spans, fps, (out_w, out_h))?;
+    pipe_frames(
+        cvcap_dir,
+        &mut cmd,
+        &mut reader,
+        &recipe,
+        &spans,
+        fps,
+        (out_w, out_h),
+    )?;
     Ok(output_gif.to_path_buf())
 }
 

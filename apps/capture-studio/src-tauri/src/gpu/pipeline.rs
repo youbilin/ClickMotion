@@ -41,6 +41,7 @@ pub struct Compositor {
     source: Texture,
     scratch: Texture,
     target: Texture,
+    camera: Texture,
     sampler: Sampler,
     readback: Buffer,
     pitch: u32,
@@ -78,6 +79,7 @@ impl Compositor {
         let source = texture(w, h);
         let scratch = texture(w, h);
         let target = texture(ow, oh);
+        let camera = texture(super::pip::SIDE, super::pip::SIDE);
         let readback = device.create_buffer(&BufferDescriptor {
             label: None,
             size,
@@ -102,6 +104,7 @@ impl Compositor {
             source,
             scratch,
             target,
+            camera,
             sampler,
             readback,
             pitch,
@@ -139,7 +142,12 @@ impl Compositor {
                 resource: uniform.as_entire_binding(),
             },
         ];
+        let camera_view = self.camera.create_view(&Default::default());
         if rect.is_none() {
+            entries.push(BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&camera_view),
+            });
             entries.push(BindGroupEntry {
                 binding: 2,
                 resource: BindingResource::Sampler(&self.sampler),
@@ -177,6 +185,7 @@ impl Compositor {
         previous: &Pose,
         ms: u64,
         events: &[EventRecord],
+        pip: Option<&super::pip::Layer>,
     ) -> Result<Vec<u8>, String> {
         let (w, h) = (self.source.width(), self.source.height());
         let (ow, oh) = (self.target.width(), self.target.height());
@@ -285,6 +294,21 @@ impl Compositor {
                     && recipe.cursor.click_ripple
             })
             .map_or(-1.0, |e| (ms - e.t) as f64 / 360.0);
+        let camera_rect = if let Some(layer) = pip {
+            self.queue.write_texture(
+                self.camera.as_image_copy(),
+                layer.rgba,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(super::pip::SIDE * 4),
+                    rows_per_image: None,
+                },
+                self.camera.size(),
+            );
+            layer.rect
+        } else {
+            [0.0; 4]
+        };
         let layout = self.text.layout(recipe, events, ms, ow, oh);
         let params = [
             width,
@@ -322,6 +346,7 @@ impl Compositor {
             &layout.boxes[0],
             &layout.boxes[1],
             &layout.opacity(),
+            &camera_rect,
         ]
         .concat();
         self.pass(
@@ -414,9 +439,20 @@ mod tests {
             })
             .collect();
         let render = |gpu: &mut Compositor, recipe: &EditRecipe| {
-            gpu.render(&raw, recipe, &pose, &pose, 12, &[]).unwrap()
+            gpu.render(&raw, recipe, &pose, &pose, 12, &[], None)
+                .unwrap()
         };
         assert_eq!(render(&mut gpu, &recipe), raw);
+        let camera = [240u8, 30, 80, 255].repeat((super::super::pip::SIDE.pow(2)) as usize);
+        let layer = super::super::pip::Layer {
+            rgba: &camera,
+            rect: [25.0, 25.0, 30.0, 15.0],
+        };
+        let result = gpu
+            .render(&raw, &recipe, &pose, &pose, 12, &[], Some(&layer))
+            .unwrap();
+        assert_eq!(result[2525 * 4], 240);
+        assert_eq!(result[1010 * 4], 0);
         recipe.redactions.push(RedactionEntry {
             id: "r".into(),
             start_ms: 0,

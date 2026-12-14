@@ -46,7 +46,13 @@ fn main() {
         // Cargo runs tests in deps/. Windows looks there, then in System32
         // before PATH, where an incompatible system ONNX runtime may win.
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let profile = out.ancestors().nth(3).unwrap();
+        // Cargo can nest the hash under the package name or join both
+        // into one directory. Both layouts share <profile>/build/.
+        let profile = out
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .and_then(std::path::Path::parent)
+            .expect("Expected Cargo profile directory above build/");
         for name in [
             "onnxruntime.dll",
             "sherpa-onnx-c-api.dll",

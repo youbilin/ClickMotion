@@ -79,6 +79,10 @@ export function normalizeEditRecipe(raw) {
   return {
     schema: EDIT_SCHEMA,
     aspectRatio,
+    ...(typeof raw.themeId === 'string' && { themeId: raw.themeId }),
+    ...(isPlainObject(raw.cameraPhysics) && { cameraPhysics: { ...raw.cameraPhysics } }),
+    ...(isPlainObject(raw.keystrokeHud) && { keystrokeHud: { ...raw.keystrokeHud } }),
+    ...(isPlainObject(raw.cameraPip) && { cameraPip: { ...raw.cameraPip } }),
     frame: {
       background,
       padding: Number.isFinite(Number(rawFrame.padding)) ? Math.max(0, Math.min(180, Number(rawFrame.padding))) : base.frame.padding,
@@ -86,6 +90,9 @@ export function normalizeEditRecipe(raw) {
       shadow: Number.isFinite(Number(rawFrame.shadow)) ? Math.max(0, Math.min(1, Number(rawFrame.shadow))) : base.frame.shadow,
     },
     cursor: {
+      ...(Number.isFinite(rawCursor.springOmega) && { springOmega: rawCursor.springOmega }),
+      ...(Number.isFinite(rawCursor.springZeta) && { springZeta: rawCursor.springZeta }),
+      ...(typeof rawCursor.velocityTilt === 'boolean' && { velocityTilt: rawCursor.velocityTilt }),
       scale: Number.isFinite(Number(rawCursor.scale)) ? Math.max(0.5, Math.min(2.5, Number(rawCursor.scale))) : base.cursor.scale,
       smoothing: Number.isFinite(Number(rawCursor.smoothing)) ? Math.max(0, Math.min(1, Number(rawCursor.smoothing))) : base.cursor.smoothing,
       hideWhenIdleMs: Number.isFinite(Number(rawCursor.hideWhenIdleMs)) ? Math.max(0, Math.min(15000, Number(rawCursor.hideWhenIdleMs))) : base.cursor.hideWhenIdleMs,
@@ -102,6 +109,12 @@ export function normalizeEditRecipe(raw) {
             fy: Math.max(0, Math.min(1, Number.isFinite(Number(z.fy)) ? Number(z.fy) : 0.5)),
             scale: Math.max(1.0, Math.min(3.0, Number(z.scale) || 1.6)),
             source: z.source === 'manual' ? 'manual' : 'auto',
+            ...(Array.isArray(z.focusPoints) && {
+              focusPoints: z.focusPoints.filter((p) => isPlainObject(p) && isFiniteNonNeg(p.t)
+                && Number.isFinite(p.fx) && Number.isFinite(p.fy))
+                .map((p) => ({ t: Math.round(p.t), fx: Math.max(0, Math.min(1, p.fx)), fy: Math.max(0, Math.min(1, p.fy)) }))
+                .sort((a, b) => a.t - b.t),
+            }),
           }))
           .filter((z) => z.endMs > z.startMs)
       : [],
@@ -136,7 +149,7 @@ export function normalizeEditRecipe(raw) {
             y: Math.max(0, Math.min(1, Number(r.y) || 0)),
             w: Math.max(0.002, Math.min(1, Number(r.w) || 0.05)),
             h: Math.max(0.002, Math.min(1, Number(r.h) || 0.05)),
-            mode: r.mode === 'mosaic' || r.mode === 'solid' ? r.mode : 'blur',
+            mode: ['mosaic', 'solid', 'gaussian-blur'].includes(r.mode) ? r.mode : 'blur',
             startMs: Math.max(0, Math.round(Number(r.startMs) || 0)),
             endMs: Math.max(0, Math.round(Number(r.endMs) || 0)),
           }))

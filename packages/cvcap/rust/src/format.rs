@@ -279,11 +279,68 @@ pub struct EditCursor {
     pub smoothing: f64,
     pub hide_when_idle_ms: u64,
     pub click_ripple: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spring_omega: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spring_zeta: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub velocity_tilt: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusPoint {
+    pub t: u64,
+    pub fx: f64,
+    pub fy: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraPhysics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stiffness_omega: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damping_zeta: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur_threshold_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_blur_samples: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeystrokeHud {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraPip {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_removal: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoomEntry {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus_points: Vec<FocusPoint>,
     pub id: String,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -351,6 +408,14 @@ pub struct EditRecipe {
     pub redactions: Vec<RedactionEntry>,
     pub captions: EditCaptions,
     pub audio: EditAudio,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_physics: Option<CameraPhysics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_pip: Option<CameraPip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keystroke_hud: Option<KeystrokeHud>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_id: Option<String>,
 }
 
 impl Default for EditRecipe {
@@ -358,6 +423,10 @@ impl Default for EditRecipe {
         Self {
             schema: EDIT_SCHEMA.to_string(),
             aspect_ratio: "16:9".to_string(),
+            camera_physics: None,
+            camera_pip: None,
+            keystroke_hud: None,
+            theme_id: None,
             frame: EditFrame {
                 background: EditBackground {
                     kind: "gradient".to_string(),
@@ -374,6 +443,9 @@ impl Default for EditRecipe {
                 smoothing: 0.82,
                 hide_when_idle_ms: 2200,
                 click_ripple: true,
+                spring_omega: None,
+                spring_zeta: None,
+                velocity_tilt: None,
             },
             zooms: Vec::new(),
             speed_ramps: Vec::new(),
@@ -419,99 +491,103 @@ pub struct Shotlist {
 }
 
 pub fn cluster_events_to_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<ZoomEntry> {
-    let mut filtered: Vec<&EventRecord> = events
-        .iter()
-        .filter(|e| e.kind == "click" || e.kind == "dblclick" || e.kind == "typing-burst")
-        .collect();
-    filtered.sort_by_key(|e| e.t);
-    if filtered.is_empty() || duration_ms <= 400 {
+    const MIN_HOLD: u64 = 1400;
+    if duration_ms < MIN_HOLD {
         return Vec::new();
     }
-
-    struct Cluster {
-        fx: f64,
-        fy: f64,
-        last_t: u64,
-        start_ms: u64,
-        end_ms: u64,
-        count: usize,
-        bbox: Option<NormRect>,
-    }
-
-    let mut clusters: Vec<Cluster> = Vec::new();
-    for ev in filtered {
-        if let Some(prev) = clusters.last_mut() {
-            let dist = ((ev.nx - prev.fx).powi(2) + (ev.ny - prev.fy).powi(2)).sqrt();
-            if ev.t.saturating_sub(prev.last_t) <= 1400 && dist < 0.24 {
-                prev.last_t = ev.t;
-                prev.end_ms = (ev.t + 1300).min(duration_ms);
-                prev.fx = (prev.fx * (prev.count as f64) + ev.nx) / ((prev.count + 1) as f64);
-                prev.fy = (prev.fy * (prev.count as f64) + ev.ny) / ((prev.count + 1) as f64);
-                prev.count += 1;
-                if let Some(ref target) = ev.target {
-                    if target.bbox.is_some() {
-                        prev.bbox = target.bbox;
-                    }
-                }
-                continue;
-            }
-        }
-        let start_ms = ev.t.saturating_sub(280);
-        let end_ms = (ev.t + 1600).min(duration_ms);
-        if end_ms.saturating_sub(start_ms) >= 350 {
-            clusters.push(Cluster {
-                fx: ev.nx,
-                fy: ev.ny,
-                last_t: ev.t,
-                start_ms,
-                end_ms,
-                count: 1,
-                bbox: ev.target.as_ref().and_then(|t| t.bbox),
-            });
-        }
-    }
-
+    let mut events: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            matches!(e.kind.as_str(), "click" | "dblclick" | "typing-burst")
+                && e.t < duration_ms
+                && !e.target.as_ref().is_some_and(|t| t.is_password)
+                && (0.0..=1.0).contains(&e.nx)
+                && (0.0..=1.0).contains(&e.ny)
+        })
+        .collect();
+    events.sort_by_key(|e| e.t);
     let mut zooms: Vec<ZoomEntry> = Vec::new();
-    for c in clusters {
-        let mut start_ms = c.start_ms;
-        let end_ms = c.end_ms;
-        if let Some(prev) = zooms.last_mut() {
-            if start_ms < prev.end_ms + 120 {
-                let dist = ((c.fx - prev.fx).powi(2) + (c.fy - prev.fy).powi(2)).sqrt();
-                if dist < 0.28 {
-                    prev.end_ms = prev.end_ms.max(end_ms);
-                    continue;
-                }
-                start_ms = (prev.end_ms + 120).min(end_ms.saturating_sub(200));
+    let mut previous_t = 0;
+    let mut last_box: Option<NormRect> = None;
+    for e in events {
+        let bbox = e
+            .target
+            .as_ref()
+            .and_then(|t| t.bbox)
+            .filter(|b| b.w > 0.0 && b.h > 0.0);
+        let end_ms = e.t.saturating_add(MIN_HOLD).min(duration_ms);
+        if let Some(z) = zooms.last_mut().filter(|_| e.t - previous_t < 1800) {
+            previous_t = e.t;
+            z.end_ms = end_ms;
+            let (x, y) = z.focus_points.last().map_or((z.fx, z.fy), |p| (p.fx, p.fy));
+            let half = 0.5 / z.scale;
+            let dx = (e.nx - x.clamp(half, 1.0 - half)).abs();
+            let dy = (e.ny - y.clamp(half, 1.0 - half)).abs();
+            let same_box = last_box.is_some_and(|b| {
+                e.nx >= b.x && e.nx <= b.x + b.w && e.ny >= b.y && e.ny <= b.y + b.h
+            });
+            if dx.max(dy) > half * 0.55 && !same_box {
+                z.focus_points.push(FocusPoint {
+                    t: e.t,
+                    fx: e.nx,
+                    fy: e.ny,
+                });
+                last_box = bbox;
             }
-        }
-        if end_ms.saturating_sub(start_ms) < 300 {
             continue;
         }
-        let scale: f64 = match c.bbox {
-            Some(b) if b.w > 0.0 && b.h > 0.0 => {
-                let area = b.w * b.h;
-                if area < 0.015 {
-                    1.95
-                } else if area < 0.05 {
-                    1.75
-                } else if area < 0.16 {
-                    1.45
-                } else {
-                    1.25
-                }
+        let start_ms = e.t.saturating_sub(280).min(end_ms - MIN_HOLD);
+        // A click at EOF may require borrowing time from the preceding hold.
+        if let Some(prev) = zooms.last_mut() {
+            if start_ms <= previous_t || start_ms < prev.start_ms + MIN_HOLD {
+                continue;
             }
-            _ => 1.65,
+            prev.end_ms = prev.end_ms.min(start_ms);
+        }
+        let scale = match bbox.map(|b| b.w * b.h) {
+            Some(a) if a < 0.015 => 1.95,
+            Some(a) if a < 0.05 => 1.75,
+            Some(a) if a < 0.16 => 1.45,
+            Some(_) => 1.25,
+            None => 1.65,
         };
         zooms.push(ZoomEntry {
             id: format!("z{}", zooms.len() + 1),
             start_ms,
             end_ms,
-            fx: (c.fx.clamp(0.05, 0.95) * 10000.0).round() / 10000.0,
-            fy: (c.fy.clamp(0.05, 0.95) * 10000.0).round() / 10000.0,
-            scale: (scale * 100.0).round() / 100.0,
-            source: "auto".to_string(),
+            fx: e.nx,
+            fy: e.ny,
+            scale,
+            source: "auto".into(),
+            focus_points: vec![],
         });
+        previous_t = e.t;
+        last_box = bbox;
     }
     zooms
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use serde_json::{from_value, to_value, Value};
+
+    #[test]
+    fn v2_and_v3_recipe_round_trip() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../fixtures/focus.json")).unwrap();
+        let events: Vec<EventRecord> = from_value(fixture["events"].clone()).unwrap();
+        let zooms = cluster_events_to_zooms(&events, fixture["durationMs"].as_u64().unwrap());
+        assert_eq!(to_value(zooms).unwrap(), fixture["zooms"]);
+        assert!(cluster_events_to_zooms(&events, 1399).is_empty());
+        let mut edit = to_value(EditRecipe::default()).unwrap();
+        assert!(edit.get("cameraPhysics").is_none());
+        edit.as_object_mut()
+            .unwrap()
+            .extend(fixture["settings"].as_object().unwrap().clone());
+        edit["zooms"] = fixture["zooms"].clone();
+        edit["cursor"]["velocityTilt"] = false.into();
+        let parsed: EditRecipe = from_value(edit.clone()).unwrap();
+        assert_eq!(to_value(parsed).unwrap(), edit);
+    }
 }

@@ -1,0 +1,28 @@
+{
+  "durationMs": 6500,
+  "events": [
+    { "t": 1200, "kind": "click", "nx": 0.56, "ny": 0.52 },
+    { "t": 500, "kind": "click", "nx": 0.5, "ny": 0.5 },
+    { "t": 2999, "kind": "typing-burst", "nx": 0.95, "ny": 0.07,
+      "target": { "name": "edit", "source": "uia", "controlType": "edit", "isPassword": false,
+        "bbox": { "x": 0.5, "y": 0, "w": 0.5, "h": 0.2 } } },
+    { "t": 3100, "kind": "click", "nx": 0.51, "ny": 0.06 },
+    { "t": 4000, "kind": "typing-burst", "nx": 0.05, "ny": 0.95,
+      "target": { "name": "", "source": "uia", "controlType": "edit", "isPassword": true } },
+    { "t": 4900, "kind": "dblclick", "nx": 0, "ny": 1 },
+    { "t": 6499, "kind": "click", "nx": 0.5, "ny": 0.5 },
+    { "t": 6500, "kind": "click", "nx": 0.1, "ny": 0 }
+  ],
+  "zooms": [
+    { "id": "z1", "startMs": 220, "endMs": 4500, "fx": 0.5, "fy": 0.5, "scale": 1.65, "source": "auto",
+      "focusPoints": [{ "t": 2999, "fx": 0.95, "fy": 0.07 }] },
+    { "id": "z2", "startMs": 4620, "endMs": 6500, "fx": 0.0, "fy": 1.0, "scale": 1.65, "source": "auto",
+      "focusPoints": [{ "t": 6499, "fx": 0.5, "fy": 0.5 }] }
+  ],
+  "settings": {
+    "cameraPhysics": { "stiffnessOmega": 12.0, "motionBlurSamples": 10, "motionBlurEnabled": false },
+    "keystrokeHud": { "enabled": true, "durationMs": 1400 },
+    "cameraPip": { "enabled": false, "corner": "top-right" },
+    "themeId": "midnight-glass"
+  }
+}

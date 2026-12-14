@@ -42,6 +42,7 @@ export interface ZoomEntry {
   fy: number;
   scale: number;
   source: 'auto' | 'manual';
+  focusPoints?: Array<{ t: number; fx: number; fy: number }>;
 }
 
 export interface SpeedRamp {
@@ -64,7 +65,7 @@ export interface RedactionEntry {
   y: number;
   w: number;
   h: number;
-  mode: 'blur' | 'mosaic' | 'solid';
+  mode: 'gaussian-blur' | 'blur' | 'mosaic' | 'solid';
   startMs: number;
   endMs: number;
 }
@@ -91,6 +92,29 @@ export interface EditRecipe {
     smoothing: number;
     hideWhenIdleMs: number;
     clickRipple: boolean;
+    springOmega?: number;
+    springZeta?: number;
+    velocityTilt?: boolean;
+  };
+  themeId?: string;
+  cameraPhysics?: {
+    stiffnessOmega?: number;
+    dampingZeta?: number;
+    motionBlurEnabled?: boolean;
+    motionBlurThresholdPx?: number;
+    motionBlurSamples?: number;
+  };
+  keystrokeHud?: {
+    enabled?: boolean;
+    position?: 'bottom-center' | 'bottom-left' | 'bottom-right';
+    durationMs?: number;
+  };
+  cameraPip?: {
+    enabled?: boolean;
+    corner?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+    sizeRatio?: number;
+    radius?: number;
+    backgroundRemoval?: 'none' | 'onnx-portrait';
   };
   zooms: ZoomEntry[];
   speedRamps: SpeedRamp[];

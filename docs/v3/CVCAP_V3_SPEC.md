@@ -196,7 +196,7 @@ export interface CvcapEditRecipeV3 {
     radius: number;               // 圆形或圆角半径
     backgroundRemoval: 'none' | 'onnx-portrait';
   };
-  zooms: Array<{ id: string; startMs: number; endMs: number; fx: number; fy: number; scale: number; source?: 'auto' | 'manual' }>;
+  zooms: Array<{ id: string; startMs: number; endMs: number; fx: number; fy: number; scale: number; source?: 'auto' | 'manual'; focusPoints?: Array<{ t: number; fx: number; fy: number }> }>; // t 为源时间（毫秒），仅用于自动镜头内的平移
   speedRamps: Array<{ id: string; startMs: number; endMs: number; rate: number }>;
   cuts: Array<{ id: string; startMs: number; endMs: number; reason?: 'transcript' | 'silence' | 'manual' }>;
   redactions: Array<{

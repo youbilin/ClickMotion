@@ -40,76 +40,50 @@ export function interpolateCursorAt(samples, timeMs) {
 /**
  * Clusters discrete click/double-click/typing events into smooth auto-focus zoom segments.
  */
-export function clusterEventsToZooms(events, durationMs, { minGapMs = 1400, defaultScale = 1.65 } = {}) {
+export function clusterEventsToZooms(events, durationMs, { minGapMs = 1800, defaultScale = 1.65 } = {}) {
+  const hold = 1400;
+  if (!Number.isFinite(durationMs) || durationMs < hold) return [];
   const list = (Array.isArray(events) ? events : [])
-    .filter((e) => e && (e.kind === 'click' || e.kind === 'dblclick' || e.kind === 'typing-burst'))
+    .filter((e) => e && ['click', 'dblclick', 'typing-burst'].includes(e.kind)
+      && !e.target?.isPassword && Number.isFinite(e.t) && e.t >= 0 && e.t < durationMs
+      && [e.nx, e.ny].every((n) => Number.isFinite(n) && n >= 0 && n <= 1))
     .sort((a, b) => a.t - b.t);
-
-  if (list.length === 0 || durationMs <= 400) return [];
-
-  const clusters = [];
-  for (const ev of list) {
-    const prev = clusters[clusters.length - 1];
-    const dist = prev ? Math.hypot(ev.nx - prev.fx, ev.ny - prev.fy) : Infinity;
-    if (prev && ev.t - prev.lastT <= minGapMs && dist < 0.24) {
-      prev.lastT = ev.t;
-      prev.endMs = Math.min(durationMs, ev.t + 1300);
-      prev.fx = (prev.fx * prev.count + ev.nx) / (prev.count + 1);
-      prev.fy = (prev.fy * prev.count + ev.ny) / (prev.count + 1);
-      prev.count += 1;
-      if (ev.target?.bbox) prev.bbox = ev.target.bbox;
-    } else {
-      const startMs = Math.max(0, ev.t - 280);
-      const endMs = Math.min(durationMs, ev.t + 1600);
-      if (endMs - startMs >= 350) {
-        clusters.push({
-          fx: ev.nx,
-          fy: ev.ny,
-          lastT: ev.t,
-          startMs,
-          endMs,
-          count: 1,
-          bbox: ev.target?.bbox || null,
-        });
-      }
-    }
-  }
-
-  // Resolve overlaps cleanly and compute adaptive scale from target bbox when available
   const zooms = [];
-  for (let i = 0; i < clusters.length; i += 1) {
-    const c = clusters[i];
-    let startMs = Math.round(c.startMs);
-    let endMs = Math.round(c.endMs);
-    if (zooms.length > 0 && startMs < zooms[zooms.length - 1].endMs + 120) {
-      const prev = zooms[zooms.length - 1];
-      if (Math.hypot(c.fx - prev.fx, c.fy - prev.fy) < 0.28) {
-        prev.endMs = Math.max(prev.endMs, endMs);
-        continue;
+  let previousT = 0;
+  let lastBox;
+  for (const e of list) {
+    const box = e.target?.bbox;
+    const bbox = box?.w > 0 && box?.h > 0 ? box : null;
+    const prev = zooms.at(-1);
+    const endMs = Math.min(durationMs, Math.round(e.t) + hold);
+    if (prev && e.t - previousT < minGapMs) {
+      previousT = e.t;
+      prev.endMs = endMs;
+      const { fx, fy } = prev.focusPoints?.at(-1) || prev;
+      const half = 0.5 / prev.scale;
+      const center = (n) => Math.max(half, Math.min(1 - half, n));
+      const distance = Math.max(Math.abs(e.nx - center(fx)), Math.abs(e.ny - center(fy)));
+      const sameBox = lastBox && e.nx >= lastBox.x && e.nx <= lastBox.x + lastBox.w
+        && e.ny >= lastBox.y && e.ny <= lastBox.y + lastBox.h;
+      if (distance > half * 0.55 && !sameBox) {
+        (prev.focusPoints ??= []).push({ t: Math.round(e.t), fx: e.nx, fy: e.ny });
+        lastBox = bbox;
       }
-      startMs = Math.min(endMs - 200, prev.endMs + 120);
+      continue;
     }
-    if (endMs - startMs < 300) continue;
-
-    let scale = defaultScale;
-    if (c.bbox && c.bbox.w > 0 && c.bbox.h > 0) {
-      const area = c.bbox.w * c.bbox.h;
-      if (area < 0.015) scale = 1.95;
-      else if (area < 0.05) scale = 1.75;
-      else if (area < 0.16) scale = 1.45;
-      else scale = 1.25;
+    const startMs = Math.min(Math.max(0, Math.round(e.t) - 280), endMs - hold);
+    if (prev) {
+      if (startMs <= previousT || startMs < prev.startMs + hold) continue;
+      prev.endMs = Math.min(prev.endMs, startMs);
     }
-
+    const area = bbox && bbox.w * bbox.h;
+    const scale = area ? (area < 0.015 ? 1.95 : area < 0.05 ? 1.75 : area < 0.16 ? 1.45 : 1.25)
+      : Math.max(1, Math.min(3, defaultScale));
     zooms.push({
-      id: `z${zooms.length + 1}`,
-      startMs,
-      endMs,
-      fx: Math.round(Math.max(0.05, Math.min(0.95, c.fx)) * 10000) / 10000,
-      fy: Math.round(Math.max(0.05, Math.min(0.95, c.fy)) * 10000) / 10000,
-      scale: Math.round(scale * 100) / 100,
-      source: 'auto',
+      id: `z${zooms.length + 1}`, startMs, endMs, fx: e.nx, fy: e.ny, scale, source: 'auto',
     });
+    previousT = e.t;
+    lastBox = bbox;
   }
-
   return zooms;
 }

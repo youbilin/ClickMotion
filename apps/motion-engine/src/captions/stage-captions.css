@@ -1,0 +1,129 @@
+.cm-caption-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+}
+
+.caption-cue {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  transform: translateX(-50%);
+  width: min(82vw, 1320px);
+  max-width: 84%;
+  text-align: center;
+  z-index: 8;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.caption-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.24em;
+  line-height: 1.28;
+}
+
+.caption-word {
+  display: inline-block;
+  transition: opacity 90ms linear, color 90ms linear, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.caption-word.spoken {
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.caption-word.active {
+  color: #ffffff;
+}
+
+.caption-word.emphasis {
+  color: var(--cm-accent, #d97757);
+  font-weight: 700;
+}
+
+/* Preset 1: editorial-serif (default cinema literary) */
+.caption-editorial-serif {
+  font-family: 'Noto Serif SC', 'Georgia', serif;
+  font-size: clamp(22px, 2.3vw, 38px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  padding: 10px 22px;
+  border-radius: 10px;
+  background: rgba(11, 13, 16, 0.56);
+  backdrop-filter: blur(8px);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.48);
+}
+
+/* Preset 2: cinema-subtitle */
+.caption-cinema-subtitle {
+  font-family: 'Noto Sans SC', 'Inter', system-ui, sans-serif;
+  font-size: clamp(22px, 2.2vw, 36px);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.92), 0 1px 3px rgba(0, 0, 0, 0.96);
+}
+
+/* Preset 3: apple-glass */
+.caption-apple-glass {
+  font-family: 'Inter', 'Noto Sans SC', system-ui, sans-serif;
+  font-size: clamp(21px, 2.1vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  padding: 12px 24px;
+  border-radius: 14px;
+  background: rgba(20, 22, 26, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+}
+
+/* Preset 4: minimal-outline */
+.caption-minimal-outline {
+  font-family: 'Inter', 'Noto Sans SC', system-ui, sans-serif;
+  font-size: clamp(22px, 2.25vw, 36px);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  -webkit-text-stroke: 1.4px rgba(10, 12, 16, 0.88);
+  paint-order: stroke fill;
+  text-shadow: 0 3px 12px rgba(0, 0, 0, 0.72);
+}
+
+/* Light-ground polarity variant */
+.caption-light .caption-word {
+  color: rgba(20, 23, 28, 0.42);
+}
+.caption-light .caption-word.spoken,
+.caption-light .caption-word.active {
+  color: #111318;
+}
+.caption-light.caption-editorial-serif {
+  background: rgba(244, 242, 237, 0.84);
+  text-shadow: none;
+}
+.caption-light.caption-apple-glass {
+  background: rgba(250, 249, 246, 0.78);
+  border-color: rgba(17, 19, 24, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+.caption-light.caption-cinema-subtitle {
+  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.92);
+}
+.caption-light.caption-minimal-outline {
+  -webkit-text-stroke: 1.4px rgba(250, 249, 246, 0.92);
+  text-shadow: none;
+}
+
+.caption-translation {
+  font-family: 'Inter', 'Noto Sans SC', system-ui, sans-serif;
+  font-size: clamp(14px, 1.25vw, 20px);
+  font-weight: 500;
+  opacity: 0.78;
+}

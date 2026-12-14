@@ -1,0 +1,220 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  alignKnownScript,
+  applyEmphasisToWords,
+  captionsForVoiceover,
+  exportSrt,
+  parseNarrationMarkup,
+  resolveCuesFromWords,
+  restorePunctuationFromScript,
+  stripCueMarkup,
+} from '../captions/captions.js';
+import { decodeAudio, defaultFfmpegBinary, probeMedia } from '../render/media.mjs';
+import { sliceTakeToWavFiles, splitVoiceTakeToBlocks } from './split-take.mjs';
+import { synthesizeSpeech } from './tts.mjs';
+
+/**
+ * Generates or aligns spoken narration for every segment in `script.json`,
+ * emits per-block WAV files, word-level captions, resolved `[cue:id]` timestamps,
+ * and `captions.srt`.
+ */
+export async function voiceAndCaptions({
+  script,
+  workspaceDir,
+  mode = 'tts',
+  provider = 'synthetic',
+  audioPath = null,
+  transcriptWords = null,
+  voice = 'zh-CN-YunxiNeural',
+  speed = 1,
+  captionStyle = null,
+  aspectRatio = null,
+  baseUrl,
+  apiKey,
+  model,
+  ffmpeg = defaultFfmpegBinary(),
+  signal,
+} = {}) {
+  if (!script || !Array.isArray(script.segments) || script.segments.length === 0) {
+    throw new Error('voice_and_captions requires a valid script with at least 1 segment.');
+  }
+
+  const outRoot = path.resolve(workspaceDir || process.cwd());
+  const voiceDir = path.join(outRoot, 'audio', 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+
+  const resolvedAspect = aspectRatio || script.aspectRatio || '16:9';
+  const resolvedCaptionStyle = captionStyle || script.captionStyle || 'editorial-serif';
+  const voiceovers = [];
+  const captions = [];
+  const resolvedCues = {};
+  const updatedSegments = [];
+
+  if (mode === 'split-take') {
+    if (!audioPath || !fs.existsSync(path.resolve(audioPath))) {
+      throw new Error(`split-take mode requires an existing audioPath (got: ${audioPath})`);
+    }
+    const absAudio = path.resolve(audioPath);
+    const probed = await probeMedia(absAudio, { signal });
+    let words = Array.isArray(transcriptWords) && transcriptWords.length ? transcriptWords : null;
+    if (!words) {
+      const decoded = await decodeAudio(absAudio, { ffmpeg, sampleRate: 16000, channels: 1, signal });
+      const combinedText = script.segments.map((s) => stripCueMarkup(parseNarrationMarkup(s.narration || '').plainText)).join(' ');
+      words = alignKnownScript(combinedText, decoded.samples, decoded.sampleRate).words;
+    }
+
+    const split = splitVoiceTakeToBlocks({
+      transcriptWords: words,
+      blocks: script.segments,
+      totalDurationMs: probed.durationMs,
+    });
+    const sliced = await sliceTakeToWavFiles({
+      audioPath: absAudio,
+      segments: split.segments,
+      outputDir: voiceDir,
+      ffmpeg,
+      signal,
+    });
+    const byId = new Map(sliced.map((s) => [s.blockId, s]));
+
+    let timelineCursorMs = 0;
+    for (const seg of script.segments) {
+      const match = byId.get(seg.id);
+      const parsed = parseNarrationMarkup(seg.narration || '');
+      const durationMs = match ? Math.max(seg.durationMs || 1500, match.durationMs + 300) : Math.max(1500, seg.durationMs || 3000);
+      const startMs = timelineCursorMs;
+
+      if (match) {
+        const cleanPlain = stripCueMarkup(parsed.plainText);
+        const restored = applyEmphasisToWords(
+          restorePunctuationFromScript(match.words, cleanPlain),
+          parsed.withoutCues,
+        );
+        const segCues = resolveCuesFromWords(parsed.cues, restored, match.durationMs).map((c) => ({
+          ...c,
+          absoluteAtMs: startMs + c.atMs,
+        }));
+        resolvedCues[seg.id] = segCues;
+        const vo = {
+          id: `vo_${seg.id}`,
+          segmentId: seg.id,
+          startMs,
+          durationMs: match.durationMs,
+          wavPath: match.wavPath,
+          retakeSkipped: match.retakeSkipped,
+        };
+        voiceovers.push(vo);
+        captions.push(
+          ...captionsForVoiceover(
+            { id: vo.id, sceneId: seg.id, startMs },
+            restored,
+            { aspectRatio: resolvedAspect, alignment: 'split-take' },
+          ),
+        );
+      }
+
+      updatedSegments.push({
+        ...seg,
+        startMs,
+        durationMs,
+        endMs: startMs + durationMs,
+        resolvedCues: resolvedCues[seg.id] || [],
+      });
+      timelineCursorMs += durationMs;
+    }
+  } else {
+    let timelineCursorMs = 0;
+    for (const seg of script.segments) {
+      const parsed = parseNarrationMarkup(seg.narration || '');
+      const cleanPlain = stripCueMarkup(parsed.plainText);
+      const startMs = timelineCursorMs;
+
+      if (!cleanPlain) {
+        const durationMs = Math.max(1200, Number(seg.durationMs) || 3000);
+        updatedSegments.push({ ...seg, startMs, durationMs, endMs: startMs + durationMs, resolvedCues: [] });
+        timelineCursorMs += durationMs;
+        continue;
+      }
+
+      const wavPath = path.join(voiceDir, `${seg.id}.wav`);
+      await synthesizeSpeech({
+        text: seg.narration,
+        outputPath: wavPath,
+        provider,
+        voice,
+        speed,
+        baseUrl,
+        apiKey,
+        model,
+        ffmpeg,
+        signal,
+      });
+
+      const decoded = await decodeAudio(wavPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });
+      const aligned = alignKnownScript(parsed.withoutCues, decoded.samples, decoded.sampleRate);
+      const segDurationMs = Math.max(seg.durationMs || 1500, decoded.durationMs + 350);
+      const segCues = resolveCuesFromWords(parsed.cues, aligned.words, decoded.durationMs).map((c) => ({
+        ...c,
+        absoluteAtMs: startMs + c.atMs,
+      }));
+      resolvedCues[seg.id] = segCues;
+
+      const vo = {
+        id: `vo_${seg.id}`,
+        segmentId: seg.id,
+        startMs,
+        durationMs: decoded.durationMs,
+        wavPath,
+        alignment: aligned.alignment,
+      };
+      voiceovers.push(vo);
+      captions.push(
+        ...captionsForVoiceover(
+          { id: vo.id, sceneId: seg.id, startMs },
+          aligned.words,
+          { aspectRatio: resolvedAspect, alignment: aligned.alignment },
+        ),
+      );
+
+      updatedSegments.push({
+        ...seg,
+        startMs,
+        durationMs: segDurationMs,
+        endMs: startMs + segDurationMs,
+        resolvedCues: segCues,
+      });
+      timelineCursorMs += segDurationMs;
+    }
+  }
+
+  const srtPath = path.join(outRoot, 'captions.srt');
+  fs.writeFileSync(srtPath, exportSrt(captions), 'utf8');
+
+  const updatedScript = {
+    ...script,
+    aspectRatio: resolvedAspect,
+    captionStyle: resolvedCaptionStyle,
+    segments: updatedSegments,
+  };
+
+  const voiceManifestPath = path.join(outRoot, 'voice-manifest.json');
+  fs.writeFileSync(voiceManifestPath, JSON.stringify({
+    mode,
+    provider,
+    captionStyle: resolvedCaptionStyle,
+    totalDurationMs: updatedSegments.at(-1)?.endMs || 0,
+    voiceovers,
+    captions,
+    resolvedCues,
+  }, null, 2), 'utf8');
+
+  return {
+    voiceovers,
+    captions,
+    resolvedCues,
+    srtPath,
+    voiceManifestPath,
+    updatedScript,
+  };
+}

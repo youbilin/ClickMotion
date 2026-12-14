@@ -15,6 +15,11 @@ import {
   validateShotlist,
 } from '@clickvideo/cvcap';
 import type {
+  AsrProgress,
+  ModelId,
+  ModelMirror,
+  SpeechModel,
+  Transcript,
   CaptureScope,
   CvcapManifest,
   CvcapReaderHandle,
@@ -98,9 +103,7 @@ export async function openPackageByDir(packageDir: string, baseUrl?: string): Pr
       ? { ok: true, baseUrl, packageDir, packageId: packageDir.split(/[\\/]/).pop() || 'cap' }
       : await tauriInvoke('capture_open_package', { packageDir });
     if (!res?.ok) throw new Error(res?.message || 'Failed to open .cvcap package');
-    const reader = (await openCvcapFromBaseUrl(res.baseUrl, {
-      persistViaPut: true,
-    })) as unknown as CvcapReaderHandle;
+    const reader = (await openCvcapFromBaseUrl(res.baseUrl)) as unknown as CvcapReaderHandle;
     return {
       packageId: res.packageId,
       packageDir: res.packageDir,
@@ -116,9 +119,7 @@ export async function pickCvcapFolder(): Promise<OpenedPackage | null> {
     const res = await tauriInvoke('capture_pick_cvcap_dir');
     if (res?.cancelled) return null;
     if (!res?.ok) throw new Error(res?.message || 'Failed to open .cvcap');
-    const reader = (await openCvcapFromBaseUrl(res.baseUrl, {
-      persistViaPut: true,
-    })) as unknown as CvcapReaderHandle;
+    const reader = (await openCvcapFromBaseUrl(res.baseUrl)) as unknown as CvcapReaderHandle;
     return {
       packageId: res.packageId,
       packageDir: res.packageDir,
@@ -166,10 +167,34 @@ export async function openCvcapFromFileList(files: FileList): Promise<OpenedPack
 }
 
 export async function saveEditRecipe(pkg: OpenedPackage, recipe: EditRecipe): Promise<void> {
+  // Keep the in-memory reader in sync. Only the desktop command writes edit.json.
   await pkg.reader.saveEditRecipe(recipe);
   if (isTauriRuntime() && pkg.packageDir) {
-    await tauriInvoke('capture_save_edit', { packageDir: pkg.packageDir, edit: recipe });
+    const result = await tauriInvoke('capture_save_edit', { packageDir: pkg.packageDir, edit: recipe });
+    if (!result?.ok) throw new Error(result?.message || '无法保存剪辑');
   }
+}
+
+export async function modelStatus(modelId: ModelId): Promise<{
+  modelReady: boolean; activeModel: ModelId; downloadingProgress: number | null;
+}> {
+  return tauriInvoke('capture_asr_status', { modelId });
+}
+
+export async function downloadModel(modelId: ModelId, mirror: ModelMirror): Promise<void> {
+  await tauriInvoke('capture_download_asr_model', { modelId, mirror });
+}
+
+export async function transcribeAudio(pkgPath: string, modelId: SpeechModel): Promise<Transcript> {
+  return tauriInvoke('capture_transcribe_audio', { pkgPath, modelId });
+}
+
+export async function autoTrimSilences(pkgPath: string, minSilenceMs: number): Promise<EditRecipe> {
+  return tauriInvoke('capture_auto_trim_silences', { pkgPath, minSilenceMs });
+}
+
+export async function listenToSpeech(onProgress: (progress: AsrProgress) => void) {
+  return window.__TAURI__?.event.listen('clickcapture://asr-progress', ({ payload }) => onProgress(payload));
 }
 
 export async function reclusterZooms(pkg: OpenedPackage): Promise<ZoomEntry[]> {

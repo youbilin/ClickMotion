@@ -70,6 +70,23 @@ export interface RedactionEntry {
   endMs: number;
 }
 
+export type SpeechModel = 'paraformer' | 'sensevoice';
+export type ModelId = SpeechModel | 'vad';
+export type ModelMirror = 'huggingface' | 'china';
+
+export interface AsrProgress {
+  stage: 'download' | 'analyze';
+  modelId: ModelId;
+  percent: number;
+  pkgPath?: string;
+}
+
+export interface Transcript {
+  cues: CaptionWordCue[];
+  silences: Array<{ startMs: number; endMs: number }>;
+  segmentCountWithoutTimestamps: number;
+}
+
 export interface CaptionWordCue {
   id: string;
   word: string;

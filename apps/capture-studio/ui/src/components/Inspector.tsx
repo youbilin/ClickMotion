@@ -1,24 +1,25 @@
 import React, { useState } from 'react';
-import type { CutEntry, EditRecipe, ZoomEntry } from '../types';
+import type { EditRecipe, ModelMirror, OpenedPackage, SpeechModel, ZoomEntry } from '../types';
+import { toggleWord, wordCutState } from '../speech.js';
+import { useSpeech, type EditChange } from './useSpeech';
 
 export type InspectorTab = 'frame' | 'camera' | 'audio';
 
 interface InspectorProps {
   recipe: EditRecipe;
-  durationMs: number;
+  pkg: OpenedPackage;
   selectedZoomId: string | null;
   selectedRedactionId: string | null;
   redactionMode: boolean;
   pickingFocus: boolean;
   hasMicAudio: boolean;
   hasSystemAudio: boolean;
-  onChangeRecipe: (next: EditRecipe) => void;
+  onChangeRecipe: (next: EditChange) => void;
   onReclusterZooms: () => void;
   onTogglePickingFocus: () => void;
   onToggleRedactionMode: () => void;
   onDeleteSelectedZoom: () => void;
   onDeleteSelectedRedaction: () => void;
-  onGenerateMockTranscript: () => void;
 }
 
 const BACKGROUND_PRESETS: Array<{ label: string; bg: EditRecipe['frame']['background'] }> = [
@@ -32,7 +33,7 @@ const BACKGROUND_PRESETS: Array<{ label: string; bg: EditRecipe['frame']['backgr
 
 export const Inspector: React.FC<InspectorProps> = ({
   recipe,
-  durationMs,
+  pkg,
   selectedZoomId,
   selectedRedactionId,
   redactionMode,
@@ -45,10 +46,11 @@ export const Inspector: React.FC<InspectorProps> = ({
   onToggleRedactionMode,
   onDeleteSelectedZoom,
   onDeleteSelectedRedaction,
-  onGenerateMockTranscript,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('frame');
   const [wordCutMode, setWordCutMode] = useState(true);
+  const speech = useSpeech(pkg, onChangeRecipe);
+  const { busy, unavailable, notice, run } = speech;
 
   const selectedZoom: ZoomEntry | undefined = recipe.zooms.find((z) => z.id === selectedZoomId) || recipe.zooms[0];
   const autoZoomEnabled = recipe.zooms.length > 0;
@@ -63,18 +65,6 @@ export const Inspector: React.FC<InspectorProps> = ({
     }
     return false;
   };
-
-  const toggleWordCut = (wordStartMs: number, wordEndMs: number) => {
-    if (!wordCutMode) return;
-    const existing = recipe.cuts.find((c) => Math.abs(c.startMs - wordStartMs) < 30 && Math.abs(c.endMs - wordEndMs) < 30);
-    const nextCuts: CutEntry[] = existing
-      ? recipe.cuts.filter((c) => c.id !== existing.id)
-      : [...recipe.cuts, { id: `cut_${Date.now()}`, startMs: wordStartMs, endMs: Math.min(durationMs, wordEndMs), reason: 'transcript' }];
-    onChangeRecipe({ ...recipe, cuts: nextCuts });
-  };
-
-  const isWordCut = (startMs: number, endMs: number) =>
-    recipe.cuts.some((c) => c.startMs <= startMs + 20 && c.endMs >= endMs - 20);
 
   return (
     <aside className="inspector" aria-label="属性面板">
@@ -354,22 +344,75 @@ export const Inspector: React.FC<InspectorProps> = ({
           <>
             {/* 11. 语音转字幕与点字删剪 */}
             <div className="control-group" data-control-item="transcript">
-              <button type="button" className="btn-secondary" onClick={onGenerateMockTranscript}>
-                一键语音转字幕
-              </button>
-              <div className="switch-row">
-                <span>点字删剪模式</span>
-                <button
-                  type="button"
-                  className={`switch-btn ${wordCutMode ? 'is-on' : ''}`}
-                  onClick={() => setWordCutMode((v) => !v)}
-                >
-                  {wordCutMode ? '开' : '关'}
+              <div className="speech-actions">
+                <button type="button" className="btn-secondary" disabled={busy || !!unavailable} onClick={() => run('transcribe')}>
+                  {recipe.captions.cues.length ? '重新转写字幕' : '一键语音转字幕'}
                 </button>
+                <button type="button" className="btn-secondary" disabled={busy || !!unavailable} onClick={() => run('trim')}>
+                  自动去气口
+                </button>
+              </div>
+              {!unavailable && (
+                <details className="speech-settings">
+                  <summary>{speech.model === 'paraformer' ? '中英混读' : '多语言'} · 停顿 ≥ {speech.threshold / 1000} 秒</summary>
+                  <label>转写模型
+                    <select value={speech.model} disabled={busy} onChange={e => speech.setModel(e.target.value as SpeechModel)}>
+                      <option value="paraformer">Paraformer · 中英</option>
+                      <option value="sensevoice">SenseVoice · 多语言</option>
+                    </select>
+                  </label>
+                  <label>最短停顿
+                    <select value={speech.threshold} disabled={busy} onChange={e => speech.setThreshold(Number(e.target.value))}>
+                      {[400, 600, 1000, 1500, 2000].map(ms => <option key={ms} value={ms}>{ms / 1000} 秒</option>)}
+                    </select>
+                  </label>
+                  <label>模型下载源
+                    <select value={speech.mirror} disabled={busy} onChange={e => speech.setMirror(e.target.value as ModelMirror)}>
+                      <option value="huggingface">Hugging Face</option>
+                      <option value="china">国内镜像 · HF Mirror</option>
+                    </select>
+                  </label>
+                  <p>首次转写下载约 {speech.model === 'paraformer' ? 246 : 242} MB。仅去气口约 2.3 MB，保留片头、片尾和停顿两侧各 0.1 秒。</p>
+                </details>
+              )}
+              <div className={`speech-status ${notice.retry ? 'is-error' : ''}`} role="status">
+                {unavailable || notice.message || `本地处理${hasMicAudio ? '麦克风' : '系统'}音轨，音频不会上传。首次使用需下载模型。`}
+                {notice.percent != null && <>
+                  <span className="tabular">{notice.percent}%</span>
+                  <progress max={100} value={notice.percent} aria-label={notice.message} />
+                </>}
+                {notice.retry && <button type="button" className="btn-ghost" onClick={() => notice.retry && run(notice.retry)}>重试</button>}
               </div>
             </div>
 
-            {/* 12. 字幕样式 3 选 1 */}
+            {/* 12. 可交互词级删剪列表 */}
+            {recipe.captions.cues.length > 0 && (
+              <div className="control-group" data-control-item="captionWords">
+                <div className="control-label">
+                  <span>点字删剪 · {recipe.captions.cues.length} 词</span>
+                  <button type="button" aria-label="点字删剪模式" aria-pressed={wordCutMode}
+                    className={`switch-btn ${wordCutMode ? 'is-on' : ''}`} onClick={() => setWordCutMode(v => !v)}>
+                    {wordCutMode ? '开' : '关'}
+                  </button>
+                </div>
+                <div className="transcript-words">
+                  {recipe.captions.cues.map(cue => {
+                    const state = wordCutState(recipe.cuts, cue);
+                    return (
+                      <button key={cue.id} type="button" aria-pressed={state !== 'active'}
+                        disabled={!wordCutMode || state === 'covered'}
+                        title={state === 'covered' ? '已被其他剪辑覆盖' : `${cue.startMs}–${cue.endMs} ms · ${state === 'cut' ? '恢复' : '跳过'}`}
+                        className={`word-chip ${state !== 'active' ? 'is-cut' : ''}`}
+                        onClick={() => onChangeRecipe(current => toggleWord(current, cue))}>
+                        {cue.word}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 13. 字幕样式 3 选 1 */}
             <div className="control-group" data-control-item="captionStyle">
               <div className="control-label"><span>字幕样式</span></div>
               <div className="segmented">
@@ -392,7 +435,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               </div>
             </div>
 
-            {/* 13. 麦克风音量（无音轨则自动隐藏） */}
+            {/* 14. 麦克风音量（无音轨则自动隐藏） */}
             {hasMicAudio && (
               <div className="control-group" data-control-item="micVolume">
                 <div className="control-label">
@@ -416,7 +459,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               </div>
             )}
 
-            {/* 14. 系统声音音量（无音轨则自动隐藏） */}
+            {/* 15. 系统声音音量（无音轨则自动隐藏） */}
             {hasSystemAudio && (
               <div className="control-group" data-control-item="systemVolume">
                 <div className="control-label">
@@ -440,24 +483,6 @@ export const Inspector: React.FC<InspectorProps> = ({
               </div>
             )}
 
-            {/* 15. 可交互词级删剪列表 */}
-            {recipe.captions.cues.length > 0 && (
-              <div className="control-group" data-control-item="captionWords">
-                <div className="control-label"><span>点击词语跳过对应片段</span></div>
-                <div className="transcript-words">
-                  {recipe.captions.cues.map((cue) => (
-                    <button
-                      key={cue.id}
-                      type="button"
-                      className={`word-chip ${isWordCut(cue.startMs, cue.endMs) ? 'is-cut' : ''}`}
-                      onClick={() => toggleWordCut(cue.startMs, cue.endMs)}
-                    >
-                      {cue.word}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </>
         )}
       </div>

@@ -123,9 +123,11 @@ export const Timeline: React.FC<TimelineProps> = ({
               style={{ height: 24, display: 'flex', alignItems: 'center', padding: '0 8px', fontSize: 12, color: 'var(--text-secondary)' }}
               onClick={(e) => onSeek(timeFromLaneEvent(e))}
             >
-              {recipe.captions.cues.length > 0
-                ? `字幕词条：${recipe.captions.cues.map((c) => c.word).join(' ')}`
-                : '已录制独立音轨（WAV）'}
+              <span style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
+                {recipe.captions.cues.length > 0
+                  ? `字幕词条（${recipe.captions.cues.length}） ${recipe.captions.cues.slice(0, 100).map((c) => c.word).join(' ')}`
+                  : '已录制独立音轨（WAV）'}
+              </span>
             </div>
           )}
         </div>

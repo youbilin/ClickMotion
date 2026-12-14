@@ -4,6 +4,7 @@ import { reclusterZooms, saveEditRecipe } from '../bridge';
 import { nextOutputStepMs, framePoint } from '../renderer/motion.js';
 import { renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
 import { Inspector } from './Inspector';
+import type { EditChange } from './useSpeech';
 import { Timeline } from './Timeline';
 import { ExportModal } from './ExportModal';
 
@@ -23,6 +24,10 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRectRef = useRef({ x: 0, y: 0, w: 1, h: 1, fx: 0.5, fy: 0.5, scale: 1 });
   const [recipe, setRecipe] = useState<EditRecipe | null>(null);
+  const latest = useRef<EditRecipe | null>(null);
+  const saves = useRef(Promise.resolve());
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [undoStack, setUndoStack] = useState<EditRecipe[]>([]);
   const [redoStack, setRedoStack] = useState<EditRecipe[]>([]);
   const [playing, setPlaying] = useState(false);
@@ -39,8 +44,14 @@ export const Workbench: React.FC<WorkbenchProps> = ({
 
   useEffect(() => {
     let active = true;
+    latest.current = null;
+    setRecipe(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setSaveError('');
     pkg.reader.getEditRecipe().then((loaded) => {
       if (!active) return;
+      latest.current = loaded;
       setRecipe(loaded);
       setSelectedZoomId(loaded.zooms[0]?.id || null);
     });
@@ -49,25 +60,36 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     };
   }, [pkg]);
 
-  const commitRecipe = useCallback(
+  const applyRecipe = useCallback(
     (next: EditRecipe) => {
-      setRecipe((prev) => {
-        if (prev) setUndoStack((st) => [...st.slice(-24), prev]);
-        return next;
-      });
-      setRedoStack([]);
-      saveEditRecipe(pkg, next).catch(() => {});
+      latest.current = next;
+      setRecipe(next);
+      setSaving(true);
+      const pending = saves.current.then(() => saveEditRecipe(pkg, next)).then(
+        () => { if (saves.current === pending) setSaveError(''); },
+        (error) => { if (saves.current === pending) setSaveError(String(error)); },
+      ).finally(() => { if (saves.current === pending) setSaving(false); });
+      saves.current = pending;
     },
     [pkg],
   );
+
+  const commitRecipe = useCallback((change: EditChange) => {
+    const current = latest.current;
+    if (!current) return;
+    const next = typeof change === 'function' ? change(current) : change;
+    if (next === current) return;
+    setUndoStack((st) => [...st.slice(-24), current]);
+    setRedoStack([]);
+    applyRecipe(next);
+  }, [applyRecipe]);
 
   const handleUndo = () => {
     if (!undoStack.length || !recipe) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((st) => st.slice(0, -1));
     setRedoStack((st) => [...st, recipe]);
-    setRecipe(prev);
-    saveEditRecipe(pkg, prev).catch(() => {});
+    applyRecipe(prev);
   };
 
   const handleRedo = () => {
@@ -75,8 +97,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     const next = redoStack[redoStack.length - 1];
     setRedoStack((st) => st.slice(0, -1));
     setUndoStack((st) => [...st, recipe]);
-    setRecipe(next);
-    saveEditRecipe(pkg, next).catch(() => {});
+    applyRecipe(next);
   };
 
   const preview = useRef<{ busy: boolean; next?: () => Promise<unknown> }>({ busy: false });
@@ -225,13 +246,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           {shotBadge && <span className="shotlist-badge">{shotBadge}</span>}
         </div>
         <div className="topbar-right">
+          {saveError && <button type="button" className="btn-ghost save-error" title={saveError}
+            onClick={() => applyRecipe(recipe)}>保存失败，重试</button>}
           <button type="button" className="btn-ghost" disabled={!undoStack.length} onClick={handleUndo}>
             撤销
           </button>
           <button type="button" className="btn-ghost" disabled={!redoStack.length} onClick={handleRedo}>
             重做
           </button>
-          <button type="button" className="btn-primary" onClick={() => setShowExport(true)}>
+          <button type="button" className="btn-primary" disabled={saving || !!saveError} onClick={() => setShowExport(true)}>
             导出
           </button>
         </div>
@@ -264,8 +287,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         </main>
 
         <Inspector
+          pkg={pkg}
           recipe={recipe}
-          durationMs={durationMs}
           selectedZoomId={selectedZoomId}
           selectedRedactionId={selectedRedactionId}
           redactionMode={redactionMode}
@@ -275,7 +298,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           onChangeRecipe={commitRecipe}
           onReclusterZooms={async () => {
             const zooms = await reclusterZooms(pkg);
-            commitRecipe({ ...recipe, zooms });
+            commitRecipe(current => ({ ...current, zooms }));
             setSelectedZoomId(zooms[0]?.id || null);
           }}
           onTogglePickingFocus={() => {
@@ -299,21 +322,6 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               redactions: recipe.redactions.filter((r) => r.id !== selectedRedactionId),
             });
             setSelectedRedactionId(null);
-          }}
-          onGenerateMockTranscript={() => {
-            const step = Math.round(durationMs / 4);
-            commitRecipe({
-              ...recipe,
-              captions: {
-                ...recipe.captions,
-                cues: [
-                  { id: 'c1', word: '打开', startMs: 0, endMs: step },
-                  { id: 'c2', word: '工作区设置', startMs: step, endMs: step * 2 },
-                  { id: 'c3', word: '嗯那个', startMs: step * 2, endMs: step * 3 },
-                  { id: 'c4', word: '即时生效', startMs: step * 3, endMs: durationMs },
-                ],
-              },
-            });
           }}
         />
       </div>

@@ -1,13 +1,37 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { decodeAudio, defaultFfmpegBinary, pcmToWav } from './media.mjs';
+import { decodeAudio, defaultFfmpegBinary, pcmToWav, runMediaCommand } from './media.mjs';
 import { synthesizeScoreBed, synthesizeTransitionSfx } from './score-engine.mjs';
 
-function mixLinear(dest, src, offsetSample, gain = 1) {
-  for (let i = 0; i < src.length; i += 1) {
-    const idx = offsetSample + i;
-    if (idx < 0 || idx >= dest.length) continue;
-    dest[idx] += src[i] * gain;
+async function masterWav(wav, output, ffmpeg, sampleRate, target, signal) {
+  const filter = `loudnorm=I=${target}:TP=-1:LRA=11`;
+  const args = ['-hide_banner', '-nostats', '-f', 'wav', '-i', 'pipe:0', '-af'];
+  const { stderr } = await runMediaCommand(ffmpeg, [
+    ...args, filter + ':print_format=json', '-f', 'null', '-',
+  ], { input: wav, signal });
+  const stats = JSON.parse(stderr.slice(stderr.lastIndexOf('{'), stderr.lastIndexOf('}') + 1));
+  const values = [stats.input_i, stats.input_tp, stats.input_lra, stats.input_thresh, stats.target_offset];
+  // Silence has no measurable integrated loudness and cannot be normalized.
+  if (!values.every((value) => Number.isFinite(Number(value)))) {
+    fs.writeFileSync(output, wav);
+    return { normalized: false, target };
+  }
+  const measured = [
+    'measured_I=' + stats.input_i, 'measured_TP=' + stats.input_tp,
+    'measured_LRA=' + stats.input_lra, 'measured_thresh=' + stats.input_thresh,
+    'offset=' + stats.target_offset, 'linear=true', 'print_format=json',
+  ];
+  const tmp = output + '.' + randomUUID() + '.wav';
+  try {
+    const pass = await runMediaCommand(ffmpeg, [
+      ...args, [filter, ...measured].join(':'), '-ar', String(sampleRate), '-ac', '2', '-c:a', 'pcm_s16le', tmp,
+    ], { input: wav, signal });
+    const result = JSON.parse(pass.stderr.slice(pass.stderr.lastIndexOf('{'), pass.stderr.lastIndexOf('}') + 1));
+    fs.renameSync(tmp, output);
+    return { normalized: true, target, integrated: Number(result.output_i), truePeak: Number(result.output_tp) };
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 
@@ -26,6 +50,8 @@ export async function mixMasterAudio({
   outputWavPath,
   ffmpeg = defaultFfmpegBinary(),
   sampleRate = 48000,
+  targetLufs = -14,
+  signal,
 } = {}) {
   const durationMs = Math.max(500, Math.round(Number(totalDurationMs) || 4000));
   const totalFrames = Math.max(1, Math.round((durationMs / 1000) * sampleRate));
@@ -37,7 +63,8 @@ export async function mixMasterAudio({
 
   for (const vo of voiceovers) {
     if (!vo?.wavPath || !fs.existsSync(vo.wavPath)) continue;
-    const decoded = await decodeAudio(vo.wavPath, { ffmpeg, sampleRate, channels: 1 });
+    const decoded = await decodeAudio(vo.wavPath, { ffmpeg, sampleRate, channels: 1, signal,
+      filter: 'highpass=f=80,acompressor=threshold=0.125:ratio=2:attack=10:release=120' });
     const startFrame = Math.max(0, Math.round(((vo.startMs || 0) / 1000) * sampleRate));
     const gain = Number.isFinite(Number(vo.gain)) ? Number(vo.gain) : 0.94;
     for (let i = 0; i < decoded.samples.length; i += 1) {
@@ -68,7 +95,7 @@ export async function mixMasterAudio({
     stereo[i * 2 + 1] += (scoreBed[i * 2 + 1] || 0) * duck;
   }
 
-  for (const tr of transitions) {
+  for (const tr of scorePreset === 'silent' ? [] : transitions) {
     const sfx = synthesizeTransitionSfx(tr.mechanism || 'camera-pan', sampleRate);
     const startFrame = Math.max(0, Math.round(((tr.atMs || 0) / 1000) * sampleRate));
     for (let i = 0; i < sfx.length; i += 1) {
@@ -94,9 +121,11 @@ export async function mixMasterAudio({
   }
 
   const wavBuf = pcmToWav(stereo, { sampleRate, channels: 2 });
+  let loudness = null;
   if (outputWavPath) {
     fs.mkdirSync(path.dirname(path.resolve(outputWavPath)), { recursive: true });
-    fs.writeFileSync(path.resolve(outputWavPath), wavBuf);
+    loudness = await masterWav(wavBuf, path.resolve(outputWavPath), ffmpeg, sampleRate,
+      Number(targetLufs) === -16 ? -16 : -14, signal);
   }
   return {
     wavPath: outputWavPath ? path.resolve(outputWavPath) : null,
@@ -104,5 +133,6 @@ export async function mixMasterAudio({
     sampleRate,
     channels: 2,
     peak,
+    loudness,
   };
 }

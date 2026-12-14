@@ -106,11 +106,12 @@ export async function probeMedia(filePath, { ffprobe = defaultFfprobeBinary(), s
   };
 }
 
-export async function decodeAudio(filePath, { ffmpeg = defaultFfmpegBinary(), sampleRate = 48000, channels = 1, signal } = {}) {
+export async function decodeAudio(filePath, { ffmpeg = defaultFfmpegBinary(), sampleRate = 48000, channels = 1, signal, filter } = {}) {
   const abs = path.resolve(filePath);
   const { stdout } = await runMediaCommand(ffmpeg, [
     '-v', 'error',
     '-i', abs,
+    ...(filter ? ['-af', filter] : []),
     '-f', 'f32le',
     '-acodec', 'pcm_f32le',
     '-ar', String(sampleRate),

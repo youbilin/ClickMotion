@@ -81,6 +81,25 @@ for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|t
 }
 console.log('✔ V2 3-unit boundary isolation verified');
 
+// Keep the optional EPL layout engine inside ClickMotion.
+for (const unit of ['apps/motion-engine', 'apps/capture-studio', 'packages/cvcap']) {
+  const motion = unit === 'apps/motion-engine';
+  for (const manifest of walk(path.join(ROOT, unit), (_, name) => name === 'package.json')) {
+    const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    for (const section of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      if (pkg[section]?.elkjs && !(motion && section === 'optionalDependencies')) {
+        errors.push(`elkjs must remain optional and isolated to ClickMotion (${path.relative(ROOT, manifest)})`);
+      }
+    }
+  }
+  if (motion) continue;
+  for (const file of walk(path.join(ROOT, unit), (_, name) => /\.(?:m?js|tsx?|rs|toml)$/.test(name))) {
+    if (/\belkjs\b/.test(fs.readFileSync(file, 'utf8'))) {
+      errors.push(`Unexpected elkjs reference in ${path.relative(ROOT, file)}`);
+    }
+  }
+}
+
 // 4. ClickMotion Visual Constitution & 6-tool MCP cap
 for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|html|css)$/i.test(n))) {
   const src = fs.readFileSync(f, 'utf8');

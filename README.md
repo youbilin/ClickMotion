@@ -16,6 +16,15 @@ ClickMotion renders up to eight shots at once, capped by the detected physical c
 - Set `renderQuality: "lossless"` on a segment or render request for PNG frame transport instead of JPEG quality 95. Final delivery remains H.264/AAC.
 - Hardware encoding is probed automatically. Use `CLICKMOTION_HW_ENCODER=0` or `CLICKCAPTURE_ENCODER=libx264` to select a local software encoder.
 
+## V3 composition and audio
+
+- `compose_scenes` lays out continuous canvases with missing coordinates using optional ELK, with a built-in `linear-spine` fallback. Existing explicit coordinates work unchanged. Use `cameraSteps` for `fitAll`, `focusNodeId` or `focusGroupId`. Automatic zoom keeps the graph in frame.
+- Check `geometryAudit.errors` and `geometryAudit.warnings` after composition. Correct overlaps, clipping and caption collisions before rendering. Passing compositions produce `contact-sheet.png`. Set `generateContactSheet` explicitly to request or suppress the sheet. For legacy workflows, `skipGeometryAudit: true` skips the browser check.
+- Code steps use precompiled Shiki tokens. Set `props.lang` on `code-magic-move` to choose the language.
+- `render_master` mixes the [sample bank](apps/motion-engine/assets/audio/README.md) with voice tracks and normalizes the stereo master. The default `targetLufs` is `-14`. Use `-16` for spoken programs or `scorePreset: "silent"` to keep voice only.
+
+See the [V3 design and milestone plan](docs/v3/README.md).
+
 ## Repository Topology
 
 ```text

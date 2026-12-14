@@ -1,86 +1,54 @@
-/**
- * Pure-JS 48kHz stereo score bed & subtle musical transition SFX synthesizer.
- */
+import fs from 'node:fs';
+
 export const SCORE_PRESETS = Object.freeze({
-  'editorial-minimal': {
-    rootHz: 220, // A3
-    chordRatios: [1, 1.25, 1.5, 1.875], // Amaj7
-    bpm: 78,
-    baseGain: 0.055,
-  },
-  'warm-documentary': {
-    rootHz: 196, // G3
-    chordRatios: [1, 1.25, 1.5, 2], // G major
-    bpm: 84,
-    baseGain: 0.06,
-  },
-  'precision-pulse': {
-    rootHz: 261.63, // C4
-    chordRatios: [1, 1.5, 2], // clean open fifths
-    bpm: 102,
-    baseGain: 0.048,
-  },
-  silent: {
-    rootHz: 220,
-    chordRatios: [1],
-    bpm: 60,
-    baseGain: 0,
-  },
+  'editorial-minimal': 0.055,
+  'warm-documentary': 0.06,
+  'precision-pulse': 0.048,
+  silent: 0,
 });
+const bank = new Map();
+
+function readSample(name) {
+  if (!bank.has(name)) {
+    const buf = fs.readFileSync(new URL('../../assets/audio/' + name + '.wav', import.meta.url));
+    // Fixed header from build-audio.mjs / pcmToWav. Only internal assets use this reader.
+    const pcm = new Float32Array((buf.length - 44) / 2);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = buf.readInt16LE(44 + i * 2) / 32768;
+    bank.set(name, pcm);
+  }
+  return bank.get(name);
+}
 
 export function synthesizeScoreBed(durationMs, presetName = 'editorial-minimal', sampleRate = 48000) {
-  const preset = SCORE_PRESETS[presetName] || SCORE_PRESETS['editorial-minimal'];
-  const frames = Math.max(1, Math.round((Math.max(0, durationMs) / 1000) * sampleRate));
+  const frames = Math.max(1, Math.round(durationMs * sampleRate / 1000));
   const out = new Float32Array(frames * 2);
-  if (preset.baseGain <= 0) return out;
-
-  const beatSec = 60 / preset.bpm;
-  const fadeSamples = Math.min(Math.round(sampleRate * 0.6), Math.floor(frames * 0.25));
-
-  for (let i = 0; i < frames; i += 1) {
-    const t = i / sampleRate;
-    // Gentle chord pad + soft quarter-note pulse
-    let left = 0;
-    let right = 0;
-    for (let c = 0; c < preset.chordRatios.length; c += 1) {
-      const freq = preset.rootHz * preset.chordRatios[c];
-      const mod = 1 + 0.0012 * Math.sin(2 * Math.PI * 0.25 * t + c);
-      const tone = Math.sin(2 * Math.PI * freq * mod * t) / preset.chordRatios.length;
-      const pan = 0.5 + (c % 2 === 0 ? -0.18 : 0.18);
-      left += tone * (1 - pan);
-      right += tone * pan;
-    }
-
-    const beatPhase = (t % (beatSec * 2)) / (beatSec * 2);
-    const pulseEnv = Math.exp(-beatPhase * 5.5) * 0.35;
-    const pulse = Math.sin(2 * Math.PI * (preset.rootHz * 0.5) * t) * pulseEnv;
-
-    let env = 1;
-    if (i < fadeSamples) env = i / Math.max(1, fadeSamples);
-    else if (i > frames - fadeSamples) env = (frames - i) / Math.max(1, fadeSamples);
-
-    const g = preset.baseGain * env;
-    out[i * 2] = (left + pulse) * g;
-    out[i * 2 + 1] = (right + pulse) * g;
+  const preset = Object.hasOwn(SCORE_PRESETS, presetName) ? presetName : 'editorial-minimal';
+  const gain = SCORE_PRESETS[preset];
+  if (!gain) return out;
+  const bed = readSample(preset);
+  const overlap = 24000;
+  const period = bed.length - overlap;
+  const fade = Math.min(sampleRate * 0.5, frames / 4);
+  function loop(index) {
+    const i = index % period;
+    if (i >= overlap) return bed[i];
+    const u = i / overlap;
+    return bed[i + period] * Math.sqrt(1 - u) + bed[i] * Math.sqrt(u);
+  }
+  for (let i = 0; i < frames; i++) {
+    const level = gain * Math.min(1, i / fade, (frames - 1 - i) / fade);
+    const pos = Math.floor(i * 48000 / sampleRate);
+    out[2 * i] = loop(pos) * level;
+    out[2 * i + 1] = (0.65 * loop(pos) + 0.35 * loop(pos + 7051)) * level;
   }
   return out;
 }
 
 export function synthesizeTransitionSfx(mechanism = 'camera-pan', sampleRate = 48000) {
-  const durationSec = mechanism === 'hard-contrast-cut' ? 0.12 : 0.24;
-  const frames = Math.max(1, Math.round(durationSec * sampleRate));
-  const out = new Float32Array(frames);
-
-  const startHz = mechanism === 'zoom-dive' ? 320 : mechanism === 'token-morph' ? 520 : 280;
-  const endHz = mechanism === 'zoom-dive' ? 660 : mechanism === 'token-morph' ? 780 : 420;
-
-  let phase = 0;
-  for (let i = 0; i < frames; i += 1) {
-    const u = i / frames;
-    const freq = startHz + (endHz - startHz) * u;
-    phase += (2 * Math.PI * freq) / sampleRate;
-    const env = Math.sin(Math.PI * u) * Math.exp(-u * 3.2);
-    out[i] = Math.sin(phase) * env * 0.09;
-  }
+  const name = { 'zoom-dive': 'air', 'depth-tilt-bridge': 'sub', 'token-morph': 'glass',
+    'hard-contrast-cut': 'key', 'trace-continuation': 'key' }[mechanism] || 'air';
+  const pcm = readSample(name);
+  const out = new Float32Array(Math.round(pcm.length * sampleRate / 48000));
+  for (let i = 0; i < out.length; i++) out[i] = pcm[Math.floor(i * 48000 / sampleRate)] * 0.095;
   return out;
 }

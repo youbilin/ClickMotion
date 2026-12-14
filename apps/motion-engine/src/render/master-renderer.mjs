@@ -190,6 +190,7 @@ export async function renderMaster({
   resolution = null,
   fps = null,
   scorePreset = 'editorial-minimal',
+  targetLufs = -14,
   encoder = 'auto',
   renderQuality = 'jpeg',
   segmentCache = process.env.CLICKMOTION_SEG_CACHE !== '0',
@@ -238,7 +239,7 @@ export async function renderMaster({
     totalDurationMs: renderTimeline.totalDurationMs,
     transitions,
     scorePreset,
-    outputWavPath: audioPath,
+    outputWavPath: audioPath, targetLufs, signal,
     ffmpeg,
   });
 
@@ -264,6 +265,6 @@ export async function renderMaster({
   });
   return {
     outputPath: absOut, srtPath, reviewPath, audioPath: audioRes.wavPath,
-    durationMs: renderTimeline.totalDurationMs, ...dims, fps: targetFps, mode, ...video,
+    loudness: audioRes.loudness, durationMs: renderTimeline.totalDurationMs, ...dims, fps: targetFps, mode, ...video,
   };
 }

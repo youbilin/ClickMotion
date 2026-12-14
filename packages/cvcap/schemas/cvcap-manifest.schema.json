@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClickVideo CVCAP Manifest",
+  "type": "object",
+  "required": ["schema", "id", "createdAt", "source", "video", "tracks"],
+  "properties": {
+    "schema": { "const": "clickvideo.cvcap/1" },
+    "id": { "type": "string", "minLength": 1 },
+    "shotId": { "type": ["string", "null"] },
+    "createdAt": { "type": "number", "minimum": 0 },
+    "source": {
+      "type": "object",
+      "required": ["mode", "appName", "windowTitle", "os"],
+      "properties": {
+        "mode": { "enum": ["window", "region", "display"] },
+        "appName": { "type": "string" },
+        "windowTitle": { "type": "string" },
+        "os": { "type": "string" }
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": ["width", "height", "nominalFps", "durationMs", "encoding", "frameCount"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 2 },
+        "height": { "type": "integer", "minimum": 2 },
+        "dpiScale": { "type": "number", "exclusiveMinimum": 0 },
+        "nominalFps": { "type": "number", "exclusiveMinimum": 0 },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "encoding": { "enum": ["cvf-tile-webp", "cvf-tile-qoi", "mkv-ffv1"] },
+        "tileSize": { "type": "integer", "minimum": 16 },
+        "keyframeIntervalMs": { "type": "integer", "minimum": 250 },
+        "frameCount": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tracks": {
+      "type": "object",
+      "required": ["framesIndex", "screenStream", "cursor", "events"],
+      "properties": {
+        "framesIndex": { "type": ["string", "null"] },
+        "screenStream": { "type": ["string", "null"] },
+        "cursor": { "type": ["string", "null"] },
+        "events": { "type": ["string", "null"] },
+        "micAudio": { "type": ["string", "null"] },
+        "systemAudio": { "type": ["string", "null"] },
+        "camera": { "type": ["string", "null"] },
+        "edit": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

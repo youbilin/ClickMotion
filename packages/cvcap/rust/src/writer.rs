@@ -1,0 +1,444 @@
+use crate::format::{
+    cluster_events_to_zooms, CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord,
+    FrameKind, IndexRecord, ManifestSource, ManifestTracks, ManifestVideo, RedactionEntry,
+    TileEncoding, CVCAP_SCHEMA, CVCF_VERSION, DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
+    DELTA_TILE_RATIO_LIMIT,
+};
+use crate::qoi::encode_qoi_rgba;
+use crate::webp::encode_webp_rgba;
+use serde::Serialize;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct CvcapWriterConfig {
+    pub id: String,
+    pub shot_id: Option<String>,
+    pub created_at: u64,
+    pub mode: String,
+    pub app_name: String,
+    pub window_title: String,
+    pub os: String,
+    pub width: u32,
+    pub height: u32,
+    pub dpi_scale: f64,
+    pub nominal_fps: u32,
+    pub encoding: TileEncoding,
+    pub tile_size: u32,
+    pub keyframe_interval_ms: u32,
+}
+
+impl Default for CvcapWriterConfig {
+    fn default() -> Self {
+        Self {
+            id: "cap_1".to_string(),
+            shot_id: None,
+            created_at: 0,
+            mode: "window".to_string(),
+            app_name: String::new(),
+            window_title: String::new(),
+            os: "windows".to_string(),
+            width: 1920,
+            height: 1080,
+            dpi_scale: 1.0,
+            nominal_fps: 60,
+            encoding: TileEncoding::Webp,
+            tile_size: DEFAULT_TILE_SIZE,
+            keyframe_interval_ms: DEFAULT_KEYFRAME_INTERVAL_MS,
+        }
+    }
+}
+
+pub struct CvcapWriter {
+    package_dir: PathBuf,
+    config: CvcapWriterConfig,
+    cvf_writer: BufWriter<File>,
+    idx_writer: BufWriter<File>,
+    cvf_offset: u64,
+    prev_rgba: Option<Vec<u8>>,
+    frame_count: usize,
+    last_keyframe_idx: u32,
+    last_keyframe_ms: Option<u32>,
+    last_t_ms: u32,
+    cursor_samples: Vec<CursorSample>,
+    events: Vec<EventRecord>,
+    mic_audio_rel: Option<String>,
+    system_audio_rel: Option<String>,
+    edit_recipe: EditRecipe,
+    finished: bool,
+}
+
+struct DirtyTile {
+    col: u16,
+    row: u16,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl CvcapWriter {
+    pub fn create(package_dir: &Path, config: CvcapWriterConfig) -> Result<Self, String> {
+        if config.width < 2 || config.height < 2 {
+            return Err("Capture dimensions must be at least 2x2".to_string());
+        }
+        fs::create_dir_all(package_dir.join("screen"))
+            .map_err(|e| format!("Failed to create screen dir: {e}"))?;
+        fs::create_dir_all(package_dir.join("audio"))
+            .map_err(|e| format!("Failed to create audio dir: {e}"))?;
+
+        let cvf_path = package_dir.join("screen/screen.cvf");
+        let idx_path = package_dir.join("screen/frames.idx");
+        let mut cvf_writer = BufWriter::new(
+            File::create(&cvf_path).map_err(|e| format!("Failed to create screen.cvf: {e}"))?,
+        );
+        let idx_writer = BufWriter::new(
+            File::create(&idx_path).map_err(|e| format!("Failed to create frames.idx: {e}"))?,
+        );
+
+        let header = CvfHeader {
+            version: CVCF_VERSION,
+            codec: config.encoding.codec_id(),
+            width: config.width,
+            height: config.height,
+        }
+        .encode();
+        cvf_writer
+            .write_all(&header)
+            .map_err(|e| format!("Failed to write CVF header: {e}"))?;
+
+        Ok(Self {
+            package_dir: package_dir.to_path_buf(),
+            config,
+            cvf_writer,
+            idx_writer,
+            cvf_offset: header.len() as u64,
+            prev_rgba: None,
+            frame_count: 0,
+            last_keyframe_idx: 0,
+            last_keyframe_ms: None,
+            last_t_ms: 0,
+            cursor_samples: Vec::new(),
+            events: Vec::new(),
+            mic_audio_rel: None,
+            system_audio_rel: None,
+            edit_recipe: EditRecipe::default(),
+            finished: false,
+        })
+    }
+
+    pub fn package_dir(&self) -> &Path {
+        &self.package_dir
+    }
+
+    pub fn write_frame_bgra(&mut self, t_ms: u32, bgra: &[u8]) -> Result<FrameKind, String> {
+        let expected = (self.config.width as usize) * (self.config.height as usize) * 4;
+        if bgra.len() < expected {
+            return Err(format!("BGRA frame too small: {} < {expected}", bgra.len()));
+        }
+        let mut rgba = vec![0u8; expected];
+        for (src, dst) in bgra[..expected].chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        self.write_frame_rgba(t_ms, &rgba)
+    }
+
+    pub fn write_frame_rgba(&mut self, t_ms: u32, rgba: &[u8]) -> Result<FrameKind, String> {
+        if self.finished {
+            return Err("CvcapWriter already finished".to_string());
+        }
+        let expected = (self.config.width as usize) * (self.config.height as usize) * 4;
+        if rgba.len() < expected {
+            return Err(format!("RGBA frame too small: {} < {expected}", rgba.len()));
+        }
+        let curr = &rgba[..expected];
+        let tile_size = self.config.tile_size.max(16);
+        let cols = self.config.width.div_ceil(tile_size);
+        let rows = self.config.height.div_ceil(tile_size);
+        let total_tiles = (cols * rows) as usize;
+
+        let dirty_tiles = if let Some(prev) = self.prev_rgba.as_deref() {
+            compute_dirty_tiles(prev, curr, self.config.width, self.config.height, tile_size)
+        } else {
+            Vec::new()
+        };
+
+        let frame_idx = self.frame_count as u32;
+        let (kind, offset, length) = if self.prev_rgba.is_some() && dirty_tiles.is_empty() {
+            (FrameKind::Skip, 0u64, 0u32)
+        } else {
+            let max_delta = (total_tiles as f64 * DELTA_TILE_RATIO_LIMIT).floor() as usize;
+            let needs_kf = self.prev_rgba.is_none()
+                || dirty_tiles.len() > max_delta
+                || match self.last_keyframe_ms {
+                    Some(prev_kf) => t_ms.saturating_sub(prev_kf) >= self.config.keyframe_interval_ms,
+                    None => true,
+                };
+
+            if needs_kf {
+                let payload = self.encode_tile(curr, self.config.width, self.config.height)?;
+                let payload_len = payload.len() as u32;
+                let mut header = [0u8; 8];
+                header[0] = FrameKind::Keyframe as u8;
+                header[1..3].copy_from_slice(&1u16.to_le_bytes());
+                header[3] = 0;
+                header[4..8].copy_from_slice(&payload_len.to_le_bytes());
+                self.cvf_writer
+                    .write_all(&header)
+                    .map_err(|e| format!("Write keyframe header failed: {e}"))?;
+                self.cvf_writer
+                    .write_all(&payload)
+                    .map_err(|e| format!("Write keyframe payload failed: {e}"))?;
+                let off = self.cvf_offset;
+                let total_len = 8 + payload_len;
+                self.cvf_offset += total_len as u64;
+                self.last_keyframe_idx = frame_idx;
+                self.last_keyframe_ms = Some(t_ms);
+                self.prev_rgba = Some(curr.to_vec());
+                (FrameKind::Keyframe, off, total_len)
+            } else {
+                let mut body = Vec::new();
+                for tile in &dirty_tiles {
+                    let tile_rgba = extract_tile_rgba(curr, self.config.width, tile.x, tile.y, tile.w, tile.h);
+                    let encoded = self.encode_tile(&tile_rgba, tile.w, tile.h)?;
+                    body.extend_from_slice(&tile.col.to_le_bytes());
+                    body.extend_from_slice(&tile.row.to_le_bytes());
+                    body.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+                    body.extend_from_slice(&encoded);
+                }
+                let payload_len = body.len() as u32;
+                let tile_count = dirty_tiles.len() as u16;
+                let mut header = [0u8; 8];
+                header[0] = FrameKind::DeltaTiles as u8;
+                header[1..3].copy_from_slice(&tile_count.to_le_bytes());
+                header[3] = 0;
+                header[4..8].copy_from_slice(&payload_len.to_le_bytes());
+                self.cvf_writer
+                    .write_all(&header)
+                    .map_err(|e| format!("Write delta header failed: {e}"))?;
+                self.cvf_writer
+                    .write_all(&body)
+                    .map_err(|e| format!("Write delta body failed: {e}"))?;
+                let off = self.cvf_offset;
+                let total_len = 8 + payload_len;
+                self.cvf_offset += total_len as u64;
+                self.prev_rgba = Some(curr.to_vec());
+                (FrameKind::DeltaTiles, off, total_len)
+            }
+        };
+
+        let rec = IndexRecord {
+            t_ms,
+            kind,
+            keyframe_index: self.last_keyframe_idx,
+            offset,
+            length,
+        }
+        .encode();
+        self.idx_writer
+            .write_all(&rec)
+            .map_err(|e| format!("Write frames.idx record failed: {e}"))?;
+
+        self.frame_count += 1;
+        if t_ms > self.last_t_ms {
+            self.last_t_ms = t_ms;
+        }
+        Ok(kind)
+    }
+
+    fn encode_tile(&self, rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+        match self.config.encoding {
+            TileEncoding::Webp => encode_webp_rgba(rgba, w, h),
+            TileEncoding::Qoi => encode_qoi_rgba(rgba, w, h),
+        }
+    }
+
+    pub fn push_cursor(&mut self, sample: CursorSample) {
+        self.cursor_samples.push(sample);
+    }
+
+    pub fn push_event(&mut self, event: EventRecord) {
+        self.events.push(event);
+    }
+
+    pub fn set_mic_audio_rel(&mut self, rel: Option<String>) {
+        self.mic_audio_rel = rel;
+    }
+
+    pub fn set_system_audio_rel(&mut self, rel: Option<String>) {
+        self.system_audio_rel = rel;
+    }
+
+    pub fn edit_recipe_mut(&mut self) -> &mut EditRecipe {
+        &mut self.edit_recipe
+    }
+
+    pub fn finish(mut self, duration_ms: Option<u64>, auto_zoom: bool) -> Result<CvcapManifest, String> {
+        self.finished = true;
+        self.cvf_writer
+            .flush()
+            .map_err(|e| format!("Flush screen.cvf failed: {e}"))?;
+        self.idx_writer
+            .flush()
+            .map_err(|e| format!("Flush frames.idx failed: {e}"))?;
+
+        let frame_step_ms = (1000 / self.config.nominal_fps.max(1)) as u64;
+        let total_duration = duration_ms.unwrap_or_else(|| {
+            (self.last_t_ms as u64) + if self.frame_count > 0 { frame_step_ms } else { 0 }
+        });
+
+        let mut cursor_buf = String::new();
+        for c in &self.cursor_samples {
+            cursor_buf.push_str(&serde_json::to_string(c).map_err(|e| e.to_string())?);
+            cursor_buf.push('\n');
+        }
+        fs::write(self.package_dir.join("cursor.jsonl"), cursor_buf)
+            .map_err(|e| format!("Write cursor.jsonl failed: {e}"))?;
+
+        let mut events_buf = String::new();
+        for ev in &self.events {
+            events_buf.push_str(&serde_json::to_string(ev).map_err(|e| e.to_string())?);
+            events_buf.push('\n');
+        }
+        fs::write(self.package_dir.join("events.jsonl"), events_buf)
+            .map_err(|e| format!("Write events.jsonl failed: {e}"))?;
+
+        if auto_zoom && self.edit_recipe.zooms.is_empty() && !self.events.is_empty() {
+            self.edit_recipe.zooms = cluster_events_to_zooms(&self.events, total_duration);
+        }
+
+        for ev in &self.events {
+            if let Some(ref target) = ev.target {
+                if target.is_password {
+                    if let Some(b) = target.bbox {
+                        let dup = self.edit_recipe.redactions.iter().any(|r| {
+                            (r.x - b.x).abs() < 0.01 && (r.y - b.y).abs() < 0.01
+                        });
+                        if !dup {
+                            let idx = self.edit_recipe.redactions.len() + 1;
+                            self.edit_recipe.redactions.push(RedactionEntry {
+                                id: format!("red_pwd_{idx}"),
+                                x: b.x,
+                                y: b.y,
+                                w: b.w,
+                                h: b.h,
+                                mode: "blur".to_string(),
+                                start_ms: 0,
+                                end_ms: total_duration,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let manifest = CvcapManifest {
+            schema: CVCAP_SCHEMA.to_string(),
+            id: self.config.id.clone(),
+            shot_id: self.config.shot_id.clone(),
+            created_at: self.config.created_at,
+            source: ManifestSource {
+                mode: self.config.mode.clone(),
+                app_name: self.config.app_name.clone(),
+                window_title: self.config.window_title.clone(),
+                os: self.config.os.clone(),
+            },
+            video: ManifestVideo {
+                width: self.config.width,
+                height: self.config.height,
+                dpi_scale: self.config.dpi_scale,
+                nominal_fps: self.config.nominal_fps,
+                duration_ms: total_duration,
+                encoding: self.config.encoding.as_str().to_string(),
+                tile_size: self.config.tile_size,
+                keyframe_interval_ms: self.config.keyframe_interval_ms,
+                frame_count: self.frame_count,
+            },
+            tracks: ManifestTracks {
+                frames_index: Some("screen/frames.idx".to_string()),
+                screen_stream: Some("screen/screen.cvf".to_string()),
+                cursor: Some("cursor.jsonl".to_string()),
+                events: Some("events.jsonl".to_string()),
+                mic_audio: self.mic_audio_rel.clone().or_else(|| {
+                    self.package_dir
+                        .join("audio/mic.wav")
+                        .is_file()
+                        .then(|| "audio/mic.wav".to_string())
+                }),
+                system_audio: self.system_audio_rel.clone().or_else(|| {
+                    self.package_dir
+                        .join("audio/system.wav")
+                        .is_file()
+                        .then(|| "audio/system.wav".to_string())
+                }),
+                camera: None,
+                edit: Some("edit.json".to_string()),
+            },
+        };
+
+        atomic_write_json(&self.package_dir.join("manifest.json"), &manifest)?;
+        atomic_write_json(&self.package_dir.join("edit.json"), &self.edit_recipe)?;
+        Ok(manifest)
+    }
+}
+
+fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes).map_err(|e| format!("Write temp JSON failed: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Rename temp JSON failed: {e}"))?;
+    Ok(())
+}
+
+fn compute_dirty_tiles(prev: &[u8], curr: &[u8], width: u32, height: u32, tile_size: u32) -> Vec<DirtyTile> {
+    let cols = width.div_ceil(tile_size);
+    let rows = height.div_ceil(tile_size);
+    let mut dirty = Vec::new();
+    let stride = (width as usize) * 4;
+
+    for row in 0..rows {
+        let y0 = row * tile_size;
+        let h = tile_size.min(height - y0);
+        for col in 0..cols {
+            let x0 = col * tile_size;
+            let w = tile_size.min(width - x0);
+            let row_bytes = (w as usize) * 4;
+            let mut changed = false;
+            for dy in 0..h {
+                let start = ((y0 + dy) as usize) * stride + ((x0 as usize) * 4);
+                let end = start + row_bytes;
+                if prev[start..end] != curr[start..end] {
+                    changed = true;
+                    break;
+                }
+            }
+            if changed {
+                dirty.push(DirtyTile {
+                    col: col as u16,
+                    row: row as u16,
+                    x: x0,
+                    y: y0,
+                    w,
+                    h,
+                });
+            }
+        }
+    }
+    dirty
+}
+
+fn extract_tile_rgba(rgba: &[u8], full_w: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+    let row_bytes = (w as usize) * 4;
+    let stride = (full_w as usize) * 4;
+    let mut out = vec![0u8; row_bytes * (h as usize)];
+    for dy in 0..h {
+        let src = ((y + dy) as usize) * stride + ((x as usize) * 4);
+        let dst = (dy as usize) * row_bytes;
+        out[dst..dst + row_bytes].copy_from_slice(&rgba[src..src + row_bytes]);
+    }
+    out
+}

@@ -1,0 +1,195 @@
+pub mod format;
+pub mod qoi;
+pub mod reader;
+pub mod webp;
+pub mod writer;
+
+pub use format::*;
+pub use reader::CvcapReader;
+pub use writer::{CvcapWriter, CvcapWriterConfig};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("cvcap-rust-{tag}-{nanos}"))
+    }
+
+    fn paint_ui_frame(w: u32, h: u32, typing_step: u32, scroll_offset: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let (r, g, b) = if y < 56 {
+                    (22, 27, 38)
+                } else if x < 240 {
+                    (19, 21, 26)
+                } else {
+                    (11, 12, 15)
+                };
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+        // Typing area in bottom-center
+        for c in 0..typing_step {
+            let bx = 320 + c * 22;
+            let by = 400;
+            for dy in 0..18 {
+                for dx in 0..14 {
+                    if bx + dx < w && by + dy < h {
+                        let idx = (((by + dy) * w + (bx + dx)) * 4) as usize;
+                        rgba[idx] = 235;
+                        rgba[idx + 1] = 240;
+                        rgba[idx + 2] = 248;
+                    }
+                }
+            }
+        }
+        // Scrollable list strip on right
+        if scroll_offset > 0 {
+            for item in 0..6u32 {
+                let iy = (160 + item * 96 + scroll_offset * 12) % (h - 80);
+                for dy in 0..32 {
+                    for dx in 0..520 {
+                        let px = 420 + dx;
+                        let py = iy + dy;
+                        if px < w && py < h {
+                            let idx = ((py * w + px) * 4) as usize;
+                            rgba[idx] = 48;
+                            rgba[idx + 1] = 110;
+                            rgba[idx + 2] = 220;
+                        }
+                    }
+                }
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn qoi_and_webp_roundtrip_pixel_exact() {
+        let frame = paint_ui_frame(320, 180, 5, 2);
+        let qoi = qoi::encode_qoi_rgba(&frame, 320, 180).unwrap();
+        let (dec_qoi, qw, qh) = qoi::decode_qoi_rgba(&qoi).unwrap();
+        assert_eq!((qw, qh), (320, 180));
+        assert_eq!(dec_qoi, frame);
+
+        let webp = webp::encode_webp_rgba(&frame, 320, 180).unwrap();
+        let (dec_webp, ww, wh) = webp::decode_webp_rgba(&webp).unwrap();
+        assert_eq!((ww, wh), (320, 180));
+        assert_eq!(dec_webp, frame);
+    }
+
+    #[test]
+    fn writer_reader_1080p60_5sec_zero_byte_skip_zero_error_and_fast_seek() {
+        for encoding in [TileEncoding::Qoi, TileEncoding::Webp] {
+            let dir = make_temp_dir(encoding.as_str());
+            let (w, h) = (1920u32, 1080u32);
+            let mut writer = CvcapWriter::create(
+                &dir,
+                CvcapWriterConfig {
+                    id: "bench_1080p".to_string(),
+                    width: w,
+                    height: h,
+                    nominal_fps: 60,
+                    encoding,
+                    tile_size: 128,
+                    keyframe_interval_ms: 2000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            // 5 seconds @ 60fps = 300 frames:
+            // 0..120 static, 120..210 localized typing, 210..300 scroll bursts
+            let mut ground_truth: Vec<(u32, Vec<u8>)> = Vec::new();
+            let mut static_skip_count = 0usize;
+            for i in 0..300u32 {
+                let t_ms = (i * 1000) / 60;
+                let typing = if (120..210).contains(&i) { (i - 120) / 8 + 1 } else if i >= 210 { 12 } else { 0 };
+                let scroll = if i >= 210 { (i - 210) / 4 + 1 } else { 0 };
+                let frame = paint_ui_frame(w, h, typing, scroll);
+                let kind = writer.write_frame_rgba(t_ms, &frame).unwrap();
+                if i > 0 && i < 120 {
+                    assert_eq!(kind, FrameKind::Skip);
+                    static_skip_count += 1;
+                }
+                if i == 0 || i == 60 || i == 150 || i == 250 || i == 299 {
+                    ground_truth.push((t_ms, frame));
+                }
+            }
+            assert!(static_skip_count >= 110);
+
+            writer.push_cursor(CursorSample {
+                t: 0,
+                nx: 0.2,
+                ny: 0.2,
+                visible: true,
+                shape: "arrow".to_string(),
+                down: false,
+            });
+            writer.push_cursor(CursorSample {
+                t: 2000,
+                nx: 0.6,
+                ny: 0.5,
+                visible: true,
+                shape: "ibeam".to_string(),
+                down: true,
+            });
+            writer.push_event(EventRecord {
+                t: 2000,
+                kind: "click".to_string(),
+                nx: 0.6,
+                ny: 0.5,
+                keys: None,
+                delta_y: None,
+                target: Some(EventTarget {
+                    name: "Editor".to_string(),
+                    control_type: "Edit".to_string(),
+                    bbox: Some(NormRect { x: 0.5, y: 0.4, w: 0.2, h: 0.08 }),
+                    source: "uia".to_string(),
+                    is_password: false,
+                }),
+            });
+
+            let manifest = writer.finish(Some(5000), true).unwrap();
+            assert_eq!(manifest.video.frame_count, 300);
+
+            let mut reader = CvcapReader::open(&dir, 64).unwrap();
+            // Verify 0-byte static frame entries in frames.idx
+            for idx_rec in &reader.entries()[1..120] {
+                assert_eq!(idx_rec.kind, FrameKind::Skip);
+                assert_eq!(idx_rec.length, 0);
+                assert_eq!(idx_rec.offset, 0);
+            }
+
+            // Pixel-exact 0-error check
+            for (t_ms, expected) in &ground_truth {
+                let actual = reader.get_frame_at(*t_ms).unwrap();
+                assert_eq!(&actual, expected, "pixel mismatch at t={t_ms}ms ({})", encoding.as_str());
+            }
+
+            // 10 random seeks benchmark (warm keyframe/LRU realistic access)
+            let seek_times = [166u32, 833, 1500, 2100, 2400, 2850, 3300, 3750, 4200, 4800];
+            let t0 = Instant::now();
+            for &t in &seek_times {
+                let _ = reader.get_frame_at(t).unwrap();
+            }
+            let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / seek_times.len() as f64;
+            eprintln!("[cvcap-rust] {} 1080p60 10-seek avg = {:.2}ms", encoding.as_str(), avg_ms);
+
+            // Cursor interpolation check
+            let cur = reader.get_cursor_at(1000);
+            assert!((cur.nx - 0.4).abs() < 1e-4);
+
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}

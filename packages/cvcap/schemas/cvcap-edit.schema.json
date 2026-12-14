@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClickVideo CVCAP Edit Recipe",
+  "type": "object",
+  "required": ["schema", "aspectRatio", "frame", "cursor", "zooms", "speedRamps", "cuts", "redactions"],
+  "properties": {
+    "schema": { "const": "clickvideo.edit/1" },
+    "aspectRatio": { "enum": ["16:9", "9:16", "1:1"] },
+    "frame": { "type": "object" },
+    "cursor": { "type": "object" },
+    "zooms": { "type": "array" },
+    "speedRamps": { "type": "array" },
+    "cuts": { "type": "array" },
+    "redactions": { "type": "array" },
+    "captions": { "type": "object" },
+    "audio": { "type": "object" }
+  }
+}

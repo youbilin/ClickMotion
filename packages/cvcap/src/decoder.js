@@ -1,0 +1,225 @@
+import {
+  CODEC_QOI,
+  CODEC_WEBP,
+  DEFAULT_TILE_SIZE,
+  FRAME_DELTA_TILES,
+  FRAME_KEYFRAME,
+  FRAME_SKIP,
+} from './constants.js';
+import { decodeQoi } from './codecs/qoi.js';
+import { decodeWebp } from './codecs/webp.js';
+import { blitTileRgba, decodeChunk, findFrameIndexAt } from './tile-diff.js';
+
+export class FrameLruCache {
+  constructor(maxEntries = 64) {
+    this.maxEntries = Math.max(4, Math.trunc(maxEntries) || 64);
+    this.map = new Map();
+  }
+
+  has(key) {
+    return this.map.has(key);
+  }
+
+  get(key) {
+    if (!this.map.has(key)) return null;
+    const val = this.map.get(key);
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key, val) {
+    if (this.map.has(key)) this.map.delete(key);
+    this.map.set(key, val);
+    while (this.map.size > this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      this.map.delete(oldestKey);
+    }
+  }
+
+  clear() {
+    this.map.clear();
+  }
+}
+
+/**
+ * Deterministic tiled frame restorer shared by Node CvcapReader and BrowserCvcapReader.
+ */
+export class CvcapFrameDecoder {
+  /**
+   * @param {object} opts
+   * @param {number} opts.width
+   * @param {number} opts.height
+   * @param {number} opts.tileSize
+   * @param {number} opts.codec
+   * @param {Array<{tMs:number, kind:number, keyframeIndex:number, offset:number, length:number}>} opts.entries
+   * @param {(offset: number, length: number) => Promise<Uint8Array>} opts.readChunkBytes
+   * @param {number} [opts.cacheFrames=64]
+   */
+  constructor({ width, height, tileSize = DEFAULT_TILE_SIZE, codec, entries, readChunkBytes, cacheFrames = 64 }) {
+    this.width = width;
+    this.height = height;
+    this.tileSize = tileSize || DEFAULT_TILE_SIZE;
+    this.codec = codec;
+    this.entries = entries;
+    this.readChunkBytes = readChunkBytes;
+    this.cache = new FrameLruCache(cacheFrames);
+    this.cols = Math.ceil(width / this.tileSize);
+    this.rows = Math.ceil(height / this.tileSize);
+    this.inFlight = new Map();
+  }
+
+  async decodeTilePayload(bytes) {
+    if (this.codec === CODEC_QOI) {
+      return decodeQoi(bytes);
+    }
+    if (this.codec === CODEC_WEBP) {
+      return decodeWebp(bytes);
+    }
+    throw new Error(`Unsupported CVF codec id: ${this.codec}`);
+  }
+
+  /** Resolves SKIP frames back to the last non-SKIP entry that mutated the framebuffer. */
+  effectiveFrameIndex(targetIdx) {
+    let idx = targetIdx;
+    while (idx > 0 && this.entries[idx].kind === FRAME_SKIP) {
+      idx -= 1;
+    }
+    return idx;
+  }
+
+  async getFrameAt(timeMs) {
+    if (!this.entries.length) {
+      throw new Error('Cannot decode frame: frames.idx is empty.');
+    }
+    const rawIdx = findFrameIndexAt(this.entries, timeMs);
+    const targetEntry = this.entries[rawIdx];
+    const renderIdx = this.effectiveFrameIndex(rawIdx);
+
+    const cached = this.cache.get(renderIdx);
+    if (cached) {
+      return {
+        tMs: targetEntry.tMs,
+        requestedMs: Math.max(0, Number(timeMs) || 0),
+        frameIndex: rawIdx,
+        width: this.width,
+        height: this.height,
+        data: cached,
+      };
+    }
+
+    if (this.inFlight.has(renderIdx)) {
+      const data = await this.inFlight.get(renderIdx);
+      return {
+        tMs: targetEntry.tMs,
+        requestedMs: Math.max(0, Number(timeMs) || 0),
+        frameIndex: rawIdx,
+        width: this.width,
+        height: this.height,
+        data,
+      };
+    }
+
+    const work = this._restoreFrame(renderIdx);
+    this.inFlight.set(renderIdx, work);
+    try {
+      const data = await work;
+      return {
+        tMs: targetEntry.tMs,
+        requestedMs: Math.max(0, Number(timeMs) || 0),
+        frameIndex: rawIdx,
+        width: this.width,
+        height: this.height,
+        data,
+      };
+    } finally {
+      this.inFlight.delete(renderIdx);
+    }
+  }
+
+  async _restoreFrame(renderIdx) {
+    const entry = this.entries[renderIdx];
+    const kfIdx = entry.kind === FRAME_KEYFRAME ? renderIdx : entry.keyframeIndex;
+
+    // Look backward within [kfIdx .. renderIdx] for the nearest cached frame to minimize replay work.
+    let baseIdx = -1;
+    let workBuf = null;
+    for (let j = renderIdx; j >= kfIdx; j -= 1) {
+      const hit = this.cache.get(j);
+      if (hit) {
+        baseIdx = j;
+        workBuf = new Uint8Array(hit);
+        break;
+      }
+    }
+
+    if (baseIdx === -1) {
+      const kfEntry = this.entries[kfIdx];
+      if (!kfEntry || kfEntry.kind !== FRAME_KEYFRAME) {
+        throw new Error(`Invalid keyframe anchor ${kfIdx} for frame ${renderIdx}`);
+      }
+      const chunkBytes = await this.readChunkBytes(kfEntry.offset, kfEntry.length);
+      const chunk = decodeChunk(chunkBytes);
+      if (chunk.chunkType !== FRAME_KEYFRAME) {
+        throw new Error(`Expected KEYFRAME chunk at index ${kfIdx}`);
+      }
+      const decoded = await this.decodeTilePayload(chunk.payload);
+      if (decoded.width !== this.width || decoded.height !== this.height) {
+        throw new Error(
+          `Keyframe dimensions ${decoded.width}x${decoded.height} mismatch stream ${this.width}x${this.height}`,
+        );
+      }
+      workBuf = new Uint8Array(decoded.rgba);
+      this.cache.set(kfIdx, new Uint8Array(workBuf));
+      baseIdx = kfIdx;
+    }
+
+    for (let i = baseIdx + 1; i <= renderIdx; i += 1) {
+      const cur = this.entries[i];
+      if (cur.kind === FRAME_SKIP) continue;
+      if (cur.kind === FRAME_KEYFRAME) {
+        const chunkBytes = await this.readChunkBytes(cur.offset, cur.length);
+        const chunk = decodeChunk(chunkBytes);
+        const decoded = await this.decodeTilePayload(chunk.payload);
+        workBuf = new Uint8Array(decoded.rgba);
+        this.cache.set(i, new Uint8Array(workBuf));
+        continue;
+      }
+      if (cur.kind === FRAME_DELTA_TILES) {
+        const chunkBytes = await this.readChunkBytes(cur.offset, cur.length);
+        const chunk = decodeChunk(chunkBytes);
+        if (chunk.chunkType !== FRAME_DELTA_TILES) {
+          throw new Error(`Expected DELTA_TILES chunk at index ${i}`);
+        }
+        // Decode dirty tiles concurrently (helps WebP Canvas/async decode; instant for QOI).
+        const decodedTiles = await Promise.all(
+          chunk.tiles.map(async (tile) => {
+            const x = tile.col * this.tileSize;
+            const y = tile.row * this.tileSize;
+            const expectedW = Math.min(this.tileSize, this.width - x);
+            const expectedH = Math.min(this.tileSize, this.height - y);
+            const decoded = await this.decodeTilePayload(tile.bytes);
+            if (decoded.width !== expectedW || decoded.height !== expectedH) {
+              throw new Error(
+                `Tile (${tile.col},${tile.row}) size ${decoded.width}x${decoded.height} != ${expectedW}x${expectedH}`,
+              );
+            }
+            return { rgba: decoded.rgba, x, y, w: expectedW, h: expectedH };
+          }),
+        );
+        for (const t of decodedTiles) {
+          blitTileRgba(workBuf, this.width, t.rgba, t.x, t.y, t.w, t.h);
+        }
+      }
+    }
+
+    const finalCopy = new Uint8Array(workBuf);
+    this.cache.set(renderIdx, finalCopy);
+    return finalCopy;
+  }
+
+  close() {
+    this.cache.clear();
+    this.inFlight.clear();
+  }
+}

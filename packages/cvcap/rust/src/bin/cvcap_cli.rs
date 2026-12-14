@@ -1,0 +1,118 @@
+use cvcap::{
+    CursorSample, CvcapReader, CvcapWriter, CvcapWriterConfig, EventRecord, EventTarget, NormRect,
+    TileEncoding,
+};
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 3 {
+        eprintln!("Usage: cvcap_cli <generate|verify> <dir> [encoding]");
+        std::process::exit(1);
+    }
+    let cmd = args[1].as_str();
+    let dir = PathBuf::from(&args[2]);
+
+    match cmd {
+        "generate" => {
+            let enc_name = args.get(3).map(String::as_str).unwrap_or("cvf-tile-webp");
+            let encoding = TileEncoding::from_str(enc_name).expect("valid encoding");
+            let (w, h) = (320u32, 180u32);
+            let mut writer = CvcapWriter::create(
+                &dir,
+                CvcapWriterConfig {
+                    id: "rust_parity_01".to_string(),
+                    shot_id: Some("shot_parity".to_string()),
+                    created_at: 1_765_731_600_000,
+                    mode: "window".to_string(),
+                    app_name: "ParityApp.exe".to_string(),
+                    window_title: "Parity Window".to_string(),
+                    os: "windows".to_string(),
+                    width: w,
+                    height: h,
+                    dpi_scale: 1.5,
+                    nominal_fps: 30,
+                    encoding,
+                    tile_size: 64,
+                    keyframe_interval_ms: 1000,
+                },
+            )
+            .expect("create writer");
+
+            for f in 0..6u32 {
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 4) as usize;
+                        rgba[i] = 24;
+                        rgba[i + 1] = 32;
+                        rgba[i + 2] = 48;
+                        rgba[i + 3] = 255;
+                    }
+                }
+                if f >= 3 {
+                    for y in 40..90 {
+                        for x in 80..130 {
+                            let i = ((y * w + x) * 4) as usize;
+                            rgba[i] = 240;
+                            rgba[i + 1] = 90 + (f as u8) * 20;
+                            rgba[i + 2] = 60;
+                            rgba[i + 3] = 255;
+                        }
+                    }
+                }
+                writer.write_frame_rgba(f * 100, &rgba).expect("write frame");
+            }
+            writer.push_cursor(CursorSample {
+                t: 0,
+                nx: 0.1,
+                ny: 0.1,
+                visible: true,
+                shape: "arrow".to_string(),
+                down: false,
+            });
+            writer.push_cursor(CursorSample {
+                t: 300,
+                nx: 0.3,
+                ny: 0.35,
+                visible: true,
+                shape: "hand".to_string(),
+                down: true,
+            });
+            writer.push_event(EventRecord {
+                t: 300,
+                kind: "click".to_string(),
+                nx: 0.3,
+                ny: 0.35,
+                keys: None,
+                delta_y: None,
+                target: Some(EventTarget {
+                    name: "Save".to_string(),
+                    control_type: "Button".to_string(),
+                    bbox: Some(NormRect { x: 0.25, y: 0.22, w: 0.15, h: 0.1 }),
+                    source: "uia".to_string(),
+                    is_password: false,
+                }),
+            });
+            writer.finish(Some(600), true).expect("finish");
+            println!("OK");
+        }
+        "verify" => {
+            let mut reader = CvcapReader::open(&dir, 16).expect("open cvcap");
+            let count = reader.manifest.video.frame_count;
+            assert!(count > 0, "empty frame_count");
+            let first_t = reader.entries()[0].t_ms;
+            let last_t = reader.entries()[count - 1].t_ms;
+            let f0 = reader.get_frame_at(first_t).expect("decode first");
+            let f1 = reader.get_frame_at(last_t).expect("decode last");
+            assert_eq!(f0.len(), (reader.manifest.video.width * reader.manifest.video.height * 4) as usize);
+            assert_eq!(f1.len(), f0.len());
+            println!("VERIFIED frames={count}");
+        }
+        _ => {
+            eprintln!("Unknown subcommand: {cmd}");
+            std::process::exit(1);
+        }
+    }
+}

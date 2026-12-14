@@ -362,16 +362,54 @@ fn target_dimensions(aspect: &str, resolution: &str) -> (u32, u32) {
     }
 }
 
-fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
+pub(crate) fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
     let Some(raw) = hex else { return fallback };
     let clean = raw.trim().trim_start_matches('#');
-    if clean.len() != 6 {
+    if clean.len() != 6 || !clean.is_ascii() {
         return fallback;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(fallback[0]);
     let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(fallback[1]);
     let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(fallback[2]);
     [r, g, b]
+}
+
+// Gaussian sigma 6, truncated at three standard deviations. Clamp taps to
+// the selection, matching the two scissored GPU passes and Canvas preview.
+fn blur_region(rgba: &mut [u8], stride: u32, [x0, y0, x1, y1]: [u32; 4]) {
+    let width = (x1 - x0) as usize;
+    let height = (y1 - y0) as usize;
+    let weights: [f32; 37] = std::array::from_fn(|i| (-((i as f32 - 18.0).powi(2)) / 72.0).exp());
+    let norm = weights.iter().sum::<f32>();
+    let mut tmp = vec![[0u8; 3]; width * height];
+    let index = |x: usize, y: usize| ((y + y0 as usize) * stride as usize + x + x0 as usize) * 4;
+    for vertical in [false, true] {
+        for y in 0..height {
+            for x in 0..width {
+                let mut rgb = [0.0; 3];
+                for (i, weight) in weights.iter().enumerate() {
+                    let pixel = if vertical {
+                        let row = (y + i).saturating_sub(18).min(height - 1);
+                        &tmp[row * width + x][..]
+                    } else {
+                        let column = (x + i).saturating_sub(18).min(width - 1);
+                        let offset = index(column, y);
+                        &rgba[offset..offset + 3]
+                    };
+                    for ch in 0..3 {
+                        rgb[ch] += pixel[ch] as f32 * weight;
+                    }
+                }
+                let result = rgb.map(|v| (v / norm).round() as u8);
+                if vertical {
+                    let offset = index(x, y);
+                    rgba[offset..offset + 3].copy_from_slice(&result);
+                } else {
+                    tmp[y * width + x] = result;
+                }
+            }
+        }
+    }
 }
 
 fn apply_redactions_rgba(rgba: &mut [u8], w: u32, h: u32, recipe: &EditRecipe, src_ms: u64) {
@@ -395,6 +433,8 @@ fn apply_redactions_rgba(rgba: &mut [u8], w: u32, h: u32, recipe: &EditRecipe, s
                     rgba[i + 2] = 22;
                 }
             }
+        } else if red.mode != "mosaic" {
+            blur_region(rgba, w, [rx0, ry0, rx1, ry1]);
         } else {
             let block = 14u32;
             let mut by = ry0;
@@ -483,8 +523,14 @@ fn composite_cvcap_frame(
 
     let (fx, fy, zoom) = (pose.fx, pose.fy, pose.scale);
     let cursor = &pose.cursor;
-    let mut work_src = src_rgba.to_vec();
-    apply_redactions_rgba(&mut work_src, src_w, src_h, recipe, src_ms);
+    let mut work_src = std::borrow::Cow::Borrowed(src_rgba);
+    if recipe
+        .redactions
+        .iter()
+        .any(|r| r.start_ms <= src_ms && src_ms <= r.end_ms)
+    {
+        apply_redactions_rgba(work_src.to_mut(), src_w, src_h, recipe, src_ms);
+    }
 
     let view_w = src_w as f64 / zoom;
     let view_h = src_h as f64 / zoom;
@@ -632,13 +678,45 @@ fn pipe_frames(
         String::from_utf8_lossy(&buf).trim().to_owned()
     });
     let mut motion = Motion::new(recipe, reader.get_cursor_at(0));
+    let mut gpu = if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
+        None
+    } else {
+        crate::gpu::pipeline::Compositor::new((src_w, src_h), (out_w, out_h))
+            .map_err(|e| eprintln!("GPU disabled: {e}"))
+            .ok()
+    };
+    let mut previous = None;
+    let mut previous_end = 0;
     let result = (0..frame_count).try_for_each(|index| {
         let output_ms = index as f64 * 1000.0 / fps as f64;
         let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
         let src_ms = span.source_time_ms(output_ms);
         let raw = reader.get_frame_at(src_ms as u32)?;
         let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
-        let frame = composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
+        if span.src_start_ms > previous_end {
+            previous = None;
+        }
+        previous_end = span.src_end_ms;
+        let frame = match gpu.as_mut().map(|g| {
+            g.render(
+                &raw,
+                recipe,
+                &pose,
+                previous.as_ref().unwrap_or(&pose),
+                src_ms,
+                reader.events(),
+            )
+        }) {
+            Some(Ok(frame)) => frame,
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("GPU readback failed: {e}");
+                    gpu = None;
+                }
+                composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms)
+            }
+        };
+        previous = Some(pose);
         stdin.write_all(&frame).map_err(|e| e.to_string())
     });
     drop(stdin);
@@ -786,6 +864,24 @@ mod tests {
     use super::*;
     use cvcap::{CursorSample, CutEntry, CvcapWriter, CvcapWriterConfig, SpeedRamp, TileEncoding};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn cpu_gaussian_is_symmetric_and_scissored() {
+        let mut image: Vec<u8> = (0..10000)
+            .flat_map(|i| {
+                if i % 100 < 50 {
+                    [0u8, 0, 0, 255]
+                } else {
+                    [255u8; 4]
+                }
+            })
+            .collect();
+        blur_region(&mut image, 100, [25, 25, 75, 75]);
+        let pixel = |x: usize, y: usize| image[(100 * y + x) * 4];
+        assert_eq!(pixel(50, 24), 255);
+        assert!(pixel(49, 50) > 80 && pixel(49, 50) < 128);
+        assert_eq!(pixel(49, 50) + pixel(50, 50), 255);
+    }
 
     #[test]
     fn exports_cvcap_package_to_single_pass_mp4() {

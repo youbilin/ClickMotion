@@ -1,3 +1,4 @@
+import { blurRegion } from './blur.js';
 import { createMotionSampler } from './motion.js';
 import type { CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
 
@@ -44,16 +45,20 @@ function applyRedactionsToCanvas(
 ) {
   for (const red of recipe.redactions) {
     if (timeMs < red.startMs || timeMs > red.endMs) continue;
-    const rx = Math.round(red.x * w);
-    const ry = Math.round(red.y * h);
-    const rw = Math.max(4, Math.round(red.w * w));
-    const rh = Math.max(4, Math.round(red.h * h));
-
+    const rx = Math.max(0, Math.floor(red.x * w));
+    const ry = Math.max(0, Math.floor(red.y * h));
+    const rw = Math.min(w, Math.ceil((red.x + red.w) * w)) - rx;
+    const rh = Math.min(h, Math.ceil((red.y + red.h) * h)) - ry;
+    if (rw <= 0 || rh <= 0) continue;
     if (red.mode === 'solid') {
       ctx.fillStyle = '#0f1116';
       ctx.fillRect(rx, ry, rw, rh);
+    } else if (red.mode !== 'mosaic') {
+      const img = ctx.getImageData(rx, ry, rw, rh);
+      blurRegion(img.data, rw, rh);
+      ctx.putImageData(img, rx, ry);
     } else {
-      const block = red.mode === 'mosaic' ? 14 : 10;
+      const block = 14;
       const img = ctx.getImageData(rx, ry, rw, rh);
       const d = img.data;
       for (let by = 0; by < rh; by += block) {

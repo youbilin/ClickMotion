@@ -1,3 +1,4 @@
+import { blurRegion } from '../apps/capture-studio/ui/src/renderer/blur.js';
 import { createMotionSampler, framePoint, nextOutputStepMs } from '../apps/capture-studio/ui/src/renderer/motion.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,4 +56,14 @@ test('Magnified selections use source coordinates and playback consumes remainin
   assert.equal(nextOutputStepMs(recipe, 90, 35), 350);
   assert.equal(nextOutputStepMs(recipe, 90, 160), 450);
   assert.equal(nextOutputStepMs(recipe, 210, 235), 510);
+});
+
+test('Canvas Gaussian smooths edges symmetrically and preserves alpha', () => {
+  const pixels = new Uint8ClampedArray(100 * 4);
+  pixels.fill(255, 50 * 4);
+  blurRegion(pixels, 100, 1);
+  assert.ok(pixels[49 * 4] > 80 && pixels[49 * 4] < 128);
+  assert.equal(pixels[49 * 4] + pixels[50 * 4], 255);
+  assert.equal(pixels[49 * 4 + 3], 0);
+  assert.equal(pixels[50 * 4 + 3], 255);
 });

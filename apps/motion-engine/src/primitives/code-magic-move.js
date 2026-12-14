@@ -28,6 +28,21 @@ function layoutCodeStep(step) {
   const items = [];
   const lineH = 44;
   const charW = 15.2;
+  if (Array.isArray(step.tokens)) {
+    let start = 0;
+    let line = 0;
+    for (const { content, offset, color, key } of step.tokens) {
+      if (!content.trim()) continue;
+      while (line < lines.length - 1 && offset > start + lines[line].length) {
+        start += lines[line++].length + 1;
+      }
+      const prefix = lines[line].slice(0, offset - start);
+      const col = [...prefix].reduce((n, ch) => n + (ch.codePointAt(0) > 0x2fff ? 2 : 1), 0);
+      items.push({ key, text: content, color, line, x: col * charW, y: line * lineH });
+    }
+    return { items, lineCount: lines.length };
+  }
+  // V2 timelines may predate Node-side token compilation.
   lines.forEach((rawLine, lineIdx) => {
     const tokens = tokenizeLine(rawLine);
     let col = 0;
@@ -58,7 +73,7 @@ function matchTokensBetween(prevItems, nextItems) {
     let bestDist = Infinity;
     for (let i = 0; i < prevItems.length; i += 1) {
       if (usedPrev.has(i)) continue;
-      if (prevItems[i].text !== nextTok.text) continue;
+      if (prevItems[i].key !== nextTok.key) continue;
       const dist = Math.abs(prevItems[i].line - nextTok.line) * 40 + Math.abs(prevItems[i].x - nextTok.x) * 0.2;
       if (dist < bestDist) {
         bestDist = dist;
@@ -108,7 +123,7 @@ export async function mount(container, spec, ctx = {}) {
 
   const execBar = document.createElement('div');
   execBar.style.cssText = `
-    position: absolute; left: -18px; right: 0; height: 38px;
+    position: absolute; left: 0; right: 0; height: 38px;
     border-left: 3px solid ${palette.accent};
     background: ${palette.accentSoft};
     border-radius: 0 8px 8px 0;
@@ -152,6 +167,7 @@ export async function mount(container, spec, ctx = {}) {
       font-size: 25px; line-height: 36px; font-weight: 500;
       color: ${color}; opacity: ${opacity.toFixed(3)}; white-space: pre;
     `;
+    if (opacity <= 0.28) el.style.filter = 'blur(0.6px)';
     tokensLayer.appendChild(el);
   };
 
@@ -168,6 +184,14 @@ export async function mount(container, spec, ctx = {}) {
       const inTransition = Boolean(prev && sinceStep >= 0 && sinceStep < transMs);
       const u = inTransition ? easeInOutCubic(sinceStep / transMs) : 1;
 
+      const scroll = (s) => {
+        const line = s.step.activeLine || s.step.focusLines?.[0] || 1;
+        const height = stage.clientHeight;
+        return Math.max(0, Math.min((line - 0.5) * 44 - height / 2, s.lineCount * 44 - height));
+      };
+      const offset = inTransition ? lerp(scroll(prev), scroll(cur), u) : scroll(cur);
+      tokensLayer.style.transform = `translateY(${-offset}px)`;
+      stage.style.overflow = 'hidden';
       header.textContent = cur.step.title || '';
       tokensLayer.innerHTML = '';
 
@@ -180,26 +204,26 @@ export async function mount(container, spec, ctx = {}) {
         for (const m of diff.matched) {
           const x = lerp(m.from.x, m.to.x, u);
           const y = lerp(m.from.y, m.to.y, u);
-          const op = focusSet ? (focusSet.has(m.to.line + 1) ? 1 : 0.32) : 1;
-          renderSpan(m.to.text, x, y, tokenColor(m.to.kind), op);
+          const op = focusSet ? (focusSet.has(m.to.line + 1) ? 1 : 0.28) : 1;
+          renderSpan(m.to.text, x, y, m.to.color || tokenColor(m.to.kind), op);
         }
         for (const r of diff.removed) {
-          renderSpan(r.text, r.x, r.y, tokenColor(r.kind), (1 - u) * 0.7);
+          renderSpan(r.text, r.x, r.y, r.color || tokenColor(r.kind), (1 - u) * 0.7);
         }
         for (const a of diff.added) {
-          const op = (focusSet && !focusSet.has(a.line + 1) ? 0.32 : 1) * u;
-          renderSpan(a.text, a.x, a.y - (1 - u) * 8, tokenColor(a.kind), op);
+          const op = (focusSet && !focusSet.has(a.line + 1) ? 0.28 : 1) * u;
+          renderSpan(a.text, a.x, a.y - (1 - u) * 8, a.color || tokenColor(a.kind), op);
         }
       } else {
         for (const tok of cur.items) {
-          const op = focusSet ? (focusSet.has(tok.line + 1) ? 1 : 0.32) : 1;
-          renderSpan(tok.text, tok.x, tok.y, tokenColor(tok.kind), op);
+          const op = focusSet ? (focusSet.has(tok.line + 1) ? 1 : 0.28) : 1;
+          renderSpan(tok.text, tok.x, tok.y, tok.color || tokenColor(tok.kind), op);
         }
       }
 
       if (cur.step.activeLine) {
         execBar.style.display = 'block';
-        execBar.style.top = `${(cur.step.activeLine - 1) * 44 - 2}px`;
+        execBar.style.top = `${(cur.step.activeLine - 1) * 44 - 2 - offset}px`;
       } else {
         execBar.style.display = 'none';
       }

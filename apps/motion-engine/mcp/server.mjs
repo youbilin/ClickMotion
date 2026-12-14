@@ -6,6 +6,7 @@ import { buildChoreographyScript } from '../src/script/choreography.mjs';
 import { mineRepositoryEvidence } from '../src/script/evidence-mining.mjs';
 import { exportShotlistFromScript } from '../src/script/shotlist-exporter.mjs';
 import { captureWeb } from '../src/web-capture/index.mjs';
+import { compileCodeSteps } from '../src/render/compile-code.mjs';
 import { layoutCanvases } from '../src/render/canvas-layout.mjs';
 import { auditGeometry } from '../src/render/geometry-audit.mjs';
 import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
@@ -316,6 +317,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         fps: args.fps || 60,
       });
       await layoutCanvases(timeline);
+      await compileCodeSteps(timeline);
       const { geometryAudit, contactSheetPath } = await auditGeometry(timeline, wsDir, args);
       const timelinePath = path.join(wsDir, 'timeline.json');
       if (geometryAudit) timeline.geometryAudit = geometryAudit;

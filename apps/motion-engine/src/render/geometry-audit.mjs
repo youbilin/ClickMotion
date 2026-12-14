@@ -14,6 +14,8 @@ async function measureScene(atMs) {
     if (el.parentElement?.closest('[data-layout-id],.cm-node') || !el.textContent.trim()) continue;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) continue;
+    const viewport = el.closest('.cm-code-magic-move') && el.parentElement.parentElement.getBoundingClientRect();
+    if (viewport && (rect.top < viewport.top || rect.bottom > viewport.bottom)) continue;
     let visible = true;
     for (let parent = el; parent; parent = parent.parentElement) {
       if (+getComputedStyle(parent).opacity < 0.05) visible = false;

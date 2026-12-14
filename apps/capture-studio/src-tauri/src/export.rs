@@ -687,6 +687,7 @@ fn pipe_frames(
     };
     let mut previous = None;
     let mut previous_end = 0;
+    let mut text = crate::gpu::text_glyphon::Text::default();
     let result = (0..frame_count).try_for_each(|index| {
         let output_ms = index as f64 * 1000.0 / fps as f64;
         let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
@@ -713,7 +714,11 @@ fn pipe_frames(
                     eprintln!("GPU readback failed: {e}");
                     gpu = None;
                 }
-                composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms)
+                let mut frame =
+                    composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
+                let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
+                text.cpu(&mut frame, out_w, out_h, &layout);
+                frame
             }
         };
         previous = Some(pose);

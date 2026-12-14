@@ -150,6 +150,7 @@ export interface CvcapEvent {
     controlType?: string;
     bbox?: { x: number; y: number; w: number; h: number };
     isPassword?: boolean;
+    is_password?: boolean;
   };
 }
 

@@ -6,6 +6,7 @@ struct Scene {
     old_focus: vec2f, old_zoom: f32, sharp: f32,
     cursor: vec2f, size: f32, tilt: f32,
     shape: f32, down: f32, ripple: f32, pad: f32,
+    panels: array<vec4f,2>, opacity: vec4f,
 }
 @group(0) @binding(1) var<uniform> s: Scene;
 @group(0) @binding(2) var linear_sampler: sampler;
@@ -63,6 +64,18 @@ fn pointer(p: vec2f) -> f32 {
     return dist * sign;
 }
 
+fn backdrop(rgb: vec3f, pos: vec2f) -> vec4f {
+    var result = rgb;
+    for (var i = 0; i < 2; i++) {
+        let area = s.panels[i];
+        let r = area.w * 0.45;
+        let q = abs(pos - area.xy) - area.zw + r;
+        let edge = length(max(q, vec2f(0))) + min(0.0, max(q.x, q.y)) - r;
+        result = mix(result, vec3f(0.055,0.071,0.098), s.opacity[i]*clamp(0.5-edge,0.0,1.0));
+    }
+    return vec4f(result,1);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let p = position.xy - s.canvas * 0.5;
@@ -70,7 +83,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let unit = s.canvas.x / 1280;
     let shadow_d = max(0.0, card(p - vec2f(0, 14 * s.shadow * unit))) / (22 * unit);
     let bg = mix(s.top, s.bottom, position.y / s.canvas.y) * (1 - 0.7 * s.shadow * exp(-shadow_d*shadow_d));
-    if d >= 0.5 { return vec4f(bg, 1); }
+    if d >= 0.5 { return backdrop(bg, position.xy); }
     var color = camera(p / s.extent);
     if s.size > 0 {
         let rel = (p - (s.cursor - s.focus) * s.zoom * s.extent) / s.size;
@@ -87,5 +100,5 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
             color = mix(color, fill, 1 - smoothstep(-0.5,0.5,sd + 0.6*s.size));
         }
     }
-    return vec4f(mix(bg, color, clamp(0.5 - d, 0.0, 1.0)), 1);
+    return backdrop(mix(bg, color, clamp(0.5 - d, 0.0, 1.0)), position.xy);
 }

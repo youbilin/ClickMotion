@@ -337,6 +337,9 @@ where
                             cursor_y,
                             ..
                         } => {
+                            if !crate::uia::public_keyboard_focus() {
+                                continue;
+                            }
                             let (nx, ny) = if rect.contains_point(cursor_x, cursor_y) {
                                 rect.normalize_point(cursor_x, cursor_y)
                             } else {
@@ -349,12 +352,21 @@ where
                                 ny,
                                 keys: Some(keys),
                                 delta_y: None,
-                                target: None,
+                                target: Some(EventTarget {
+                                    name: String::new(),
+                                    control_type: "Control".into(),
+                                    bbox: None,
+                                    source: "uia-focus".into(),
+                                    is_password: false,
+                                }),
                             });
                         }
                         RawInputEvent::TypingBurst {
                             cursor_x, cursor_y, ..
                         } => {
+                            if !crate::uia::public_keyboard_focus() {
+                                continue;
+                            }
                             let (nx, ny) = if rect.contains_point(cursor_x, cursor_y) {
                                 rect.normalize_point(cursor_x, cursor_y)
                             } else {

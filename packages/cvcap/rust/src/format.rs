@@ -232,6 +232,7 @@ pub struct EventTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bbox: Option<NormRect>,
     pub source: String,
+    #[serde(alias = "is_password")]
     pub is_password: bool,
 }
 

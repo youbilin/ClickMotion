@@ -44,6 +44,7 @@ pub struct Compositor {
     sampler: Sampler,
     readback: Buffer,
     pitch: u32,
+    text: super::text_glyphon::Text,
 }
 
 impl Compositor {
@@ -104,6 +105,7 @@ impl Compositor {
             sampler,
             readback,
             pitch,
+            text: Default::default(),
         })
     }
 
@@ -271,9 +273,11 @@ impl Compositor {
         } else {
             0.0
         };
-        let ripple = events
+        let recent = events.partition_point(|e| e.t <= ms);
+        let ripple = events[..recent]
             .iter()
             .rev()
+            .take_while(|e| ms - e.t < 360)
             .find(|e| {
                 e.t <= ms
                     && ms - e.t < 360
@@ -281,6 +285,7 @@ impl Compositor {
                     && recipe.cursor.click_ripple
             })
             .map_or(-1.0, |e| (ms - e.t) as f64 / 360.0);
+        let layout = self.text.layout(recipe, events, ms, ow, oh);
         let params = [
             width,
             height,
@@ -312,6 +317,13 @@ impl Compositor {
             0.0,
         ]
         .map(|v| v as f32);
+        let params = [
+            &params[..],
+            &layout.boxes[0],
+            &layout.boxes[1],
+            &layout.opacity(),
+        ]
+        .concat();
         self.pass(
             &mut encoder,
             &self.source,
@@ -319,6 +331,13 @@ impl Compositor {
             bytemuck::cast_slice(&params),
             None,
         );
+        self.text.render(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &self.target,
+            &layout,
+        )?;
         encoder.copy_texture_to_buffer(
             self.target.as_image_copy(),
             TexelCopyBufferInfo {
@@ -408,6 +427,12 @@ mod tests {
             h: 0.5,
             mode: "blur".into(),
         });
+        recipe.captions.cues = vec![serde_json::json!({"word":"Test","startMs":0,"endMs":200})];
+        let captioned = render(&mut gpu, &recipe);
+        assert!(captioned
+            .chunks_exact(4)
+            .any(|p| p[0] > p[2].saturating_add(40)));
+        recipe.captions.cues.clear();
         let blur = render(&mut gpu, &recipe);
         let pixel = |x: usize, y: usize| (100 * y + x) * 4;
         assert!(blur[pixel(49, 50)] > 80 && blur[pixel(49, 50)] < 128);

@@ -1,6 +1,6 @@
 import { blurRegion } from './blur.js';
 import { createMotionSampler } from './motion.js';
-import type { CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
+import type { CvcapEvent, CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
 
 export interface CompositeFrameState {
   timeMs: number;
@@ -169,46 +169,50 @@ function drawVectorCursor(
   ctx.restore();
 }
 
-function drawCaptionOverlay(ctx: CanvasRenderingContext2D, w: number, h: number, recipe: EditRecipe, timeMs: number) {
-  const cues = recipe.captions?.cues || [];
-  if (!cues.length) return;
-  const active = cues.filter((c) => timeMs >= c.startMs - 1200 && timeMs <= c.endMs + 1200);
-  if (!active.length) return;
-  const lineText = active.map((c) => c.word).join(' ');
-  const style = recipe.captions?.style || 'cinema-subtitle';
-
-  ctx.save();
-  ctx.font = `600 ${Math.round(h * 0.042)}px "Segoe UI Variable", "PingFang SC", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const y = h * 0.89;
-
-  if (style === 'apple-glass') {
-    const metrics = ctx.measureText(lineText);
-    const boxW = Math.min(w * 0.88, metrics.width + 36);
-    const boxH = h * 0.075;
-    drawRoundedRectPath(ctx, (w - boxW) / 2, y - boxH / 2, boxW, boxH, 12);
-    ctx.fillStyle = 'rgba(19, 21, 26, 0.72)';
+function drawOverlays(ctx: CanvasRenderingContext2D, w: number, h: number, recipe: EditRecipe, timeMs: number, events: CvcapEvent[]) {
+  const active = recipe.captions.cues.filter((c) => c.word.trim() && timeMs >= c.startMs - 1200 && timeMs <= c.endMs + 1200
+    && !recipe.cuts.some((cut) => cut.startMs <= c.startMs && c.endMs <= cut.endMs));
+  const line = (words: Array<{ text: string; color: string }>, y: number, size: number, glass: boolean, align = 0, serif = false) => {
+    ctx.save();
+    const font = (px: number) => `600 ${px}px ${serif ? 'Georgia, serif' : '"Segoe UI Variable", sans-serif'}`;
+    ctx.font = font(size);
+    const measure = () => words.reduce((total, word) => total + ctx.measureText(word.text).width, 0);
+    size *= Math.min(1, w * 0.86 / Math.max(1, measure()));
+    ctx.font = font(size);
+    const width = measure();
+    let x = align === 0 ? (w - width) / 2 : align < 0 ? 0.06 * w : 0.94 * w - width;
+    const half = size * (glass ? 0.89 : 0.73);
+    const padding = size * (glass ? 0.5 : 0.25);
+    drawRoundedRectPath(ctx, x - padding, y - half, width + padding * 2, half * 2, half * 0.45);
+    ctx.fillStyle = glass ? 'rgba(14,18,25,0.78)' : 'rgba(14,18,25,0.6)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(lineText, w / 2, y);
-  } else if (style === 'minimal-outline') {
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.strokeText(lineText, w / 2, y);
-    ctx.fillStyle = '#fde047';
-    ctx.fillText(lineText, w / 2, y);
-  } else {
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = 'rgba(8, 12, 20, 0.9)';
-    ctx.strokeText(lineText, w / 2, y);
-    ctx.fillStyle = '#faf7f0';
-    ctx.fillText(lineText, w / 2, y);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const word of words) {
+      ctx.fillStyle = word.color;
+      ctx.fillText(word.text, x, y);
+      x += ctx.measureText(word.text).width;
+    }
+    ctx.restore();
+  };
+  if (active.length) {
+    line(active.map((c, i) => ({
+      text: (i ? ' ' : '') + c.word.trim(),
+      color: timeMs >= c.startMs && timeMs < c.endMs ? '#fde047' : c.emphasis ? '#7dd3fc' : '#faf8f5',
+    })), h * 0.89, h * 0.042, recipe.captions.style === 'apple-glass', 0, recipe.captions.style === 'editorial-serif');
   }
-  ctx.restore();
+  const hud = recipe.keystrokeHud;
+  if (hud?.enabled) {
+    const hold = Math.max(100, Math.min(10000, hud.durationMs ?? 1400));
+    const key = [...events].reverse().find((e) => e.kind === 'key' && timeMs - e.t < hold);
+    if (key?.keys?.length && key.target?.isPassword === false && !key.target.is_password) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (hold - (timeMs - key.t)) / 200);
+      const align = hud.position === 'bottom-left' ? -1 : hud.position === 'bottom-right' ? 1 : 0;
+      line([{ text: key.keys.join(' + '), color: '#fff' }], h * (active.length ? 0.775 : 0.89), h * 0.032, true, align);
+      ctx.restore();
+    }
+  }
 }
 
 export async function renderCvcapFrameToCanvas(
@@ -222,9 +226,11 @@ export async function renderCvcapFrameToCanvas(
   const request = Symbol();
   pending.set(canvas, request);
   timeMs = Math.max(0, Math.round(timeMs));
+  const lookback = Math.max(recipe.cursor.clickRipple ? 360 : 0,
+    recipe.keystrokeHud?.enabled ? Math.min(10000, recipe.keystrokeHud.durationMs ?? 1400) : 0);
   const [frame, events] = await Promise.all([
     reader.getFrameAt(timeMs),
-    recipe.cursor.clickRipple ? reader.getEvents({ startMs: Math.max(0, timeMs - 360), endMs: timeMs }) : [],
+    lookback ? reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [],
   ]);
   if (pending.get(canvas) !== request) return { timeMs, width: w, height: h, activeZoomId: null };
   let motion = motionCache.get(reader);
@@ -324,7 +330,7 @@ export async function renderCvcapFrameToCanvas(
   ctx.restore();
 
   // 5. Captions overlay
-  drawCaptionOverlay(ctx, w, h, recipe, timeMs);
+  drawOverlays(ctx, w, h, recipe, timeMs, events);
 
   return { timeMs, width: w, height: h, activeZoomId: zoom.activeId };
 }

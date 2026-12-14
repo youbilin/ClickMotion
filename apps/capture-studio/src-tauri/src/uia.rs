@@ -277,8 +277,7 @@ mod win_uia {
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
 
     struct UiaRequest {
-        px: i32,
-        py: i32,
+        point: Option<POINT>,
         reply: Sender<Option<UiaElementInfo>>,
     }
 
@@ -326,7 +325,15 @@ mod win_uia {
 
                 while let Ok(req) = rx.recv() {
                     let result = automation.as_ref().and_then(|uia| {
-                        let el = uia.ElementFromPoint(POINT { x: req.px, y: req.py }).ok()?;
+                        let el = match req.point {
+                            Some(point) => uia.ElementFromPoint(point).ok()?,
+                            None => {
+                                let focused = uia.GetFocusedElement().ok()?;
+                                // Do not fetch text or names when checking shortcut eligibility.
+                                let is_password = focused.CurrentIsPassword().ok()?.as_bool();
+                                return Some(UiaElementInfo { is_password, ..Default::default() });
+                            }
+                        };
                         Some(read_uia_element_info(&el))
                     });
                     let _ = req.reply.send(result);
@@ -341,11 +348,18 @@ mod win_uia {
     }
 
     pub fn query_element_at_point(px: i32, py: i32) -> Option<UiaElementInfo> {
+        query(Some(POINT { x: px, y: py }))
+    }
+
+    pub fn public_keyboard_focus() -> bool {
+        query(None).is_some_and(|info| !info.is_password)
+    }
+
+    fn query(point: Option<POINT>) -> Option<UiaElementInfo> {
         let tx = UIA_TX.get_or_init(spawn_uia_worker);
         let (reply_tx, reply_rx) = bounded(1);
         tx.try_send(UiaRequest {
-            px,
-            py,
+            point,
             reply: reply_tx,
         })
         .ok()?;
@@ -362,3 +376,9 @@ pub fn query_element_at_point(px: i32, py: i32) -> Option<UiaElementInfo> {
 pub fn query_element_at_point(_px: i32, _py: i32) -> Option<UiaElementInfo> {
     None
 }
+
+#[cfg(target_os = "windows")]
+pub use win_uia::public_keyboard_focus;
+
+#[cfg(not(target_os = "windows"))]
+pub fn public_keyboard_focus() -> bool { false }

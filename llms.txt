@@ -6,6 +6,9 @@ ClickVideo V2 consists of 3 isolated units:
 - `apps/motion-engine`: ClickMotion narrative video engine & 6-tool MCP server (`apps/motion-engine/mcp/server.mjs`, shimmed at `mcp/server.mjs`).
 
 Canonical Specs:
+- docs/v3/README.md
+- docs/v3/CLICKMOTION_V3_SPEC.md
+- docs/v3/CLICKMOTION_M2_PROGRESS.md
 - docs/v2/README.md
 - docs/v2/CVCAP_PROTOCOL.md
 - docs/v2/CLICKCAPTURE_SPEC.md
@@ -13,6 +16,7 @@ Canonical Specs:
 - docs/MCP.md
 - docs/ARCHITECTURE.md
 - docs/USAGE.md
+- skills/clickmotion-v3/SKILL.md
 - skills/clickmotion-v2/SKILL.md
 - skills/clickcapture-shotlist/SKILL.md
 

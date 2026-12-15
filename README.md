@@ -18,6 +18,8 @@ ClickMotion renders up to eight shots at once, capped by the detected physical c
 
 ## V3 composition and audio
 
+- The [ClickMotion V3 skill](skills/clickmotion-v3/SKILL.md) includes [a seven-shot example](skills/clickmotion-v3/references/primitives.md) and [voice and audio settings](skills/clickmotion-v3/references/voice-and-audio.md) for Bailian, self-hosted Qwen and compatible speech endpoints.
+- Match a canvas node's `sharedId` to a code token in `props.sharedTokens` or a statement's `props.sharedId` for a continuous transition. Set `carryOver.transitionMs` on the incoming shot. In `compose_scenes`, optional `filmGrain: 0.025` textures dark generated backgrounds.
 - `compose_scenes` lays out continuous canvases with missing coordinates using optional ELK, with a built-in `linear-spine` fallback. Existing explicit coordinates work unchanged. Use `cameraSteps` for `fitAll`, `focusNodeId` or `focusGroupId`. Automatic zoom keeps the graph in frame.
 - Check `geometryAudit.errors` and `geometryAudit.warnings` after composition. Correct overlaps, clipping and caption collisions before rendering. Passing compositions produce `contact-sheet.png`. Set `generateContactSheet` explicitly to request or suppress the sheet. For legacy workflows, `skipGeometryAudit: true` skips the browser check.
 - Code steps use precompiled Shiki tokens. Set `props.lang` on `code-magic-move` to choose the language.
@@ -33,8 +35,8 @@ click-demo-ext/
 ├── apps/capture-studio/   # ClickCapture Tauri v2 desktop app + overlays + React/Canvas2D editor
 ├── apps/motion-engine/    # ClickMotion depth-first script engine, 7 primitives, renderer, 6-tool MCP
 ├── mcp/server.mjs         # Compatibility MCP shim delegating to apps/motion-engine/mcp/server.mjs
-├── skills/                # V2 Agent Skills (clickmotion-v2, clickcapture-shotlist)
-└── docs/v2/               # Canonical V2 architecture & protocol specifications
+├── skills/                # clickmotion-v3, clickmotion-v2, clickcapture-shotlist
+└── docs/                  # V2 specifications and V3 plans and verification records
 ```
 
 ## Quick Start
@@ -58,8 +60,8 @@ npm run check:rust:capture
 npm run motion:doctor
 npm test
 
-# Install V2 Agent Skills & generate MCP client config (DeepSeek / Claude / Codex / Gemini)
-npm run install:skills -- --targets deepseek,agents --prune-legacy
+# Install Agent Skills & generate MCP client config (DeepSeek / Claude / Codex / Gemini)
+npm run install:skills -- --targets deepseek,agents
 npm run mcp:config
 ```
 

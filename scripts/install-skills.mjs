@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Cross-Agent & DeepSeek Harness Skill Installer + MCP Config Generator for ClickVideo V2.
+ * Cross-Agent & DeepSeek Harness Skill Installer + MCP Config Generator for ClickVideo.
  *
- * Installs the V2 Agent Skills (`clickmotion-v2`, `clickcapture-shotlist`) into:
+ * Installs the ClickMotion V3, V2 and ClickCapture shotlist skills into:
  *   - ~/.deepseek/skills
  *   - ~/.agents/skills
  *   - ~/.claude/skills
@@ -33,6 +33,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_ROOT = join(ROOT, 'skills');
 
 export const SKILL_NAMES = Object.freeze([
+  'clickmotion-v3',
   'clickmotion-v2',
   'clickcapture-shotlist',
 ]);
@@ -206,7 +207,7 @@ function collectFlagValues(args, flagName) {
 }
 
 function printHelp() {
-  console.log(`ClickVideo V2 Skills & MCP Config Installer
+  console.log(`ClickVideo Skills & MCP Config Installer
 
 Usage:
   node scripts/install-skills.mjs [options]
@@ -217,7 +218,7 @@ Options:
   --prune-legacy        Remove old V1/V12 skills (${LEGACY_V1_SKILL_NAMES.join(', ')})
   --link                Use directory junctions/symlinks instead of copying files
   --dry-run             Preview changes without writing or deleting files
-  --mcp-config          Print ClickMotion V2 MCP JSON config and exit
+  --mcp-config          Print ClickMotion MCP JSON config and exit
   --server-name <name>  Override MCP server key (default: clickmotion)
   --help                Show this help message
 `);
@@ -252,7 +253,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   ].join(', ') || 'none';
 
   console.log(
-    `${dryRun ? '[DRY RUN] ' : ''}Installed ${result.installed.length} V2 skill entries across: ${targetSummary}`,
+    `${dryRun ? '[DRY RUN] ' : ''}Installed ${result.installed.length} skill entries across: ${targetSummary}`,
   );
   for (const item of result.installed) {
     console.log(`  [${item.target}] ${item.skill} -> ${item.dest} (${item.mode})`);

@@ -1,5 +1,13 @@
 # ClickMotion M2-2 开发与验证记录
 
+## V3 编排技能
+
+[主指南](../../skills/clickmotion-v3/SKILL.md) 按任务选择六个工具，涵盖证据、五段论证、几何检查与导出排错。[七原语示例](../../skills/clickmotion-v3/references/primitives.md) 包含 ELK、共享节点到代码词元的桥接、基准图和时序泳道。[配音与音频](../../skills/clickmotion-v3/references/voice-and-audio.md) 覆盖百炼、自部署 Qwen、通用接口、整段录音、词级对齐及母带设置。
+
+- `node scripts/install-skills.mjs --dry-run --targets agents` 可预览安装计划。默认安装包含 `clickmotion-v3`、`clickmotion-v2` 与 `clickcapture-shotlist`。保留现有安装元数据格式。
+- 静态检查要求主指南少于 250 行、两个参考文件存在且可从主指南访问。运行 `node --test --test-concurrency=1 tests/v2-skills-installer.test.mjs tests/v3-skill-examples.test.mjs` 可验证安装和示例。
+- 回归用临时目录安装，读取已安装指南中的 JSON，依次调用全部六个工具，生成七镜时间轴、几何报告、联系表和 720p 低帧率预览，核对实际视频帧数和 AAC 音轨。录制位使用本地示例网页生成的 .cvcap，配音使用离线测试音，示意图中的数值仅供演示。未改动用户本机技能目录。
+
 ## 暗色背景颗粒和光晕
 
 在 `compose_scenes` 传入 `filmGrain: 0.025`，或执行 `node apps/motion-engine/src/cli.mjs compose --workspaceDir .clickmotion-workspace --filmGrain 0.025`。数值为不透明度，范围 0–0.03，建议 0.02–0.03。省略或设为 0 时关闭两种效果，保留旧时间轴画面。

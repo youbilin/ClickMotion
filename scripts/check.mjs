@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { disallowedMedia, mediaNoticesErrors, sameNames } from './capture-compliance.mjs';
+import { SKILL_NAMES } from './install-skills.mjs';
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'dist-web', '.tmp']);
@@ -205,15 +206,25 @@ for (const doc of requiredDocs) {
 }
 console.log(`✔ V2 documentation set complete (${requiredDocs.length} files)`);
 
-// 8. Required V2 Agent Skills & valid YAML frontmatter
-const requiredSkills = ['clickmotion-v2', 'clickcapture-shotlist'];
-for (const skillName of requiredSkills) {
+// 8. The shipped skills and the installer must agree.
+if (!sameNames(SKILL_NAMES, ['clickmotion-v3', 'clickmotion-v2', 'clickcapture-shotlist'])) {
+  errors.push('Installer must include ClickMotion V3, V2 and ClickCapture shotlist skills.');
+}
+for (const skillName of SKILL_NAMES) {
   const skillFile = path.join(ROOT, 'skills', skillName, 'SKILL.md');
   if (!fs.existsSync(skillFile)) {
-    errors.push(`Missing required V2 skill file: skills/${skillName}/SKILL.md`);
+    errors.push(`Missing required skill file: skills/${skillName}/SKILL.md`);
     continue;
   }
   const skillText = fs.readFileSync(skillFile, 'utf8');
+  if (skillName === 'clickmotion-v3') {
+    if (skillText.trimEnd().split('\n').length >= 250) errors.push('Keep the ClickMotion V3 router below 250 lines.');
+    for (const ref of ['references/primitives.md', 'references/voice-and-audio.md']) {
+      if (!skillText.includes('](' + ref + ')') || !fs.existsSync(path.join(path.dirname(skillFile), ref))) {
+        errors.push('Missing ClickMotion V3 reference or link: ' + ref);
+      }
+    }
+  }
   const fmMatch = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fmMatch) {
     errors.push(`Skill skills/${skillName}/SKILL.md is missing YAML frontmatter (--- ... ---).`);
@@ -229,7 +240,7 @@ for (const skillName of requiredSkills) {
     errors.push(`Skill skills/${skillName}/SKILL.md frontmatter requires a non-empty "description".`);
   }
 }
-console.log(`✔ V2 Agent Skills verified (${requiredSkills.length} skills)`);
+console.log(`✔ Agent Skills verified (${SKILL_NAMES.length} skills)`);
 
 if (errors.length > 0) {
   console.error('\n✖ V2 repository check failed:\n- ' + errors.join('\n- '));

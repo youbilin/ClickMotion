@@ -1,0 +1,32 @@
+---
+name: clickmotion-v3
+description: Author or revise ClickMotion V3 technical explainers with the six ClickMotion tools, from source evidence and capture plans to narrated, geometry-checked video. Use for ClickMotion storyboards, scene repair, voice alignment and exports.
+---
+
+# ClickMotion V3
+
+Use one `workspaceDir` per production. Reuse existing verified inputs and resume at the earliest affected step. The CLI mirrors MCP via `node apps/motion-engine/src/cli.mjs <command> --input args.json` from the repository root. Use JSON for arrays, nested objects and booleans. Run `doctor` to check local media tools and Chromium.
+
+## Choose the next operation
+
+1. **Write** with `research_and_script` (CLI `research`). Read the relevant source. Supply `topic`, a concrete `nonObviousInsight` of at least 12 characters, at least two `hardProofs` and one explicit cost in `tradeOffs`. Each proof needs a `claim` and a verifiable `filePath`, `symbol`, `command`, `metricValue` or `beforeAfter`. Verify statements independently. The gate checks their shape.
+   - Fill all five strings in `beats` in order, `concreteStakes`, `mentalModel`, `causalMechanism`, `proofInAction` and `sharpBoundary`. Open on the cost, remove stock phrases and explain niche acronyms on first use.
+   - Build `segments` using [the seven primitives](references/primitives.md). Choose stable unique IDs. Link every shot after the first to its immediate predecessor with `carryOver`. Keep foreground content above 82% of frame height. Show the code, trace, topology, data or application directly. Avoid slide decks and decorative card grids.
+2. **Collect the evidence needed by the shots.** For desktop actions use `export_shotlist` (CLI `shotlist`) and hand off the returned `deepLink` to the human recorder. Check for actual completed .cvcap packages before export. For web shots use `capture_web` (CLI `capture-web`) with `url` or `html`, `shotId` and any target `selectors`. Preserve its returned object under `webCaptures[shotId]` when composing. Review captures for sensitive content.
+3. **Time narration** with `voice_and_captions` (CLI `voice`) when audio is requested. Read [voice and audio](references/voice-and-audio.md) for provider selection, retakes, timing and loudness. Check the returned provider and alignment fallbacks. Rebuild voice after narration edits. The voice pass updates `script.json`. Keep visual edits in the timed script and avoid stale voice manifests.
+4. **Compose and inspect** with `compose_scenes` (CLI `compose`). Provide bindings and the final `aspectRatio`, `resolution` and `fps`. Choose `obsidian-amber`, `graphite-mint`, `cobalt-ink` or `editorial-paper` as `palette`. Optional `filmGrain: 0.025` adds texture and a moving glow to dark generated backgrounds. Zero disables it. Maximum 0.03.
+   - For topology start with `layout: {"engine":"elk","direction":"RIGHT"}` and `cameraSteps: [{"atMs":0,"fitAll":true}]`. Prefer semantic focus to guessed screen coordinates. Inspect `geometryAudit`, fix the script, compose again and review `contact-sheet.png`. A skipped audit is unverified.
+5. **Export** with `render_master` (CLI `render`). Start with `mode: "preview"` for review, then use `master` at the audited settings. Check the MP4, `captions.srt` and `review.html`. Keep the video alongside the review page. Inspect transition frames and caption timing at full size.
+   - The default driver tries CDP, then retries the complete plan with seek. For diagnosis set `CLICKMOTION_FRAME_DRIVER=seek` or `cdp` in the server environment. Report the actual `frameDriver` and any `frameDriverFallback`. Keep `segmentCache` on for revisions. Changes to a preceding shot can invalidate its neighbor's transition. `renderQuality: "lossless"` selects PNG frame transport. Output remains H.264/AAC.
+
+## Repair by segment and time
+
+| Finding | Edit before composing again |
+|---|---|
+| OVERLAP | Separate nodes with layout spacing, stagger reveals, or uncross paired shared elements at transition midpoint. |
+| OUT_OF_BOUNDS | Increase fit padding or decrease camera zoom. Recheck the target aspect ratio. |
+| CAPTION_SAFE_ZONE_OVERLAP | Reframe above the caption band. Inspect the active cue at the reported millisecond. |
+| SMALL_TEXT | Shorten labels or focus a smaller group. |
+| STATIC_FRAME | Shorten the hold or reveal information progressively. |
+| Missing bridge | Verify adjacent unique IDs, a visible matching token, nonzero transition duration and an incoming node visible from time zero. |
+| Stale media | Verify shot IDs, bindings, workspace and the voice manifest. Recompose before rendering. |

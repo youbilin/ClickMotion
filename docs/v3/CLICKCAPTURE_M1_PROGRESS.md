@@ -67,8 +67,53 @@ node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- real_a
 
 两种模型均返回单调的词级时间戳。该样本只用于回归和计时，尚未测量自然长录音和噪声下的字错率。浏览器交互使用模拟桌面接口验证下载失败重试、转写期间切换样式、点字恢复和剪辑撤销重做。
 
+## M1-3 Windows x64 分发
+
+工作流 `.github/workflows/release.yml` 支持从 Actions 手动构建。默认 `sign=false`，仅生成测试制品。它不会创建版本标签或 GitHub Release。
+
+1. Ubuntu 24.04 按 [第三方声明](../../apps/capture-studio/src-tauri/THIRD_PARTY_NOTICES.md) 校验 5 个上游归档。构建 FFmpeg 8.1.2、OpenH264 2.6.0 和 oneVPL 2.17.0 共享库。驱动由 Windows 主机提供。构建脚本、输入归档和对应 SHA-256 进入 `clickcapture-media-source`。正式发布时应把这份源码和声明与安装包一同长期提供，Actions 临时制品会过期。
+2. Windows 下载 `clickcapture-media-win64`，校验文件集合、哈希、构建选项和编码器，实际写出 1080p H.264/AAC 文件。Rust 测试强制使用这套程序和 OpenH264。语音库继续单独校验并部署在主程序旁边。
+3. Tauri 基础配置保留本地开发流程。发布时叠加 `tauri.release.conf.json`，把可替换的媒体组件放进 `resources/bin`。用同一个 release 主程序分别打包，要求增加媒体组件后的差值小于 15,000,000 字节。此比较两边均含语音库和许可证，均不含按需下载的模型。
+4. Windows 托管运行器静默安装，逐项检查语音库、许可证和媒体清单，移除 PATH 中的外部媒体工具，再从安装目录运行应用冒烟测试并卸载。仅通过这些检查后才上传 `clickcapture-windows-nsis-unsigned`。
+
+### Windows 安装包验收
+
+[运行 49440766092](https://github.com/youbilin/click-demo-ext/actions/runs/49440766092) 在提交 `26e4425` 上完成源码构建、Windows Rust 测试（27 通过、3 手动测试跳过）、安装、独立导出和卸载。安装包未签名，未创建正式 Release。
+
+| 测量项 | 字节数 |
+| --- | ---: |
+| 基础 NSIS | 9,107,273 |
+| 含媒体组件的 NSIS | 11,850,793 |
+| 增量 | 2,743,520 |
+
+`ClickCapture_2.0.0_x64-setup.exe` 的 SHA-256 为 `1a18393f6b95381472968efaa5299a2d22acee18ffcc8ef5d80dc5215ee8ff37`。
+
+### 复现媒体测试
+
+从同一次工作流下载 `clickcapture-media-win64`，解压至空的 `apps/capture-studio/src-tauri/resources/bin/`。也可在配备 MinGW-w64 win32 线程模型交叉编译器、GCC、CMake、make、NASM、pkg-config、curl、xz 和 zstd 的 Ubuntu 24.04 上运行 `bash scripts/build-capture-media.sh`，复制 `.tmp/capture-media/bin/` 内容。
+
+```powershell
+node scripts/verify-capture-media.mjs
+$bin = (Resolve-Path apps/capture-studio/src-tauri/resources/bin).Path
+$env:CLICKVIDEO_FFMPEG_PATH = "$bin/ffmpeg.exe"
+$env:Path = "$bin;$env:Path"
+$env:CLICKCAPTURE_ENCODER = "libopenh264"
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- --nocapture
+npm run smoke:capture -- --skip-registry
+```
+
+Windows 默认 `auto` 依次试写 NVENC、QSV、AMF、OpenH264。试写采用目标尺寸、帧率和像素转换，单次超时 8 秒。指定硬件编码器时先试该项，失败后尝试 OpenH264。仅调试构建可使用本机 `libx264`。软件路径采用 Constrained Baseline 和码率模式，1080p 目标 12 Mbit/s，4K 目标 35 Mbit/s。
+
+本机调试构建实测 NVENC、QSV 和 OpenH264 都能各写出 5 帧 3840×2160、60 fps 的 MP4。自动模式下 1 秒合成工程用时 4.37 秒，FFprobe 读出 60 帧。强制 OpenH264 后，两处闪块与提示音的绝对偏差在 Signalsmith 路径为 20 和 4 毫秒，在 FFmpeg 备用路径为 48 和 6 毫秒。尚未实测 AMD 显卡。
+
+### 签名和发布准备
+
+- SignPath Foundation 需完成项目审核、GitHub 集成、默认制品配置和签名策略。核对 NSIS 中主程序及第三方 DLL 的签名范围。将提交凭据存入 GitHub Secret `SIGNPATH_API_TOKEN`。仓库变量使用 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG` 和 `SIGNPATH_SIGNING_POLICY_SLUG`。
+- 推送 `v*` 标签或手动选择 `sign=true` 会提交未签名制品。缺少凭据、签名失败、时间戳缺失或安装包 Authenticode 无效时，不能产生 `clickcapture-windows-nsis-signed`。目前尚未完成外部审核及真实签名验证。签名后还需在干净虚拟机上复验内部文件及安装、卸载流程。
+- Azure Artifact Signing 作为后续备选。申请前确认主体资格和区域，准备主体证明、可验证的联系方式和订阅，完成身份验证并创建公信证书配置。记录同一区域的 `endpoint`、`signing-account-name`、`certificate-profile-name`。为受保护的发布环境配置 GitHub OIDC 联合身份，将签名权限限制在目标证书配置。当前未创建 Azure 资源或启用付费服务。
+
 ## 后续验证
 
 - GPU 仍需上传解码后的 RGBA 并回读帧数据。D3D11 共享纹理零拷贝、完整人像分割和长素材吞吐量尚未验收。
 - M1-2 仍需验证其他音频格式、繁体中文转换和纯英文轻量模型。国内镜像及安装后的桌面端全流程还需独立验证。
-- M1-3 仍需完成可分发的编码器、第三方授权材料、安装包验证与签名流程。
+- M1-3 仍需完成可信签名实测及正式发布前的第三方许可和专利复核。

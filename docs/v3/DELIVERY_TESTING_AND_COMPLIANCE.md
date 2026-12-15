@@ -31,14 +31,14 @@ V2 阶段 `apps/capture-studio` 依赖用户本机提前安装 `ffmpeg.exe` 且�
 
 ### 2.1 方案 A：LGPLv2.1 动态 FFmpeg 侧载（通用兼容 + GIF + FFV1 全覆盖）
 
-- **构建配方**：直接选用 **`serversideup/ffmpeg-lgpl-builds`** 公开 LGPL 构建配方：
+- **M1-3 实装**：`scripts/build-capture-media.sh` 按 `THIRD_PARTY_NOTICES.md` 校验源码，交叉编译 Windows x64 动态库。参考项目 `serversideup/ffmpeg-lgpl-builds` 的 `v8.1.2-27` Windows 预编译包使用 `--enable-static --disable-shared`，不能直接用于此方案。这里采用 `--enable-shared --disable-static` 以及下列开关。
   `--disable-gpl --disable-nonfree --disable-version3 --disable-autodetect`
 - **开启的合法免费/BSD/MIT 编码器**：
-  - 硬件编码：`h264_nvenc`（NVIDIA）、`h264_qsv` + `libvpl-2.dll`（Intel QuickSync）、`h264_amf`（AMD AMF）；
+  - 硬件编码包括 `h264_nvenc`（NVIDIA）、`h264_qsv` + `libvpl.dll`（Intel QuickSync）、`h264_amf`（AMD AMF）。
   - 软编码兜底：`libopenh264`（Cisco **BSD-2-Clause** 开源 H.264 编码器，替代 GPL `libx264`）；
   - 无损兜底与音频：`ffv1`（LGPL 原生）、`aac`（FFmpeg 原生 LGPL AAC 编码器）、`gif` / `palettegen`。
 - **`libopenh264` 导出参数适配（关键工程细节）**：
-  - `libopenh264` **不支持 `-crf` 质量模式** 且仅支持 **Baseline Profile**（高动态下压缩效率弱于 `libx264`）。
+  - 随包的 `libopenh264` 使用 `constrained_baseline` 和码率控制。FFmpeg 8.1.2 实测拒绝 `-profile:v baseline`，可用 `ffmpeg -h encoder=libopenh264` 核对支持的名称。
   - 因此在 `apps/capture-studio/src-tauri/src/export.rs` 的参数生成器中必须按编码器分支处理：
     ```rust
     match encoder {
@@ -47,16 +47,17 @@ V2 阶段 `apps/capture-studio` 依赖用户本机提前安装 `ffmpeg.exe` 且�
         "h264_amf"   => args.extend(["-c:v", "h264_amf", "-quality", "quality", "-qp_i", "18", "-qp_p", "18"]),
         "libopenh264" => args.extend([
             "-c:v", "libopenh264",
-            "-profile:v", "baseline",
+            "-profile:v", "constrained_baseline", "-rc_mode", "bitrate",
             "-b:v", target_bitrate_arg, // 如 1080p -> "12M", 4K -> "35M"
             "-maxrate", max_bitrate_arg,
             "-bufsize", buf_size_arg,
         ]),
-        _ => args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]), // 仅本机开发调试启用
+        "libx264" if cfg!(debug_assertions) => args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]),
+        _ => return Err("No working H.264 encoder".into()),
     }
     ```
 - **履行 LGPL §6 义务清单**：
-  1. 以动态共享库（`avcodec-*.dll`、`avformat-*.dll`、`avutil-*.dll`、`swresample-*.dll`、`openh264-*.dll` + `ffmpeg.exe`）形式随包放置在 `resources/bin/`，确保最终用户可自行替换底层 LGPL DLL；
+  1. 以动态共享库（`avcodec-*.dll`、`avformat-*.dll`、`avutil-*.dll`、`swresample-*.dll`、`libopenh264.dll` + `ffmpeg.exe`）形式随包放置在 `resources/bin/`，确保最终用户可自行替换底层 LGPL DLL；
   2. 在 ClickCapture 设置/关于页与 NSIS 安装向导 EULA 明确展示 FFmpeg LGPLv2.1 授权声明；
   3. 在 GitHub Release 附带与该构建完全一致的 FFmpeg 源码归档下载链接及对应 `SHA-256` 校验值。
 

@@ -30,6 +30,8 @@ Entrypoint:
 | `compose_scenes` | Binds captures and timed narration, lays out graphs and code, checks geometry and prepares shared elements and optional `filmGrain` | `timeline.json`, `geometryAudit` and optional `contact-sheet.png` |
 | `render_master` | Captures cached segments or a single stream using CDP or seek, mixes audio and exports H.264/AAC | `master.mp4` (or `preview.mp4`), `captions.srt`, `review.html` |
 
+For `render_master`, optional `maxWorkers` (integer 1–8, default 8) caps simultaneous shots. The result includes the actual `concurrency` and a `workerPlan` with the physical core count, available bytes at scheduling time, estimated bytes per worker and the memory-based limit. At least one worker is used when rendering is needed. A fully cached job starts none.
+
 ## Agent Skills & DeepSeek Harness Configuration
 
 1. **Print ready-to-paste MCP client JSON** (outputs exact absolute path to `mcp/server.mjs`):

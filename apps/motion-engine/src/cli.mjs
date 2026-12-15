@@ -67,6 +67,7 @@ async function main() {
   }
 
   const inputJson = flags.input ? JSON.parse(fs.readFileSync(path.resolve(flags.input), 'utf8')) : flags;
+  if (cmd === 'render' && typeof inputJson.maxWorkers === 'string') inputJson.maxWorkers = Number(inputJson.maxWorkers);
   const toolMap = {
     research: 'research_and_script',
     shotlist: 'export_shotlist',

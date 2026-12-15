@@ -1,4 +1,4 @@
-import { launchBrowser } from './browser.mjs';
+import { isGpuRenderEnabled, launchBrowser } from './browser.mjs';
 
 const BEGIN_FRAME_ARGS = [
   '--deterministic-mode',
@@ -13,7 +13,10 @@ export class FrameDriverError extends Error {}
 export async function launchFrameBrowser(driver) {
   if (driver === 'seek') return launchBrowser();
   try {
-    return await launchBrowser({ headlessShell: true, args: BEGIN_FRAME_ARGS });
+    // Keep software renders on the CPU compositor. SwiftShader compositing
+    // can round text blends differently depending on a worker's earlier shots.
+    const args = isGpuRenderEnabled() ? BEGIN_FRAME_ARGS : [...BEGIN_FRAME_ARGS, '--disable-gpu-compositing'];
+    return await launchBrowser({ headlessShell: true, args });
   } catch (cause) {
     throw new FrameDriverError('Unable to launch Playwright Chrome Headless Shell. ' + cause.message, { cause });
   }

@@ -10,8 +10,10 @@ Two decoupled products connected by one open lossless desktop capture protocol (
 
 ## V3 rendering controls
 
-ClickMotion renders up to eight shots at once, capped by the detected physical core count. It stores silent H.264 segments and their checksums under the workspace's `.clickmotion-cache/`. Deleting this directory forces a fresh render. Every run rebuilds the audio mix and final MP4. The result reports `cache.hits`, `cache.misses` and `concurrency`.
+ClickMotion renders up to eight shots at once, subject to physical cores and estimated available memory. It stores silent H.264 segments and their checksums under the workspace's `.clickmotion-cache/`. Deleting this directory forces a fresh render. Every run rebuilds the audio mix and final MP4. The result reports `cache.hits`, `cache.misses`, `concurrency` and `workerPlan`.
 
+- Pass `maxWorkers: 2` to `render_master` or `--maxWorkers 2` to the render CLI to reduce parallelism. A full cache hit needs zero workers.
+- Run `node scripts/benchmark-motion.mjs --smoke` for a local export check. See the [render benchmark](docs/v3/CLICKMOTION_M2_PROGRESS.md) for the comparison matrix and longer runs.
 - Set `CLICKMOTION_SEG_CACHE=0` or pass `segmentCache: false` to `render_master` for single-pass export.
 - Set `renderQuality: "lossless"` on a segment or render request for PNG frame transport instead of JPEG quality 95. Final delivery remains H.264/AAC.
 - Hardware encoding is probed automatically. Use `CLICKMOTION_HW_ENCODER=0` or `CLICKCAPTURE_ENCODER=libx264` to select a local software encoder.

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CdpBeginFrameDriver, FrameDriverError, launchFrameBrowser, PlaywrightSeekDriver, withFrameDriver,
@@ -13,13 +14,36 @@ import { transitionDuration } from './carry-over.js';
 
 const audioArgs = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'];
 
+export function validateMaxWorkers(maxWorkers = 8) {
+  if (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 8) {
+    throw new Error('maxWorkers must be an integer from 1 to 8.');
+  }
+}
+
+export function workerPlan({ width, height }, missing, maxWorkers = 8, {
+  cores = physicalCpuCount(), availableBytes = process.availableMemory?.() ?? os.freemem(),
+} = {}) {
+  validateMaxWorkers(maxWorkers);
+  const mib = 2 ** 20;
+  // Allow for a browser per CDP worker plus compositor, conversion, encoder
+  // lookahead and reference frames. This is a startup estimate, not a hard cap.
+  const bytesPerWorker = 256 * mib + 80 * width * height * 4;
+  const memoryLimit = Math.max(1, Math.floor((availableBytes - 512 * mib) / bytesPerWorker));
+  const concurrency = Math.min(missing, cores, maxWorkers, memoryLimit);
+  // A single 4K cache miss must not give x264 every core on a large host.
+  const threadLimit = width * height >= 3840 * 2160 ? 4 : cores;
+  const threadsPerWorker = concurrency ? Math.min(threadLimit, Math.floor(cores / concurrency)) : 0;
+  return { concurrency, maxWorkers, cores, memoryLimit, availableBytes, bytesPerWorker, threadsPerWorker };
+}
+
 async function encodeFrames(driver, job, options, output) {
   const { timeline, ffmpeg, signal, encoder, audioPath, cached, threads, tick, crf, preset, lossless } = options;
   const { fps } = timeline;
   const png = lossless || job.segment?.renderQuality === 'lossless' || job.segment?.props?.renderQuality === 'lossless';
   const screenshot = png ? { format: 'png' } : { format: 'jpeg', quality: 95 };
   const args = [
-    '-v', 'error', '-y', '-f', 'image2pipe', '-vcodec', png ? 'png' : 'mjpeg',
+    '-v', 'error', '-y', '-filter_threads', String(Math.min(threads, 2)),
+    '-f', 'image2pipe', '-vcodec', png ? 'png' : 'mjpeg',
     '-threads', '1', '-framerate', String(fps), '-i', 'pipe:0',
     ...(cached ? ['-an'] : ['-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', ...audioArgs]),
     ...videoCodecArgs(encoder, { crf, preset, fps }),
@@ -36,9 +60,12 @@ async function encodeFrames(driver, job, options, output) {
     for (let frame = job.start; frame < job.end; frame++) {
       signal?.throwIfAborted();
       if (error) throw error;
+      const start = options.onFrame && performance.now();
       const bytes = await driver.captureFrameAt(frame * 1000 / fps, screenshot);
+      const captured = options.onFrame && performance.now();
       // Wait for each write to finish, including early EPIPE and cancellation.
       await new Promise((resolve, reject) => ff.stdin.write(bytes, (err) => err ? reject(err) : resolve()));
+      options.onFrame?.({ frame, bytes, encoder, captureMs: captured - start, writeMs: performance.now() - captured });
       tick();
     }
     ff.stdin.end();
@@ -150,15 +177,15 @@ async function renderAttempt(options) {
     frame++;
     if (frame === frameCount || (frame - 1) % timeline.fps === 0) onProgress?.({ frame, frameCount });
   };
-  const concurrency = missing.length ? Math.min(missing.length, physicalCpuCount(), 8) : 0;
+  const plan = workerPlan(timeline, missing.length, options.maxWorkers);
+  const { concurrency } = plan;
   if (concurrency) {
-    const threads = Math.max(1, Math.floor(physicalCpuCount() / concurrency));
-    await renderMissing(missing, { ...options, tick, threads }, concurrency);
+    await renderMissing(missing, { ...options, tick, threads: plan.threadsPerWorker }, concurrency);
   } else {
     onProgress?.({ frame, frameCount });
   }
   if (cached) await concatenate(jobs, options, dir);
-  return { encoder, frameDriver, frameCount, concurrency,
+  return { encoder, frameDriver, frameCount, concurrency, workerPlan: plan,
     cache: { enabled: cached, hits, misses: cached ? missing.map((j) => j.segment.id) : [] } };
 }
 

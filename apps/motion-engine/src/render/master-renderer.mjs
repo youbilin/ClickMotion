@@ -4,7 +4,7 @@ import { exportSrt } from '../captions/captions.js';
 import { generateReviewPlayer } from '../review-player/index.mjs';
 import { mixMasterAudio } from './audio-mixer.mjs';
 import { launchBrowser } from './browser.mjs';
-import { renderVideo } from './video-renderer.mjs';
+import { renderVideo, validateMaxWorkers } from './video-renderer.mjs';
 import { resolveEncoder } from './hw-encoder.mjs';
 import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
@@ -203,9 +203,12 @@ export async function renderMaster({
   crf = null,
   ffmpeg = defaultFfmpegBinary(),
   onProgress = null,
+  onFrame,
+  maxWorkers,
   signal = null,
 } = {}) {
   signal?.throwIfAborted();
+  validateMaxWorkers(maxWorkers);
   let timeline = inputTimeline;
   if (!timeline && timelinePath) {
     timeline = JSON.parse(fs.readFileSync(path.resolve(timelinePath), 'utf8'));
@@ -267,7 +270,7 @@ export async function renderMaster({
     preset: mode === 'preview' ? 'veryfast' : 'medium',
     cached: segmentCache, lossless: renderQuality === 'lossless' || (!segmentCache &&
       renderTimeline.segments.some((s) => s.renderQuality === 'lossless' || s.props?.renderQuality === 'lossless')),
-    ffmpeg, onProgress, signal, frameDriver,
+    ffmpeg, onProgress, onFrame, maxWorkers, signal, frameDriver,
   });
   return {
     outputPath: absOut, srtPath, reviewPath, audioPath: audioRes.wavPath,

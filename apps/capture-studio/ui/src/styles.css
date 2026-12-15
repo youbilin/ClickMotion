@@ -70,6 +70,16 @@ button, input, select {
   color: var(--text-secondary);
 }
 
+.home-notices {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.home-notices summary {
+  cursor: pointer;
+}
+
 .capture-launcher {
   background: var(--bg-panel);
   border-radius: 16px;

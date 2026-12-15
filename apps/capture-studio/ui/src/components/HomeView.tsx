@@ -200,6 +200,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </section>
 
+      <details className="home-notices">
+        <summary>关于 ClickCapture 与第三方许可</summary>
+        <p>Windows 安装版使用 FFmpeg 8.1.2（LGPL 2.1 或更高版本）。可替换安装目录 resources/bin 下的兼容动态库。</p>
+        <p>完整许可、源码地址和校验值见安装目录下的 THIRD_PARTY_NOTICES.md 和 licenses 文件夹。</p>
+      </details>
+
       <input
         ref={cvcapInputRef}
         type="file"

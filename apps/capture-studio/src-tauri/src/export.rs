@@ -313,7 +313,9 @@ fn mp4_video_encoder_args(encoder: &str, dimensions: (u32, u32)) -> Vec<String> 
             };
             vec![
                 "-profile:v",
-                "baseline",
+                "constrained_baseline",
+                "-rc_mode",
+                "bitrate",
                 "-b:v",
                 target,
                 "-maxrate",
@@ -986,7 +988,8 @@ mod tests {
                     mp4_video_encoder_args("libopenh264", target_dimensions(aspect, resolution));
                 assert!(args
                     .windows(2)
-                    .any(|pair| pair == ["-profile:v", "baseline"]));
+                    .any(|pair| pair == ["-profile:v", "constrained_baseline"]));
+                assert!(args.windows(2).any(|pair| pair == ["-rc_mode", "bitrate"]));
                 assert!(args.windows(2).any(|pair| pair == ["-b:v", target]));
                 assert!(args.iter().any(|arg| arg == "-maxrate"));
                 assert!(args.iter().any(|arg| arg == "-bufsize"));
@@ -1068,6 +1071,9 @@ mod tests {
         let bytes = std::fs::read(&out_mp4).unwrap();
         assert!(bytes.len() > 256);
         assert!(bytes.windows(4).any(|w| w == b"ftyp"));
+        let gif = root.join("exports/demo.gif");
+        export_cvcap_to_gif(&pkg, &gif).unwrap();
+        assert!(std::fs::read(gif).unwrap().starts_with(b"GIF8"));
         let _ = std::fs::remove_dir_all(root);
     }
 

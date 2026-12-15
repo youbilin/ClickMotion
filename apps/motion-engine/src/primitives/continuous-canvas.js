@@ -26,9 +26,10 @@ export async function mount(container, spec, ctx = {}) {
   svg.style.cssText = 'position: absolute; inset: 0; width: 100%; height: 100%;';
 
   // Subtle world dot grid
+  const gridId = 'cm-world-grid-' + ctx.slotIndex;
   const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
   defs.innerHTML = `
-    <pattern id="cm-world-grid" width="60" height="60" patternUnits="userSpaceOnUse">
+    <pattern id="${gridId}" width="60" height="60" patternUnits="userSpaceOnUse">
       <circle cx="2" cy="2" r="1.4" fill="${palette.hairline}" />
     </pattern>
   `;
@@ -38,7 +39,7 @@ export async function mount(container, spec, ctx = {}) {
   gridBg.setAttribute('y', '-2000');
   gridBg.setAttribute('width', '6400');
   gridBg.setAttribute('height', '4800');
-  gridBg.setAttribute('fill', 'url(#cm-world-grid)');
+  gridBg.setAttribute('fill', 'url(#' + gridId + ')');
   const edgesGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   const nodesGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
 
@@ -152,6 +153,10 @@ export async function mount(container, spec, ctx = {}) {
         const pos = posById.get(n.id);
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         g.setAttribute('data-layout-id', n.id);
+        if (n.sharedId) {
+          g.dataset.sharedId = n.sharedId;
+          if (appear > 0) g.dataset.sharedStartMs = appear;
+        }
         g.setAttribute('class', 'cm-node');
         g.setAttribute('transform', `translate(${pos.x}, ${pos.y}) scale(${lerp(0.84, 1, p).toFixed(3)})`);
         g.setAttribute('opacity', p.toFixed(3));

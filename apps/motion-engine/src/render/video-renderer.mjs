@@ -9,6 +9,7 @@ import { videoCodecArgs } from './hw-encoder.mjs';
 import { runMediaCommand } from './media.mjs';
 import { fileHash, physicalCpuCount, planSegments } from './segment-cache.mjs';
 import { startStageHost } from './stage-host.mjs';
+import { transitionDuration } from './carry-over.js';
 
 const audioArgs = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'];
 
@@ -68,8 +69,7 @@ async function renderMissing(jobs, options, concurrency) {
   async function worker(driver) {
     while (next < jobs.length && !workerSignal.aborted) {
       const job = jobs[next++];
-      const transition = job.segment?.carryOver?.mechanism;
-      const includePrevious = transition && transition !== 'hard-contrast-cut' && job.index > 0;
+      const includePrevious = transitionDuration(job.segment) > 0 && job.index > 0;
       const segments = cached
         ? timeline.segments.slice(includePrevious ? job.index - 1 : job.index, job.index + 1)
         : timeline.segments;

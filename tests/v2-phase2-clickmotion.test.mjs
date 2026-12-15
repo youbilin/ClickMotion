@@ -178,7 +178,7 @@ test('Phase 2 Depth-First 3-stage gates & Shotlist exporter', () => {
         sourceKind: 'desktop-capture',
         durationMs: 6000,
         narration: 'CVCap（ClickVideo 无损封装容器）只在鼠标点击高亮按钮时编码脏瓦片 [cue:zoom]。',
-        carryOver: { fromSegmentId: 'seg_01', mechanism: 'zoom-dive', anchor: '4:4:4 UI pixels' },
+        carryOver: { fromSegmentId: 'seg_01', mechanism: 'zoom-dive', anchor: '4:4:4 UI pixels', transitionMs: 480 },
         desktopShot: {
           shotId: 'shot_01_dirty_tile',
           title: '点击 Export 按钮触发局部重绘',
@@ -193,6 +193,7 @@ test('Phase 2 Depth-First 3-stage gates & Shotlist exporter', () => {
     ],
   });
 
+  assert.equal(script.segments[1].carryOver.transitionMs, 480);
   const shotlist = exportShotlistFromScript(script, { outputDir: './captures' });
   const slCheck = validateShotlist(shotlist);
   assert.equal(slCheck.ok, true, `Shotlist validation failed: ${slCheck.errors.join('; ')}`);

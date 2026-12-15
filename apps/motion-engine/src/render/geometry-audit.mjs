@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { startStageHost } from './stage-host.mjs';
 import { launchBrowser } from './browser.mjs';
+import { transitionDuration } from './carry-over.js';
 
 // Runs in Chromium. Group nested SVG labels with their owning node.
 async function measureScene(atMs) {
@@ -13,7 +14,7 @@ async function measureScene(atMs) {
   for (const el of document.querySelectorAll(selector)) {
     if (el.parentElement?.closest('[data-layout-id],.cm-node') || !el.textContent.trim()) continue;
     const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) continue;
+    if (!rect.width || !rect.height || getComputedStyle(el).visibility === 'hidden') continue;
     const viewport = el.closest('.cm-code-magic-move') && el.parentElement.parentElement.getBoundingClientRect();
     if (viewport && (rect.top < viewport.top || rect.bottom > viewport.bottom)) continue;
     let visible = true;
@@ -26,7 +27,7 @@ async function measureScene(atMs) {
       parseFloat(getComputedStyle(item).fontSize) * (item.getScreenCTM?.()?.a || 1)));
     result.push({
       id: el.dataset.layoutId || el.textContent.slice(0, 48),
-      owner: el.closest('.cm-segment-slot')?.dataset.segmentId,
+      owner: el.closest('[data-segment-id]')?.dataset.segmentId,
       caption: el.matches('.caption-cue'), code: !!el.closest('.cm-code-magic-move'),
       size, x: rect.left, y: rect.top, w: rect.width, h: rect.height,
     });
@@ -111,7 +112,8 @@ export async function auditGeometry(timeline, dir, { skipGeometryAudit, generate
     if (!skipGeometryAudit) {
       for (const seg of timeline.segments) {
         const times = new Set([150, Math.round(seg.durationMs / 2), seg.durationMs - 150]);
-        if (seg.carryOver?.mechanism) times.add(180);
+        const transitionMs = transitionDuration(seg);
+        if (transitionMs) times.add(Math.round(transitionMs / 2));
         for (const k of seg.props.cameraKeyframes || []) times.add(k.atMs);
         const snapshots = new Set();
         for (const localMs of [...times].sort((a, b) => a - b)) {
@@ -121,7 +123,7 @@ export async function auditGeometry(timeline, dir, { skipGeometryAudit, generate
           const issues = inspectBoxes(boxes, timeline, seg.id, atMs);
           errors.push(...issues.errors);
           warnings.push(...issues.warnings);
-          if (localMs >= 360) snapshots.add(JSON.stringify(boxes));
+          if (localMs >= transitionMs) snapshots.add(JSON.stringify(boxes));
         }
         if (seg.durationMs > 6000 && snapshots.size === 1 && seg.primitive !== 'cvcap-stage' &&
             !seg.narration && !seg.props.edges?.some((e) => e.pulse) &&

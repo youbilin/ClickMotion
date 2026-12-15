@@ -1,5 +1,26 @@
 # ClickMotion M2-2 开发与验证记录
 
+## 跨镜共享元素 FLIP
+
+此次回归还复现了 Chromium 拒绝系统随机分配的本机 1719、1720 端口，报错为 `ERR_UNSAFE_PORT`。舞台服务改为只在 127.0.0.1 的 49152–65535 范围直接绑定，遇到端口占用或系统保留时最多尝试 16 次。
+
+在相邻分镜中使用相同的 `sharedId` 即可桥接。每镜内标识须唯一，允许一次连接多对。连续画布使用 `props.nodes[].sharedId`，标题或数值对比使用 `props.sharedId`，代码使用 `props.sharedTokens` 将完整词元映射到共享标识。例子中，上一镜画布的节点在下一镜移向代码中的函数名。
+
+~~~json
+[
+  { "id": "graph", "primitive": "continuous-canvas", "durationMs": 2800,
+    "props": { "nodes": [{ "id": "worker", "label": "encode", "sharedId": "encoder" }] } },
+  { "id": "code", "primitive": "code-magic-move", "durationMs": 3000,
+    "carryOver": { "fromSegmentId": "graph", "mechanism": "token-morph", "anchor": "encode", "transitionMs": 480 },
+    "props": { "code": "const bytes = encode(frame);", "sharedTokens": { "encode": "encoder" } } }
+]
+~~~
+
+- `carryOver.transitionMs` 默认 360 ms，上限为当前分镜时长。设为 0 或使用 `hard-contrast-cut` 可直接切换。未配对时沿用原有整镜转场。重复标识、被代码窗口裁切的标识符、延迟出现的入镜节点不参与配对。
+- 每次 seek 清除旧桥接，等待字体就绪后测量上一镜终态和当前镜实时姿态。独立前景层对位置、尺寸、透明度插值，背景只做虚化淡入淡出，避免缩放时浏览器复用不同精度的栅格。字幕保持在最上层。几何门禁按真实窗口中点检查共享元素，并忽略隐藏的原件。
+- 分段导出与缓存规划使用同一转场时长。上一镜的节点、代码、媒体及调色板变动会使有转场的下一段重新渲染，硬切隔断该依赖。
+- 运行 `node --test --test-concurrency=1 tests/v3-shared-elements.test.mjs`。720p Chromium 验证了中点标签像素、前后原位没有重影、倒序回跳 PNG 一致、两条路径交叉时的几何错误。CDP 验证了 Shiki 词元到标题的完整时间轴和双镜切片 PNG 一致。验证范围为同机渲染。
+
 ## 语音提供商
 
 `voice_and_captions` 和 `clickmotion voice` 共用注册表。省略 `provider` 时仍使用离线测试音 `synthetic`。显式选择的服务失败时会报错，不会换成测试音或改用其他云服务。每个有台词的分镜发起一次合成请求，发送前移除强调、停顿标记和动画锚点。工作台无需安装语音模型。

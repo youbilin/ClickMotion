@@ -62,6 +62,13 @@ export function buildChoreographyScript({
           mechanism: co.mechanism,
           anchor: String(co.anchor).trim(),
         };
+        if (co.transitionMs != null) {
+          if (!Number.isFinite(co.transitionMs) || co.transitionMs < 0) {
+            errors.push(`Segment ${id}: carryOver.transitionMs must be a nonnegative number`);
+          } else {
+            carryOver.transitionMs = Math.round(co.transitionMs);
+          }
+        }
       }
     }
 

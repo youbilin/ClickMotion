@@ -158,9 +158,12 @@ export async function mount(container, spec, ctx = {}) {
     return '#f1f5f9';
   };
 
+  const sharedTokens = new Map(Object.entries(props.sharedTokens || {}));
   const renderSpan = (text, x, y, color, opacity) => {
     const el = document.createElement('span');
     el.textContent = text;
+    const sharedId = sharedTokens.get(text.trim());
+    if (sharedId) el.dataset.sharedId = sharedId;
     el.style.cssText = `
       position: absolute; left: 0; top: 0;
       transform: translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0);

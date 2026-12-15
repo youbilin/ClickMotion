@@ -13,6 +13,9 @@ test('ClickMotion stage streams inclusive ranges and preserves full GET and HEAD
   writeFileSync(join(root, 'empty.cvf'), '');
   const host = await startStageHost({ cvcapMounts: { demo: root }, assetMounts: { sound: file } });
   t.after(() => host.close());
+  const stage = new URL(host.stageUrl);
+  assert.equal(stage.hostname, '127.0.0.1');
+  assert.ok(+stage.port >= 49152 && +stage.port <= 65535);
   const url = host.baseUrl + '/assets/sound';
   const get = (range) => fetch(url, { headers: { Range: range } });
 

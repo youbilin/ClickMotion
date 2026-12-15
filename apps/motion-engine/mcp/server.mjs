@@ -25,7 +25,7 @@ export const SUPPORTED_VERSIONS = Object.freeze(['2025-11-25', '2025-03-26', '20
 export const TOOLS = Object.freeze([
   {
     name: 'research_and_script',
-    description: 'Depth-first 3-stage authoring: mines hard repository/doc evidence, builds a 5-beat Argument Spine (concreteStakes, mentalModel, causalMechanism, proofInAction, sharpBoundary), and compiles a continuous 5-primitive script.json with explicit carryOver transitions.',
+    description: 'Depth-first 3-stage authoring: mines hard repository/doc evidence, builds a 5-beat Argument Spine (concreteStakes, mentalModel, causalMechanism, proofInAction, sharpBoundary), and compiles a seven-primitive script.json with carryOver transitions and optional sharedId bridges.',
     inputSchema: {
       type: 'object',
       required: ['topic', 'nonObviousInsight', 'hardProofs', 'tradeOffs', 'segments'],

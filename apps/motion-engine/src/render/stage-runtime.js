@@ -7,6 +7,7 @@ import { mount as mountEditorialStatement } from '../primitives/editorial-statem
 import { mount as mountBenchmark } from '../primitives/benchmark-motion.js';
 import { mount as mountSequence } from '../primitives/sequence-lane.js';
 import { easeInOutCubic, resolvePalette } from '../primitives/palette.js';
+import { bridgeSharedElements, transitionDuration } from './carry-over.js';
 
 const PRIMITIVE_MOUNTS = {
   'cvcap-stage': mountCvcapStage,
@@ -71,7 +72,6 @@ class StageController {
     this.captionLayer = document.getElementById('cm-caption-layer');
     this.timeline = null;
     this.mounted = new Map();
-    this.transitionMs = 360;
   }
 
   async init(timeline) {
@@ -99,6 +99,7 @@ class StageController {
       this.stageEl.appendChild(slot);
 
       const instance = await mountFn(slot, seg, {
+        slotIndex: this.mounted.size,
         width,
         height,
         palette: seg.palette || timeline.palette,
@@ -163,45 +164,39 @@ class StageController {
 
     const activeSeg = segments[activeIdx];
     const prevSeg = activeIdx > 0 ? segments[activeIdx - 1] : null;
-    const inTransition = Boolean(
-      prevSeg
-      && activeSeg.carryOver?.mechanism
-      && activeSeg.carryOver.mechanism !== 'hard-contrast-cut'
-      && tMs - activeSeg.startMs < this.transitionMs
-    );
+    const transitionMs = transitionDuration(activeSeg);
+    const elapsed = tMs - activeSeg.startMs;
+    const inTransition = prevSeg && elapsed >= 0 && elapsed < transitionMs;
+    this.clearBridge?.();
+    this.clearBridge = null;
 
     for (let i = 0; i < segments.length; i += 1) {
       const seg = segments[i];
       const entry = this.mounted.get(seg.id);
       if (!entry) continue;
 
-      if (i === activeIdx) {
-        entry.slot.style.display = 'block';
-        entry.slot.style.zIndex = '2';
-        const localMs = Math.max(0, tMs - seg.startMs);
-        const progress = Math.max(0, Math.min(1, localMs / Math.max(1, seg.durationMs)));
-        await entry.instance.render(localMs, progress, {
-          width,
-          height,
-          resolvedCues: seg.resolvedCues || [],
-          globalTimeMs: tMs,
-        });
-        if (inTransition) {
-          const u = (tMs - seg.startMs) / this.transitionMs;
-          applyCarryOverTransform(entry.slot, seg.carryOver.mechanism, u, true, width);
-        } else {
-          entry.slot.style.opacity = '1';
-          entry.slot.style.transform = 'none';
-        }
-      } else if (inTransition && i === activeIdx - 1) {
-        entry.slot.style.display = 'block';
-        entry.slot.style.zIndex = '1';
-        const localMs = Math.max(0, Math.min(seg.durationMs, tMs - seg.startMs));
-        await entry.instance.render(localMs, 1, { width, height, resolvedCues: seg.resolvedCues || [], globalTimeMs: tMs });
-        const u = (tMs - activeSeg.startMs) / this.transitionMs;
-        applyCarryOverTransform(entry.slot, activeSeg.carryOver.mechanism, u, false, width);
-      } else {
+      if (i !== activeIdx && !(inTransition && i === activeIdx - 1)) {
         entry.slot.style.display = 'none';
+        continue;
+      }
+      // Measure both shots in stage coordinates, independent of the last seek.
+      Object.assign(entry.slot.style, {
+        display: 'block', zIndex: i === activeIdx ? '2' : '1', opacity: '1', transform: 'none',
+      });
+      const localMs = Math.max(0, Math.min(seg.durationMs, tMs - seg.startMs));
+      await entry.instance.render(localMs, localMs / Math.max(1, seg.durationMs), {
+        width, height, resolvedCues: seg.resolvedCues || [], globalTimeMs: tMs,
+      });
+    }
+
+    if (inTransition) {
+      const u = elapsed / transitionMs;
+      const outgoing = this.mounted.get(prevSeg.id).slot;
+      const incoming = this.mounted.get(activeSeg.id).slot;
+      this.clearBridge = await bridgeSharedElements(this.stageEl, outgoing, incoming, u);
+      if (!this.clearBridge) {
+        applyCarryOverTransform(outgoing, activeSeg.carryOver.mechanism, u, false, width);
+        applyCarryOverTransform(incoming, activeSeg.carryOver.mechanism, u, true, width);
       }
     }
 
@@ -209,6 +204,8 @@ class StageController {
   }
 
   destroy() {
+    this.clearBridge?.();
+    this.clearBridge = null;
     for (const entry of this.mounted.values()) {
       try {
         entry.instance?.destroy?.();

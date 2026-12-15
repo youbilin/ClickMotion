@@ -1,3 +1,5 @@
+import { randomInt } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -148,10 +150,17 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
     }
   });
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  // Some Windows dynamic ranges include browser-blocked ports (e.g. 1719/1720).
+  // Bind directly in the private range, without a separate port availability check.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      server.listen(randomInt(49152, 65536), '127.0.0.1');
+      await once(server, 'listening');
+      break;
+    } catch (error) {
+      if (attempt >= 15 || !['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+    }
+  }
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 

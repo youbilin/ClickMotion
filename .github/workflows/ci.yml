@@ -69,6 +69,7 @@ jobs:
           workspaces: apps/capture-studio/src-tauri
       - name: Build ClickCapture UI
         run: |
+          npm ci --prefix packages/cvcap
           npm ci --prefix apps/capture-studio/ui
           node scripts/build-capture-studio.mjs
       - name: Ensure FFmpeg and FFprobe are available for sync_matrix

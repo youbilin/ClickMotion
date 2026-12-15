@@ -69,6 +69,7 @@ jobs:
           "CLICKCAPTURE_ENCODER=libopenh264" >> $env:GITHUB_ENV
       - name: Install UI dependencies & build frontend
         run: |
+          npm ci --prefix packages/cvcap
           npm ci --prefix apps/capture-studio/ui
           node scripts/build-capture-studio.mjs
       - name: Verify and stage ClickCapture speech runtime

@@ -210,7 +210,7 @@ fn build_audio_filter_complex(
     Some(filters.join(";"))
 }
 
-fn select_encoder(ffmpeg: &Path, size: &str, fps: u32) -> &'static str {
+fn select_encoder(ffmpeg: &Path, dimensions: (u32, u32), fps: u32) -> Result<&'static str, String> {
     let preference = std::env::var("CLICKCAPTURE_ENCODER")
         .or_else(|_| std::env::var("CLICKCAPTURE_HW_ENCODER"))
         .unwrap_or_default()
@@ -223,20 +223,41 @@ fn select_encoder(ffmpeg: &Path, size: &str, fps: u32) -> &'static str {
     } else {
         &["h264_nvenc", "h264_qsv"]
     };
-    if matches!(preference.as_str(), "libx264" | "0" | "false" | "off") {
-        return "libx264";
+    let candidates = encoder_candidates(&preference, hardware, cfg!(debug_assertions));
+    candidates.iter().copied()
+        .find(|name| probe_encoder(ffmpeg, name, dimensions, fps))
+        .ok_or_else(|| format!(
+            "No working H.264 encoder for {}x{} at {fps} fps in {} (tried {}). Check the media runtime and GPU driver.",
+            dimensions.0, dimensions.1, ffmpeg.display(), candidates.join(", ")
+        ))
+}
+
+fn encoder_candidates(
+    preference: &str,
+    hardware: &[&'static str],
+    development: bool,
+) -> Vec<&'static str> {
+    let automatic = matches!(preference, "" | "auto" | "1" | "true");
+    if development && preference == "libx264" {
+        return vec!["libx264"];
     }
-    let automatic = matches!(preference.as_str(), "" | "auto" | "1" | "true");
     hardware
         .iter()
         .copied()
         .filter(|name| automatic || *name == preference)
         .chain(["libopenh264"])
-        .find(|name| probe_encoder(ffmpeg, name, size, fps))
-        .unwrap_or("libx264") // local FFmpeg builds without OpenH264
+        .chain(development.then_some("libx264"))
+        .collect()
 }
 
-fn probe_encoder(ffmpeg: &Path, encoder: &str, size: &str, fps: u32) -> bool {
+fn probe_encoder(ffmpeg: &Path, encoder: &str, dimensions: (u32, u32), fps: u32) -> bool {
+    // Exercise the actual conversion and muxer. An advertised encoder may
+    // fail on this GPU, at this resolution, or when opening an MP4 stream.
+    let Ok(dir) = tempfile::tempdir() else {
+        return false;
+    };
+    let output = dir.path().join("probe.mp4");
+    let size = format!("{}x{}", dimensions.0, dimensions.1);
     let mut command = Command::new(ffmpeg);
     command
         .args([
@@ -245,13 +266,13 @@ fn probe_encoder(ffmpeg: &Path, encoder: &str, size: &str, fps: u32) -> bool {
             "-f",
             "lavfi",
             "-i",
-            &format!("color=c=black:s={size}:r={fps}"),
+            &format!("color=c=black:s={size}:r={fps},format=rgba"),
             "-frames:v",
             "1",
             "-an",
         ])
-        .args(mp4_video_encoder_args(encoder))
-        .args(["-f", "null", "-"])
+        .args(mp4_video_encoder_args(encoder, dimensions))
+        .arg(&output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -263,7 +284,9 @@ fn probe_encoder(ffmpeg: &Path, encoder: &str, size: &str, fps: u32) -> bool {
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => {
+                return status.success() && output.metadata().is_ok_and(|m| m.len() > 256)
+            }
             Ok(None) if started.elapsed().as_secs() < 8 => {
                 std::thread::sleep(std::time::Duration::from_millis(20))
             }
@@ -276,14 +299,31 @@ fn probe_encoder(ffmpeg: &Path, encoder: &str, size: &str, fps: u32) -> bool {
     }
 }
 
-fn mp4_video_encoder_args(encoder: &str) -> Vec<String> {
+fn mp4_video_encoder_args(encoder: &str, dimensions: (u32, u32)) -> Vec<String> {
     let quality_args = match encoder {
         "h264_nvenc" => vec!["-preset", "p5", "-rc", "vbr", "-cq", "18"],
         "h264_qsv" => vec!["-global_quality", "20"],
         "h264_amf" => vec!["-quality", "quality", "-qp_i", "18", "-qp_p", "18"],
         "h264_videotoolbox" => vec!["-q:v", "68"],
-        "libopenh264" => vec!["-b:v", "16M"],
-        _ => vec!["-preset", "veryfast", "-crf", "18"],
+        "libopenh264" => {
+            let (target, peak, buffer) = if dimensions.0.min(dimensions.1) >= 2160 {
+                ("35M", "42M", "70M")
+            } else {
+                ("12M", "15M", "24M")
+            };
+            vec![
+                "-profile:v",
+                "baseline",
+                "-b:v",
+                target,
+                "-maxrate",
+                peak,
+                "-bufsize",
+                buffer,
+            ]
+        }
+        "libx264" if cfg!(debug_assertions) => vec!["-preset", "veryfast", "-crf", "18"],
+        _ => unreachable!("only probed H.264 candidates are allowed"),
     };
     let mut args = vec!["-c:v".to_string(), encoder.to_string()];
     args.extend(quality_args.into_iter().map(str::to_string));
@@ -842,8 +882,9 @@ pub fn export_cvcap_to_mp4(
             cmd.args(["-map", "0:v:0", "-map", "[aout]", "-c:a", "aac"]);
         }
     }
-    let selected = select_encoder(&ffmpeg, &size_arg, fps);
-    cmd.args(mp4_video_encoder_args(selected)).arg(output_mp4);
+    let selected = select_encoder(&ffmpeg, (out_w, out_h), fps)?;
+    cmd.args(mp4_video_encoder_args(selected, (out_w, out_h)))
+        .arg(output_mp4);
     pipe_frames(
         cvcap_dir,
         &mut cmd,
@@ -912,6 +953,47 @@ mod tests {
     use super::*;
     use cvcap::{CursorSample, CutEntry, CvcapWriter, CvcapWriterConfig, SpeedRamp, TileEncoding};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn release_encoder_selection_never_falls_back_to_x264() {
+        let hardware = ["h264_nvenc", "h264_qsv", "h264_amf"];
+        assert_eq!(
+            encoder_candidates("auto", &hardware, false),
+            ["h264_nvenc", "h264_qsv", "h264_amf", "libopenh264"]
+        );
+        assert_eq!(
+            encoder_candidates("h264_qsv", &hardware, false),
+            ["h264_qsv", "libopenh264"]
+        );
+        for preference in ["libx264", "off", "0", "libopenh264", "unknown"] {
+            assert_eq!(
+                encoder_candidates(preference, &hardware, false),
+                ["libopenh264"]
+            );
+        }
+        assert_eq!(encoder_candidates("libx264", &hardware, true), ["libx264"]);
+        assert_eq!(
+            encoder_candidates("auto", &[], true),
+            ["libopenh264", "libx264"]
+        );
+    }
+
+    #[test]
+    fn openh264_uses_baseline_and_resolution_specific_rate_control() {
+        for aspect in ["16:9", "9:16", "1:1"] {
+            for (resolution, target) in [("1080p", "12M"), ("4k", "35M")] {
+                let args =
+                    mp4_video_encoder_args("libopenh264", target_dimensions(aspect, resolution));
+                assert!(args
+                    .windows(2)
+                    .any(|pair| pair == ["-profile:v", "baseline"]));
+                assert!(args.windows(2).any(|pair| pair == ["-b:v", target]));
+                assert!(args.iter().any(|arg| arg == "-maxrate"));
+                assert!(args.iter().any(|arg| arg == "-bufsize"));
+                assert!(!args.iter().any(|arg| arg == "-crf"));
+            }
+        }
+    }
 
     #[test]
     fn cpu_gaussian_is_symmetric_and_scissored() {

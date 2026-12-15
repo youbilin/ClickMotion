@@ -248,6 +248,9 @@ fn write_head(
          Access-Control-Allow-Methods: GET, PUT, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, Range\r\n\
          Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n\
+         Cross-Origin-Opener-Policy: same-origin\r\n\
+         Cross-Origin-Embedder-Policy: require-corp\r\n\
+         Cross-Origin-Resource-Policy: cross-origin\r\n\
          {extra}Content-Type: {content_type}\r\n\
          Content-Length: {length}\r\nConnection: close\r\n\r\n"
     );
@@ -294,6 +297,9 @@ mod tests {
         let partial = get("rAnGe: bytes=2-4\r\n");
         assert!(partial.starts_with("HTTP/1.1 206 "));
         assert!(partial.contains("Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n"));
+        assert!(partial.contains("Cross-Origin-Opener-Policy: same-origin\r\n"));
+        assert!(partial.contains("Cross-Origin-Embedder-Policy: require-corp\r\n"));
+        assert!(partial.contains("Cross-Origin-Resource-Policy: cross-origin\r\n"));
         assert!(partial.contains("Content-Range: bytes 2-4/10\r\n"));
         assert!(partial.contains("Content-Length: 3\r\n"));
         assert!(partial.ends_with("\r\n\r\n234"));

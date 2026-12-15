@@ -93,30 +93,42 @@ function createBrowserReader(manifest, stream, {
   };
   if (!tryWorker) getMainThreadDecoder();
 
+  async function readFrame(timeMs, baseFrameIndex) {
+    if (closed) throw new Error('CvcapReader is closed.');
+    if (tryWorker) {
+      tryWorker = false;
+      try {
+        worker = createCvcapDecodeWorker({ ...decoderOptions, framesIdx: idxBytes, workerFactory });
+      } catch {
+        // A browser policy can block Worker construction synchronously.
+      }
+    }
+    if (worker) {
+      try {
+        return await worker.getFrameAt(timeMs, baseFrameIndex);
+      } catch (error) {
+        if (closed) throw new Error('CvcapReader is closed.');
+        if (!(error instanceof CvcapWorkerTransportError)) throw error;
+        worker = null;
+      }
+    }
+    const fallback = getMainThreadDecoder();
+    if (baseFrameIndex === undefined) return fallback.getFrameAt(timeMs);
+    const update = await fallback.getFrameUpdateAt(timeMs, baseFrameIndex);
+    return { ...update, release() {} };
+  }
+
   return {
     manifest,
     durationMs: manifest.video.durationMs,
 
-    async getFrameAt(timeMs) {
-      if (closed) throw new Error('CvcapReader is closed.');
-      if (tryWorker) {
-        tryWorker = false;
-        try {
-          worker = createCvcapDecodeWorker({ ...decoderOptions, framesIdx: idxBytes, workerFactory });
-        } catch {
-          // A browser policy can block Worker construction synchronously.
-        }
-      }
-      if (worker) {
-        try {
-          return await worker.getFrameAt(timeMs);
-        } catch (error) {
-          if (closed) throw new Error('CvcapReader is closed.');
-          if (!(error instanceof CvcapWorkerTransportError)) throw error;
-          worker = null;
-        }
-      }
-      return getMainThreadDecoder().getFrameAt(timeMs);
+    getFrameAt(timeMs) {
+      return readFrame(timeMs);
+    },
+
+    /** Pass null for a new surface. Call release() once done reading the borrowed bytes. */
+    getFrameUpdateAt(timeMs, baseFrameIndex = null) {
+      return readFrame(timeMs, baseFrameIndex);
     },
 
     getCursorAt(timeMs) {

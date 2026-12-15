@@ -29,6 +29,12 @@
 - 无 Worker 环境继续直接使用主线程解码器。保留 `decodeInWorker: false` 显式关闭能力，便于集成回归和故障排查。
 - 桌面工作台保留原生预览优先级。浏览器及桌面软件回退路径优先在 Worker 内使用 Rust-WASM，WebP 仍依赖浏览器原生解码。
 
+## 跨源隔离与增量帧传输
+
+- Tauri 的应用页面、Vite 开发和预览服务、本地 Rust 素材服务均配置 COOP 与 COEP。素材响应还允许跨源媒体嵌入。独立部署时，页面与 Worker 脚本均需满足隔离条件，仅给 CVF 响应加头无法启用共享内存。
+- 浏览器 Reader 新增 `getFrameUpdateAt(timeMs, baseFrameIndex)`。传入当前纹理实际对应的帧号，首次或重建纹理时传 `null`。返回的 `regions` 按字节偏移描述连续 RGBA 矩形。前进时合并中间所有脏瓦片，重复帧和纯 SKIP 不返回像素。逆向、跨关键帧或缺少中间记录时返回整帧。瓦片坐标历史和 RGBA 帧缓存使用相同的条目上限。
+- 主线程和 Worker 同时支持隔离时，每个 Worker 最多保留一块整帧大小的 SharedArrayBuffer。消费方在同步读取结束后调用 `release()`，之后不能再访问该视图。缓冲区占用中、隔离不可用或共享被拒绝时，Worker 改用独立 Transferable。原 `getFrameAt` 保持整帧语义。
+
 ## Rust-WASM 关键帧与瓦片解码
 
 - ClickCapture 开发和生产构建都会运行 `packages/cvcap/build-wasm.mjs`。脚本用当前 Rust 工具链和锁文件编译 `wasm32-unknown-unknown` 的库目标。文件读写、FFmpeg、Rayon 和原生图像库留在桌面端。Vite 将生成的 `packages/cvcap/dist/cvcap.wasm` 作为带哈希的独立资源打包。CI 和 Windows 发布流程安装对应目标，Tauri 的脚本策略增加 `'wasm-unsafe-eval'` 以允许编译 WASM。
@@ -63,7 +69,7 @@
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects、SharedArrayBuffer、跨源隔离与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
+- DXGI MoveRects 与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
 
 ## 复现
 

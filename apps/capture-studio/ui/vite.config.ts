@@ -18,6 +18,11 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
+    // Also inherited by vite preview, including the decoder worker script.
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
     host: '127.0.0.1',
     port: 1420,
   },

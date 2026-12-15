@@ -70,6 +70,7 @@ export class CvcapFrameDecoder {
     this.entries = entries;
     this.readChunkBytes = readChunkBytes;
     this.cache = new FrameLruCache(cacheFrames);
+    this.dirtyTiles = null;
     this.cols = Math.ceil(width / this.tileSize);
     this.rows = Math.ceil(height / this.tileSize);
     this.inFlight = new Map();
@@ -158,6 +159,46 @@ export class CvcapFrameDecoder {
     }
   }
 
+  // The caller supplies the index actually presented, never the last requested index.
+  // Missing history (e.g. eviction, switching decoders) always requires a full refresh.
+  _updateRegions(base, target) {
+    const full = [{ x: 0, y: 0, w: this.width, h: this.height }];
+    if (!Number.isInteger(base) || base < 0 || base > target) return full;
+    const tiles = new Map();
+    for (let i = base + 1; i <= target; i++) {
+      if (this.entries[i].kind === FRAME_SKIP) continue;
+      const dirty = this.dirtyTiles.get(i);
+      if (!dirty) return full;
+      for (const tile of dirty) tiles.set(tile.y * this.width + tile.x, tile);
+    }
+    return [...tiles.values()];
+  }
+
+  /** Pack only the changed RGBA rectangles, each with tightly packed rows. */
+  async getFrameUpdateAt(timeMs, baseFrameIndex, allocate = (size) => new Uint8Array(size)) {
+    this.dirtyTiles ??= new FrameLruCache(this.cache.maxEntries);
+    const frame = await this.getFrameAt(timeMs);
+    let size = 0;
+    const regions = this._updateRegions(baseFrameIndex, frame.frameIndex).map((tile) => {
+      const offset = size;
+      size += tile.w * tile.h * 4;
+      return { ...tile, offset };
+    });
+    const data = allocate(size);
+    for (const { x, y, w, h, offset } of regions) {
+      const start = (y * this.width + x) * 4;
+      if (w === this.width) {
+        data.set(frame.data.subarray(start, start + w * h * 4), offset);
+        continue;
+      }
+      for (let dy = 0; dy < h; dy++) {
+        const row = start + dy * this.width * 4;
+        data.set(frame.data.subarray(row, row + w * 4), offset + dy * w * 4);
+      }
+    }
+    return { ...frame, regions, data };
+  }
+
   async _restoreFrame(renderIdx) {
     const entry = this.entries[renderIdx];
     const kfIdx = entry.kind === FRAME_KEYFRAME ? renderIdx : entry.keyframeIndex;
@@ -233,6 +274,7 @@ export class CvcapFrameDecoder {
         for (const t of decodedTiles) {
           blitTileRgba(workBuf, this.width, t.rgba, t.x, t.y, t.w, t.h);
         }
+        this.dirtyTiles?.set(i, decodedTiles.map(({ x, y, w, h }) => ({ x, y, w, h })));
       }
     }
 
@@ -243,6 +285,7 @@ export class CvcapFrameDecoder {
   close() {
     this.wasmDecode = null;
     this.cache.clear();
+    this.dirtyTiles?.clear();
     this.inFlight.clear();
   }
 }

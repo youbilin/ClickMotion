@@ -83,7 +83,18 @@ export function createCvcapDecodeWorker({
           error.name = message.error.name;
           request.reject(error);
         } else {
-          request.resolve({ ...message.frame, data: new Uint8Array(message.frame.data) });
+          const frame = message.frame;
+          const data = new Uint8Array(frame.data, 0, frame.byteLength);
+          if (!frame.regions) {
+            request.resolve({ ...frame, data });
+            return;
+          }
+          let leased = message.shared;
+          request.resolve({ ...frame, data, release() {
+            if (!leased) return;
+            leased = false;
+            send({ type: 'release-frame', requestId: message.requestId });
+          } });
         }
       }
     }
@@ -93,16 +104,18 @@ export function createCvcapDecodeWorker({
   worker.addEventListener('error', onError);
   worker.addEventListener('messageerror', onError);
   const indexBuffer = new Uint8Array(framesIdx).buffer;
-  send({ type: 'init', width, height, tileSize, codec, indexBuffer, cacheFrames }, [indexBuffer]);
+  const canShare = globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function';
+  send({ type: 'init', width, height, tileSize, codec, indexBuffer, cacheFrames, canShare }, [indexBuffer]);
 
   return {
-    async getFrameAt(timeMs) {
+    async getFrameAt(timeMs, baseFrameIndex) {
       await ready;
       if (failure) throw failure;
       const requestId = nextRequestId++;
       return new Promise((resolve, reject) => {
         pending.set(requestId, { resolve, reject });
-        send({ type: 'get-frame', requestId, timeMs });
+        const type = baseFrameIndex === undefined ? 'get-frame' : 'get-update';
+        send({ type, requestId, timeMs, baseFrameIndex });
       });
     },
     close() {

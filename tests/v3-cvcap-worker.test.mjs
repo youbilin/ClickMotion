@@ -68,7 +68,7 @@ class InlineDecodeWorker {
   }
 }
 
-async function makePackage(encoding = 'cvf-tile-qoi') {
+async function makePackage(encoding = 'cvf-tile-qoi', extraDelta = false) {
   const root = mkdtempSync(join(tmpdir(), 'cvcap-worker-'));
   const pkgDir = join(root, 'sample.cvcap');
   const width = 80;
@@ -95,6 +95,12 @@ async function makePackage(encoding = 'cvf-tile-qoi') {
   await writer.writeFrame(300, third);
   await writer.writeFrame(333, fourth);
   await writer.writeFrame(366, fourth);
+  if (extraDelta) {
+    const fifth = new Uint8Array(fourth);
+    fifth[40 * 4] ^= 0xff;
+    fifth[0] ^= 0xff;
+    await writer.writeFrame(399, fifth);
+  }
   await writer.finish({ durationMs: 400 });
 
   return {
@@ -109,6 +115,76 @@ async function makePackage(encoding = 'cvf-tile-qoi') {
     },
   };
 }
+
+test('V3 preview updates reconstruct skipped deltas, clipped edges, keyframes and reverse seeks', async (t) => {
+  const fixture = await makePackage('cvf-tile-qoi', true);
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  for (const workerFactory of [() => new InlineDecodeWorker(), () => null, () => new InlineDecodeWorker({ failInit: true })]) {
+    const reader = openCvcapFromBuffers({ ...fixture.options, workerFactory });
+    t.after(() => reader.close());
+    const pixels = new Uint8Array(fixture.first.length);
+    let base = null;
+    for (const [time, bytes] of [
+      [0, pixels.length], [33, 4096], [300, pixels.length], [399, 9216], [300, pixels.length],
+      [333, 5120], [366, 0], [366, 0], [399, 8192], [0, pixels.length],
+    ]) {
+      const update = await reader.getFrameUpdateAt(time, base);
+      assert.equal(update.data.byteLength, bytes, String(time));
+      assert.ok(update.data.buffer instanceof ArrayBuffer);
+      for (const { x, y, w, h, offset } of update.regions) {
+        for (let row = 0; row < h; row++) {
+          const start = offset + row * w * 4;
+          pixels.set(update.data.subarray(start, start + w * 4), ((y + row) * update.width + x) * 4);
+        }
+      }
+      base = update.frameIndex;
+      update.release();
+      assert.deepEqual(pixels, (await reader.getFrameAt(time)).data);
+    }
+    assert.deepEqual((await reader.getFrameUpdateAt(366, null)).data, fixture.expected);
+  }
+});
+
+test('V3 shared preview leases survive concurrent requests and fall back when sharing is rejected', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { value: true, configurable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'crossOriginIsolated', previous);
+    else delete globalThis.crossOriginIsolated;
+  });
+  const worker = new InlineDecodeWorker();
+  worker.scope.crossOriginIsolated = true;
+  const reader = openCvcapFromBuffers({ ...fixture.options, workerFactory: () => worker });
+  t.after(() => reader.close());
+  const first = await reader.getFrameUpdateAt(0);
+  assert.ok(first.data.buffer instanceof SharedArrayBuffer);
+  const concurrent = await reader.getFrameUpdateAt(333);
+  assert.ok(concurrent.data.buffer instanceof ArrayBuffer);
+  assert.deepEqual(concurrent.data, fixture.expected);
+  assert.deepEqual(first.data.slice(), fixture.first);
+  first.release();
+  first.release();
+  const delta = await reader.getFrameUpdateAt(333, 2);
+  assert.ok(delta.data.buffer instanceof SharedArrayBuffer);
+  assert.equal(delta.data.byteLength, 5120);
+  assert.equal(delta.data.buffer.byteLength, fixture.first.length);
+  assert.equal(delta.data.at(-4), fixture.expected.at(-4));
+  assert.deepEqual((await reader.getFrameAt(333)).data, fixture.expected);
+  delta.release();
+  const send = worker.scope.postMessage;
+  worker.scope.postMessage = (message, transfer) => {
+    if (message.shared) throw new Error('Sharing blocked by host');
+    send(message, transfer);
+  };
+  const transfer = await reader.getFrameUpdateAt(0);
+  assert.ok(transfer.data.buffer instanceof ArrayBuffer);
+  assert.deepEqual(transfer.data, fixture.first);
+  assert.equal(worker.terminated, false);
+  await reader.close();
+  await assert.rejects(reader.getFrameUpdateAt(0), /closed/);
+});
 
 test('V3 browser reader restores frames in a module-worker session and transfers only requested chunks', async () => {
   const fixture = await makePackage();

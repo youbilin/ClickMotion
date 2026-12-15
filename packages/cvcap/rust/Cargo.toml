@@ -24,3 +24,12 @@ codec-bench = ["dep:webp"]
 [[example]]
 name = "codec_bench"
 required-features = ["codec-bench"]
+
+# Mirror ClickCapture's release flags for standalone package measurements.
+[profile.capture]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -131,6 +131,26 @@ Windows GNU 调试构建用默认硬件 D3D11 设备交替读取两张 3840×216
 
 这组混合样本中，ZPNG 编码速度达到 WebP-m1 的 23.79 倍，负载比 QOI 小 35.02%。动态样本对综合倍数影响很大，前三个 UI 场景合计 11.97 倍。固定输入只比较编解码器，未包括桌面采集、瓦片查找、文件写入和整包索引。CI 用 `--smoke` 核对小尺寸样本的四种回环，不按耗时判定成败。
 
+## 2026-12-15 原生整包基准
+
+`package_bench` 复用上面的合成图案，以 60 Hz 时间戳连续写 128 帧。每 32 帧包含桌面、静止、逐字输入、右侧三分之一列表滚动、4 帧全屏动态及静止尾帧。共 20 个关键帧、72 个增量和 36 个 SKIP。使用默认 128 像素瓦片、2 秒关键帧间隔、60% 阈值和有效脏矩形。逐帧核对索引连续性、零负载 SKIP 和完整 RGBA。CI 运行 515×257 边缘瓦片样本，不设耗时门槛。
+
+写入时间累加创建、每次写帧和完成包的耗时，包含文件缓冲刷新，未强制物理落盘。帧率是 128 除以该时间，包含静止帧，不含输入生成、采集、音频和回读校验。整包计入 CVF、3,072 字节索引、manifest、edit 和空事件与光标轨道。寻帧按固定乱序抽取 32 个位置，覆盖周期内全部相位。每个位置新开 Reader（计时不含打开），先在空的 4 帧 LRU 上读取，再立即重读，均逐字节校验。未清空系统文件缓存。
+
+下表是同一 Windows 主机上 `c11fb45` 的编解码实现，单次运行。独立 crate 的 `capture` 配置复刻桌面发行参数（`opt-level = "z"`、thin LTO、单代码生成单元、strip、panic abort），不含 Tauri 进程。线程数为 Rayon 池大小，不绑定物理核心。延迟单位均为毫秒。
+
+| 编码 / 分辨率 | 构建 / 线程 | 整包字节 | 写入 fps | 关键帧 P50 / P95 / 最大 | 增量 P95 | 冷 / 热平均寻帧 |
+|---|---|---:|---:|---|---:|---|
+| ZPNG 1080p | release / 20 | 88,858,523 | 418.67 | 11.77 / 14.93 / 15.08 | 2.02 | 11.32 / 1.33 |
+| LZ4 1080p | release / 20 | 150,003,865 | 635.97 | 6.47 / 6.92 / 7.42 | 2.55 | 7.45 / 1.33 |
+| ZPNG 4K | release / 1 | 314,909,353 | 73.20 | 56.01 / 60.60 / 62.40 | 21.95 | 46.16 / 4.98 |
+| ZPNG 4K | release / 20 | 314,909,353 | 95.06 | 58.33 / 66.12 / 66.64 | 5.62 | 46.36 / 5.05 |
+| LZ4 4K | release / 20 | 602,716,628 | 142.39 | 38.37 / 40.29 / 41.46 | 6.21 | 32.18 / 5.07 |
+| ZPNG 4K | capture / 20 | 314,909,353 | 72.54 | 80.78 / 86.80 / 89.99 | 6.24 | 59.38 / 5.03 |
+| LZ4 4K | capture / 20 | 602,716,628 | 128.61 | 36.55 / 48.95 / 50.25 | 6.66 | 49.13 / 5.06 |
+
+两种编码的 4K 冷寻帧均超过 15 ms。多线程显著缩短滚动增量的 P95，关键帧仍超过 60 fps 的单帧预算。混合吞吐不能代表持续 4K60 录制或 WebView2 拖动体验。
+
 ## 尚未验收的指标与剩余工作
 
 - 混合合成样本满足速度和体积目标，静态界面与滚动分项速度仍低于 20 倍。还需在真实录制素材、桌面发行构建上测量多核吞吐、关键帧延迟与整包体积。维持现有关键帧间隔和脏瓦片占比阈值，避免仅依赖合成样本调整跳转成本。
@@ -152,6 +172,11 @@ node --test tests/v3-cvcap-preview.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
 node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --release --locked --features codec-bench --example codec_bench
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench -- --smoke
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --release -- --1080p
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --release
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --profile capture
+# 单线程对照在新的 PowerShell 窗口设置 $env:RAYON_NUM_THREADS = '1' 后重复运行。可在 -- 后指定 zpng、lz4、qoi 或 webp。
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/asset-server/Cargo.toml --locked
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml --locked --lib benchmark_dxgi_4k_readback -- --ignored --nocapture

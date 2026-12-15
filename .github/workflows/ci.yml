@@ -59,6 +59,8 @@ jobs:
         run: cargo test --manifest-path packages/cvcap/rust/Cargo.toml
       - name: Verify codec benchmark fixtures without timing thresholds
         run: cargo run --locked --manifest-path packages/cvcap/rust/Cargo.toml --features codec-bench --example codec_bench -- --smoke
+      - name: Verify CVCap package writes and random seeks
+        run: cargo run --locked --manifest-path packages/cvcap/rust/Cargo.toml --example package_bench -- --smoke
       - name: Test ClickCapture loopback transport
         run: cargo test --locked --manifest-path apps/capture-studio/src-tauri/asset-server/Cargo.toml
 

@@ -38,7 +38,33 @@ node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider opena
 
 ### 语音验证
 
-`node --test tests/v3-tts-providers.test.mjs` 运行 10 项测试。使用本地 HTTP 夹具和真实 FFmpeg 验证请求格式、配置隔离、下载、音频转换、CLI/MCP、字幕及异常中止。Windows 生产构建、静态检查和全量 90 项测试通过。没有访问真实计费服务、下载模型或验收音质。强制对齐另行跟踪。
+`node --test tests/v3-tts-providers.test.mjs` 运行 10 项测试。使用本地 HTTP 夹具和真实 FFmpeg 验证请求格式、配置隔离、下载、音频转换、CLI/MCP、字幕及异常中止。Windows 生产构建、静态检查和全量 90 项测试通过。没有访问真实计费服务、下载模型或验收音质。词级对齐验证见下节。
+
+## 本地词级对齐
+
+`voice_and_captions` 的 `aligner` 同时适用于 `tts` 和 `split-take`。已有整段口播词表 `transcriptWords` 时优先校验并使用该词表。可选 Python 环境与模型由用户单独部署，通过 `PYTHON_BIN` 指定解释器。默认 Windows 用 `python`，其他平台用 `python3`。
+
+| aligner | 运行条件和实际行为 |
+|---|---|
+| `auto`（默认） | 优先尝试已配置的 Paraformer，然后尝试已配置的 WhisperX。没有可用结果时保留原有估算。取消操作直接终止。 |
+| `paraformer` | Python 环境需有 NumPy、sherpa-onnx。将 `CLICKMOTION_PARAFORMER_MODEL` 指向支持时间戳的中英 ONNX 模型，同目录需有 `tokens.txt`。把识别时间戳匹配回已知台词。模型仅返回词首时间时，词尾取下一词起点，最后一词取音频结尾。 |
+| `whisperx` | Python 环境需有 NumPy、WhisperX。将 `CLICKMOTION_WHISPERX_MODEL` 指向完整的本地 CTC 模型目录。按已知台词执行强制对齐。默认有汉字用 `zh`，否则用 `en`，可用 `CLICKMOTION_ALIGN_LANGUAGE` 指定语言代码。 |
+| `estimated` | 跳过外部模型，按语音能量或音频时长估算。 |
+
+显式指定模型时，模型缺失、时间戳不合法或识别文本与台词不匹配会报错。自动模式通过 `alignmentFallbacks` 记录未成功的引擎，MCP 的 `alignments` 和清单中各段的 `alignment` 标识实际使用的方式。对齐失败不会重新请求配音服务。
+
+引擎通过标准输入接收去标记台词和 16 kHz 单声道 PCM。词时间统一为毫秒，检查时序、重叠和音频边界。匹配时忽略标点与大小写，输出保留脚本中的拼写、强调和标点。模型词元跨越脚本词界时，按字符数内插边界。整段口播先选择重录，再核对台词。短录音末段长度按实际素材截止时间计算。
+
+```powershell
+$env:CLICKMOTION_PARAFORMER_MODEL = "D:/models/paraformer-zh-en-timestamp/model.int8.onnx"
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider qwen3-tts-local --aligner paraformer
+
+$env:CLICKMOTION_WHISPERX_MODEL = "D:/models/whisperx-ctc-zh"
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --mode split-take --audioPath ./take.wav --aligner whisperx
+node --test tests/v3-forced-alignment.test.mjs
+```
+
+本机静态检查和全量 95 项测试通过。5 项专项测试覆盖两类时间戳、无效输入、取消和回退、跨分镜绝对时间、重录匹配及短片段边界。测试通过真实 Python 进程和 FFmpeg，使用轻量模块模拟推理输出。当前按分镜启动对齐进程，单次限时 120 秒。模型加载耗时、长音频资源占用和真实中英文混读精度尚待测量。
 
 ## 导出驱动
 

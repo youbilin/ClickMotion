@@ -96,7 +96,7 @@ export function splitVoiceTakeToBlocks({ transcriptWords = [], blocks = [], tota
     const rawStartMs = atomStream[chosen.atomStart].startMs;
     const rawEndMs = atomStream[chosen.atomEnd - 1].endMs;
     const paddedStartMs = Math.max(0, rawStartMs - 60);
-    const maxEndMs = Number.isFinite(Number(totalDurationMs)) ? Number(totalDurationMs) : rawEndMs + 120;
+    const maxEndMs = totalDurationMs != null && Number.isFinite(Number(totalDurationMs)) ? Number(totalDurationMs) : rawEndMs + 120;
     const paddedEndMs = Math.min(maxEndMs, Math.max(paddedStartMs + 250, rawEndMs + 120));
 
     const words = transcriptWords
@@ -104,7 +104,7 @@ export function splitVoiceTakeToBlocks({ transcriptWords = [], blocks = [], tota
       .map((w) => ({
         word: w.word,
         startMs: Math.max(0, Math.round((w.startMs || 0) - paddedStartMs)),
-        endMs: Math.max(20, Math.round((w.endMs || 0) - paddedStartMs)),
+        endMs: Math.max(0, Math.round((w.endMs || 0) - paddedStartMs)),
       }));
 
     segments.push({
@@ -112,7 +112,7 @@ export function splitVoiceTakeToBlocks({ transcriptWords = [], blocks = [], tota
       text: blk.text,
       startMs: paddedStartMs,
       endMs: paddedEndMs,
-      durationMs: Math.max(250, paddedEndMs - paddedStartMs),
+      durationMs: paddedEndMs - paddedStartMs,
       score: chosen.score,
       retakeSkipped: candidates.length > 1,
       words,

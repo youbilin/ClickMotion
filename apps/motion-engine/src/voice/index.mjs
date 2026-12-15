@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alignKnownScript,
   applyEmphasisToWords,
   captionsForVoiceover,
   exportSrt,
@@ -10,6 +9,7 @@ import {
   restorePunctuationFromScript,
   stripCueMarkup,
 } from '../captions/captions.js';
+import { alignNarration, matchScript, validateWords } from '../captions/forced-aligner.mjs';
 import { decodeAudio, defaultFfmpegBinary, probeMedia } from '../render/media.mjs';
 import { sliceTakeToWavFiles, splitVoiceTakeToBlocks } from './split-take.mjs';
 import { resolveTtsConfig } from './providers/index.mjs';
@@ -27,6 +27,7 @@ export async function voiceAndCaptions({
   provider = 'synthetic',
   audioPath = null,
   transcriptWords = null,
+  aligner = 'auto',
   voice,
   speed = 1,
   captionStyle = null,
@@ -56,6 +57,12 @@ export async function voiceAndCaptions({
   const captions = [];
   const resolvedCues = {};
   const updatedSegments = [];
+  const alignmentFallbacks = new Set();
+  async function align(text, decoded, matchTake) {
+    const aligned = await alignNarration({ text, ...decoded, aligner, signal, matchTake });
+    aligned.failed.forEach(engine => alignmentFallbacks.add(engine));
+    return aligned;
+  }
 
   if (mode === 'split-take') {
     if (!audioPath || !fs.existsSync(path.resolve(audioPath))) {
@@ -63,18 +70,33 @@ export async function voiceAndCaptions({
     }
     const absAudio = path.resolve(audioPath);
     const probed = await probeMedia(absAudio, { signal });
-    let words = Array.isArray(transcriptWords) && transcriptWords.length ? transcriptWords : null;
-    if (!words) {
-      const decoded = await decodeAudio(absAudio, { ffmpeg, sampleRate: 16000, channels: 1, signal });
-      const combinedText = script.segments.map((s) => stripCueMarkup(parseNarrationMarkup(s.narration || '').plainText)).join(' ');
-      words = alignKnownScript(combinedText, decoded.samples, decoded.sampleRate).words;
-    }
-
-    const split = splitVoiceTakeToBlocks({
-      transcriptWords: words,
+    const splitWords = transcript => splitVoiceTakeToBlocks({
+      transcriptWords: transcript,
       blocks: script.segments,
       totalDurationMs: probed.durationMs,
     });
+    function matchTake(transcript) {
+      const result = splitWords(transcript);
+      const byId = new Map(result.segments.map(segment => [segment.blockId, segment]));
+      for (const seg of script.segments) {
+        if (!parseNarrationMarkup(seg.narration).plainText) continue;
+        const segment = byId.get(seg.id);
+        if (!segment) throw new Error('No matching take for a spoken segment.');
+        segment.words = matchScript(segment.words, seg.narration);
+      }
+      return result;
+    }
+    let take;
+    let alignment = 'split-take';
+    let words = Array.isArray(transcriptWords) && transcriptWords.length
+      ? validateWords(transcriptWords, probed.durationMs) : null;
+    if (!words) {
+      const decoded = await decodeAudio(absAudio, { ffmpeg, sampleRate: 16000, channels: 1, signal });
+      const combinedText = script.segments.map((s) => stripCueMarkup(parseNarrationMarkup(s.narration || '').plainText)).join(' ');
+      ({ words, alignment, take } = await align(combinedText, decoded, matchTake));
+    }
+
+    const split = take || splitWords(words);
     const sliced = await sliceTakeToWavFiles({
       audioPath: absAudio,
       segments: split.segments,
@@ -93,7 +115,7 @@ export async function voiceAndCaptions({
 
       if (match) {
         const cleanPlain = stripCueMarkup(parsed.plainText);
-        const restored = applyEmphasisToWords(
+        const restored = take ? match.words : applyEmphasisToWords(
           restorePunctuationFromScript(match.words, cleanPlain),
           parsed.withoutCues,
         );
@@ -109,13 +131,14 @@ export async function voiceAndCaptions({
           durationMs: match.durationMs,
           wavPath: match.wavPath,
           retakeSkipped: match.retakeSkipped,
+          alignment,
         };
         voiceovers.push(vo);
         captions.push(
           ...captionsForVoiceover(
             { id: vo.id, sceneId: seg.id, startMs },
             restored,
-            { aspectRatio: resolvedAspect, alignment: 'split-take' },
+            { aspectRatio: resolvedAspect, alignment },
           ),
         );
       }
@@ -174,7 +197,7 @@ export async function voiceAndCaptions({
           }
         }
         const decoded = await decodeAudio(stagedPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });
-        const aligned = alignKnownScript(parsed.withoutCues, decoded.samples, decoded.sampleRate);
+        const aligned = await align(parsed.withoutCues, decoded);
         const segDurationMs = Math.max(seg.durationMs || 1500, decoded.durationMs + 350);
         const segCues = resolveCuesFromWords(parsed.cues, aligned.words, decoded.durationMs).map((c) => ({
           ...c,
@@ -233,6 +256,7 @@ export async function voiceAndCaptions({
     mode,
     provider,
     usage,
+    alignmentFallbacks: [...alignmentFallbacks],
     captionStyle: resolvedCaptionStyle,
     totalDurationMs: updatedSegments.at(-1)?.endMs || 0,
     voiceovers,
@@ -243,6 +267,7 @@ export async function voiceAndCaptions({
   return {
     provider,
     usage,
+    alignmentFallbacks: [...alignmentFallbacks],
     voiceovers,
     captions,
     resolvedCues,

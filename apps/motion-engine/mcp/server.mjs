@@ -13,6 +13,7 @@ import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
 import { voiceAndCaptions } from '../src/voice/index.mjs';
+import { ALIGNERS } from '../src/captions/forced-aligner.mjs';
 
 export const SERVER_INFO = Object.freeze({
   name: 'clickmotion',
@@ -128,6 +129,7 @@ export const TOOLS = Object.freeze([
         provider: { type: 'string', enum: TTS_PROVIDER_IDS, description: 'Default synthetic. Configure endpoints and keys in the server environment.' },
         audioPath: { type: 'string' },
         transcriptWords: { type: 'array', items: { type: 'object' } },
+        aligner: { type: 'string', enum: ALIGNERS, description: 'Auto tries configured local models before estimated timing. Explicit engines require a valid result.' },
         voice: { type: 'string' },
         speed: { type: 'number', minimum: 0.25, maximum: 4 },
         model: { type: 'string' },
@@ -277,6 +279,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         provider: args.provider || 'synthetic',
         audioPath: args.audioPath || null,
         transcriptWords: args.transcriptWords || null,
+        aligner: args.aligner,
         voice: args.voice,
         speed: args.speed,
         captionStyle: args.captionStyle,
@@ -298,6 +301,8 @@ export async function handleToolCall(name, args = {}, context = {}) {
         srtPath: res.srtPath,
         voiceManifestPath: res.voiceManifestPath,
         provider: res.provider,
+        alignments: [...new Set(res.voiceovers.map(vo => vo.alignment))],
+        alignmentFallbacks: res.alignmentFallbacks,
         usage: res.usage,
         voiceoverCount: res.voiceovers.length,
         captionCount: res.captions.length,

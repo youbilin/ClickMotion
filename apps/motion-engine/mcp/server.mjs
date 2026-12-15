@@ -94,7 +94,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'compose_scenes',
-    description: 'Composes script.json, .cvcap packages, web captures, and aligned voiceover cues into one continuous timeline.json built solely from the 5 non-PPT primitives.',
+    description: 'Composes script.json, .cvcap packages, web captures, and aligned voiceover cues into one continuous timeline.json using seven primitives, including benchmark-motion and sequence-lane.',
     inputSchema: {
       type: 'object',
       properties: {

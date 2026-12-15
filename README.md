@@ -3,7 +3,7 @@
 Two decoupled products connected by one open lossless desktop capture protocol (`.cvcap`):
 
 1. **ClickCapture (`apps/capture-studio`)** — High-craft lossless desktop screen recorder built with Rust + Tauri v2 + Windows Graphics Capture (`WGC`) + React/Canvas2D. Captures crisp 4:4:4 RGBA screen tiles **with zero OS cursor burned into pixels**, records 120Hz `cursor.jsonl` + UIA control `bbox` / password auto-redaction (`events.jsonl`), mixes dual-track WASAPI audio (`mic.wav` + `system.wav`), supports guided Shotlist mode (`--shotlist` / `cvcap://shoot?list=...`), and exports MP4, GIF, or `.cvcap` packages.
-2. **ClickMotion (`apps/motion-engine`)** — AI-native depth-first technical video engine. Mines verifiable repository evidence into a 5-beat Argument Spine, composes continuous non-PPT stages from 5 visual primitives (including `2.2x+` macro `.cvcap` zoom & `2.5D` depth-tilt bridges), aligns word-level voice/captions within the `0.82H` bottom safe zone, renders a H.264/AAC `master.mp4` directly from headless Chromium + FFmpeg, and ships a lightweight `review.html` annotation player + a **6-tool MCP server**.
+2. **ClickMotion (`apps/motion-engine`)** — AI-native depth-first technical video engine. Mines verifiable repository evidence into a 5-beat Argument Spine, composes continuous non-PPT stages from 7 visual primitives (including `2.2x+` macro `.cvcap` zoom & `2.5D` depth-tilt bridges), aligns word-level voice/captions within the `0.82H` bottom safe zone, renders a H.264/AAC `master.mp4` directly from headless Chromium + FFmpeg, and ships a lightweight `review.html` annotation player + a **6-tool MCP server**.
 3. **CVCap Protocol (`packages/cvcap`)** — Shared thin lossless tile-diff protocol SDK for Node.js, Browser/WebView2, and Rust (`FRAME_SKIP` writes 0 bytes on unchanged ticks; QOI & lossless WebP codecs).
 
 > Legacy ClickVideo V1 (Chrome MV3 extension & Electron desktop workbench) is preserved verbatim on branch [`archive/v1`](../../tree/archive/v1).
@@ -31,7 +31,7 @@ See the [V3 design and milestone plan](docs/v3/README.md).
 click-demo-ext/
 ├── packages/cvcap/        # Lossless .cvcap & shotlist.json protocol (Node + Browser + Rust)
 ├── apps/capture-studio/   # ClickCapture Tauri v2 desktop app + overlays + React/Canvas2D editor
-├── apps/motion-engine/    # ClickMotion depth-first script engine, 5 primitives, renderer, 6-tool MCP
+├── apps/motion-engine/    # ClickMotion depth-first script engine, 7 primitives, renderer, 6-tool MCP
 ├── mcp/server.mjs         # Compatibility MCP shim delegating to apps/motion-engine/mcp/server.mjs
 ├── skills/                # V2 Agent Skills (clickmotion-v2, clickcapture-shotlist)
 └── docs/v2/               # Canonical V2 architecture & protocol specifications

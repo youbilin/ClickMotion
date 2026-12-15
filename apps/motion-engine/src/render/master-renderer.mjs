@@ -8,6 +8,7 @@ import { renderVideo } from './video-renderer.mjs';
 import { resolveEncoder } from './hw-encoder.mjs';
 import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
+import { validateDataScene } from '../primitives/data-stage.js';
 
 export function resolveCanvasDimensions(aspectRatio = '16:9', resolution = '1080p') {
   const res = String(resolution || '1080p').toLowerCase();
@@ -55,6 +56,7 @@ export function composeTimeline({
   let cursorMs = 0;
 
   for (const seg of sourceScript.segments) {
+    validateDataScene(seg);
     const durationMs = Math.max(800, Math.round(Number(seg.durationMs) || 3500));
     const startMs = cursorMs;
     const endMs = startMs + durationMs;

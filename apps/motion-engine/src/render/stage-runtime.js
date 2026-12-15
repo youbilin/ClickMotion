@@ -4,6 +4,8 @@ import { mount as mountContinuousCanvas } from '../primitives/continuous-canvas.
 import { mount as mountCodeMagicMove } from '../primitives/code-magic-move.js';
 import { mount as mountTerminalTrace } from '../primitives/terminal-trace.js';
 import { mount as mountEditorialStatement } from '../primitives/editorial-statement.js';
+import { mount as mountBenchmark } from '../primitives/benchmark-motion.js';
+import { mount as mountSequence } from '../primitives/sequence-lane.js';
 import { easeInOutCubic, resolvePalette } from '../primitives/palette.js';
 
 const PRIMITIVE_MOUNTS = {
@@ -12,6 +14,8 @@ const PRIMITIVE_MOUNTS = {
   'code-magic-move': mountCodeMagicMove,
   'terminal-trace': mountTerminalTrace,
   'editorial-statement': mountEditorialStatement,
+  'benchmark-motion': mountBenchmark,
+  'sequence-lane': mountSequence,
 };
 
 function isLightBg(hex) {

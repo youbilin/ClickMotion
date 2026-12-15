@@ -1,7 +1,7 @@
 {
   "name": "@clickvideo/motion-engine",
   "version": "2.0.0",
-  "description": "ClickMotion — depth-first narrative engine, 5 non-PPT cinematic primitives, .cvcap cinema stage, and 6-tool MCP",
+  "description": "ClickMotion — depth-first narrative engine, 7 primitives, .cvcap cinema stage, and 6-tool MCP",
   "license": "MIT",
   "type": "module",
   "bin": {

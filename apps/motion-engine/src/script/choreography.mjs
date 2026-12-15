@@ -7,6 +7,8 @@ export const PRIMITIVES = Object.freeze([
   'code-magic-move',
   'terminal-trace',
   'editorial-statement',
+  'benchmark-motion',
+  'sequence-lane',
 ]);
 
 export const CARRY_OVER_MECHANISMS = Object.freeze([

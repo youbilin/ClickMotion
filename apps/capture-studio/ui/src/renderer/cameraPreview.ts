@@ -58,7 +58,8 @@ export class CameraPreview {
       }
       if (this.closed) return null;
       this.notify('');
-      const frame = Math.floor(ms * 30 / 1000);
+      // Match gpu/pip.rs when the source clock rounds 33.33 ms down to 33 ms.
+      const frame = Math.floor((ms * 30 + 15) / 1000);
       if (frame / 30 >= video.duration) return null;
       if (this.frame !== frame) {
         const target = Math.min((frame + 0.5) / 30, video.duration - 0.0001);

@@ -73,26 +73,35 @@ impl CameraRequest {
     }
 }
 
+// File handles can outlive a completed media operation briefly on Windows.
+// Retain TempPath ownership through retries and never replace another take.
+fn publish(mut path: TempPath, target: &Path) -> std::io::Result<()> {
+    let mut delays = [20, 40, 80, 160, 320, 640].into_iter();
+    loop {
+        match path.persist_noclobber(target) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && matches!(e.error.raw_os_error(), Some(32 | 33)) => {
+                let Some(delay) = delays.next() else {
+                    return Err(e.error);
+                };
+                path = e.path;
+                thread::sleep(Duration::from_millis(delay));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+}
+
 /// Never infer a camera from stray files. The recorder must finish and the
 /// same decoder used for export must be able to read a complete first frame.
 pub fn attach(path: TempPath, dir: &Path, writer: &mut CvcapWriter) -> Result<()> {
-    let pip = CameraPip {
+    crate::gpu::pip::Camera::validate(&path)?;
+    publish(path, &dir.join(TRACK))?;
+    writer.set_camera_rel(Some(TRACK.into()));
+    writer.edit_recipe_mut().camera_pip = Some(CameraPip {
         enabled: Some(true),
         ..Default::default()
-    };
-    let edit = cvcap::EditRecipe {
-        camera_pip: Some(pip),
-        ..Default::default()
-    };
-    {
-        let mut decoder = crate::gpu::pip::Camera::default();
-        decoder
-            .layer(Some(&path), &edit, 0, (1280, 720))?
-            .ok_or("Empty camera recording")?;
-    }
-    path.persist_noclobber(dir.join(TRACK))?;
-    writer.set_camera_rel(Some(TRACK.into()));
-    writer.edit_recipe_mut().camera_pip = edit.camera_pip;
+    });
     Ok(())
 }
 
@@ -241,4 +250,36 @@ fn record(
         return Err("Camera recording failed".into());
     }
     Ok(path)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    #[test]
+    fn camera_publication_survives_a_brief_sharing_violation_without_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join(TRACK);
+        let temp = || {
+            tempfile::NamedTempFile::new_in(root.path())
+                .unwrap()
+                .into_temp_path()
+        };
+        let path = temp();
+        fs::write(&path, b"first").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let unlock = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(lock);
+        });
+        publish(path, &target).unwrap();
+        unlock.join().unwrap();
+        assert!(publish(temp(), &target).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"first");
+    }
 }

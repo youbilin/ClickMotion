@@ -744,7 +744,7 @@ fn pipe_frames(
         }
         previous_end = span.src_end_ms;
         let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
-        let frame = match gpu.as_mut().map(|g| {
+        let written = match gpu.as_mut().map(|g| {
             g.render(
                 &raw,
                 recipe,
@@ -753,9 +753,12 @@ fn pipe_frames(
                 src_ms,
                 reader.events(),
                 pip.as_ref(),
+                |rgba| stdin.write_all(&rgba),
             )
         }) {
-            Some(Ok(frame)) => frame,
+            // Pipe failures may follow partial writes. Never retry those
+            // through the CPU compositor or frame boundaries would shift.
+            Some(Ok(written)) => written,
             other => {
                 if let Some(Err(e)) = other {
                     eprintln!("GPU readback failed: {e}");
@@ -768,12 +771,16 @@ fn pipe_frames(
                 }
                 let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
                 text.cpu(&mut frame, out_w, out_h, &layout);
-                frame
+                stdin.write_all(&frame)
             }
         };
         previous = Some(pose);
-        stdin.write_all(&frame).map_err(|e| e.to_string())
+        written.map_err(|e| e.to_string())
     });
+    #[cfg(test)]
+    if let Some(gpu) = gpu.as_ref() {
+        eprintln!("ClickCapture {:?}", gpu.transfers);
+    }
     drop(stdin);
     let status = child.wait().map_err(|e| e.to_string())?;
     let message = diagnostics.join().unwrap_or_default();
@@ -1286,32 +1293,29 @@ mod tests {
 
         let path = temp();
         let encoder = select_encoder(&ffmpeg, (320, 240), 30).unwrap();
-        assert!(Command::new(&ffmpeg)
+        let mut input = Command::new(&ffmpeg)
             .args([
-                "-y",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=red:s=320x240:r=30:d=0.4",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=blue:s=320x240:r=30:d=0.4",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=lime:s=320x240:r=30:d=0.2",
-                "-filter_complex",
-                "concat=n=3:v=1:a=0",
-                "-an",
+                "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "320x240", "-r",
+                "30", "-i", "pipe:0", "-an",
             ])
             .args(mp4_video_encoder_args(encoder, (320, 240)))
             .arg(&path)
-            .status()
-            .unwrap()
-            .success());
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A distinct luminance per frame catches one-frame skips that long
+        // colour blocks conceal. Allow for limited-range H.264 rounding.
+        let level = |index: usize| 15 + index as u8 * 8;
+        for i in 0..30 {
+            let v = level(i);
+            input
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(&[v, v, v, 255].repeat(320 * 240))
+                .unwrap();
+        }
+        assert!(input.wait().unwrap().success());
         crate::camera_capture::attach(path, &dir, &mut writer).unwrap();
         let manifest = writer.finish(Some(1000), false).unwrap();
         assert_eq!(manifest.tracks.camera.as_deref(), Some("camera.mp4"));
@@ -1330,12 +1334,28 @@ mod tests {
         let bytes = std::fs::read(raw).unwrap();
         let stride = 160 * 90 * 4;
         assert_eq!(bytes.len(), 30 * stride);
-        for (index, channel) in [(0, 0), (14, 0), (15, 2), (22, 2), (25, 1), (29, 1)] {
+        for index in 0..30 {
+            let source = if index < 15 { index / 2 } else { index };
             let pos = stride * index + (72 * 160 + 142) * 4;
             assert!(
-                bytes[pos + channel] > 210,
-                "frame {index}: {:?}",
+                bytes[pos].abs_diff(level(source)) <= 3,
+                "frame {index} expected source {source}: {:?}",
                 &bytes[pos..pos + 4]
+            );
+        }
+        let mut decoder = crate::gpu::pip::Camera::default();
+        let track = dir.join("camera.mp4");
+        for index in [19, 1, 28, 2, 0, 29] {
+            let ms = (index as u64 * 1000 + 15) / 30;
+            let layer = decoder
+                .layer(Some(&track), &recipe, ms, (160, 90))
+                .unwrap()
+                .unwrap();
+            assert_eq!(layer.frame_index, index as u64);
+            assert!(
+                layer.rgba[0].abs_diff(level(index)) <= 3,
+                "seek {ms}ms: {}",
+                layer.rgba[0]
             );
         }
     }

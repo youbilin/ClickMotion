@@ -1,6 +1,8 @@
 use super::{device, physics::Pose};
 use crate::export::parse_hex_rgb;
 use cvcap::{EditRecipe, EventRecord};
+use std::borrow::Cow;
+use std::sync::{Arc, Weak};
 use wgpu::{util::DeviceExt, *};
 
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -33,7 +35,56 @@ fn pipeline(device: &Device, source: &str) -> RenderPipeline {
     })
 }
 
+// The second blur pass writes back into the source texture. Its identity
+// therefore includes the exact, ordered, pixel-aligned mask commands.
+fn active_masks(recipe: &EditRecipe, ms: u64, w: u32, h: u32) -> Vec<[u32; 5]> {
+    recipe
+        .redactions
+        .iter()
+        .filter(|r| r.start_ms <= ms && ms <= r.end_ms)
+        .filter_map(|red| {
+            let x = (red.x * w as f64).floor() as u32;
+            let y = (red.y * h as f64).floor() as u32;
+            let right = (((red.x + red.w) * w as f64).ceil() as u32).min(w);
+            let bottom = (((red.y + red.h) * h as f64).ceil() as u32).min(h);
+            let mode = match red.mode.as_str() {
+                "solid" => 2,
+                "mosaic" => 1,
+                _ => 0,
+            };
+            (x < right && y < bottom).then_some([x, y, right, bottom, mode])
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Resident {
+    // Keep identity without pinning a decoded 4K frame after LRU eviction.
+    source: Weak<Vec<u8>>,
+    masks: Vec<[u32; 5]>,
+    // Each compositor belongs to exactly one package and camera decoder.
+    camera: Option<u64>,
+}
+
+impl Resident {
+    fn matches(&self, raw: &Arc<Vec<u8>>, masks: &[[u32; 5]]) -> bool {
+        self.source.as_ptr() == Arc::as_ptr(raw) && self.masks == masks
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct Transfers {
+    source_uploads: usize,
+    camera_uploads: usize,
+    packed_frames: usize,
+    borrowed_frames: usize,
+}
+
 pub struct Compositor {
+    resident: Resident,
+    #[cfg(test)]
+    pub transfers: Transfers,
     device: Device,
     queue: Queue,
     scene: RenderPipeline,
@@ -97,6 +148,9 @@ impl Compositor {
             return Err(e.to_string());
         }
         Ok(Self {
+            resident: Resident::default(),
+            #[cfg(test)]
+            transfers: Transfers::default(),
             device,
             queue,
             scene,
@@ -177,61 +231,56 @@ impl Compositor {
         pass.draw(0..3, 0..1);
     }
 
-    pub fn render(
+    pub fn render<T>(
         &mut self,
-        raw: &[u8],
+        raw: &Arc<Vec<u8>>,
         recipe: &EditRecipe,
         pose: &Pose,
         previous: &Pose,
         ms: u64,
         events: &[EventRecord],
         pip: Option<&super::pip::Layer>,
-    ) -> Result<Vec<u8>, String> {
+        consume: impl FnOnce(Cow<'_, [u8]>) -> T,
+    ) -> Result<T, String> {
         let (w, h) = (self.source.width(), self.source.height());
         let (ow, oh) = (self.target.width(), self.target.height());
         if raw.len() != w as usize * h as usize * 4 {
             return Err("Invalid source frame".into());
         }
-        self.queue.write_texture(
-            self.source.as_image_copy(),
-            raw,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: None,
-            },
-            self.source.size(),
-        );
+        // Only commit the new identities after successful submission and
+        // readback. A failed draw must force a fresh upload on retry.
+        let previous_textures = std::mem::take(&mut self.resident);
+        let masks = active_masks(recipe, ms, w, h);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for red in recipe
-            .redactions
-            .iter()
-            .filter(|r| r.start_ms <= ms && ms <= r.end_ms)
-        {
-            let x = (red.x * w as f64).floor() as u32;
-            let y = (red.y * h as f64).floor() as u32;
-            let right = (((red.x + red.w) * w as f64).ceil() as u32).min(w);
-            let bottom = (((red.y + red.h) * h as f64).ceil() as u32).min(h);
-            if x >= right || y >= bottom {
-                continue;
+        if !previous_textures.matches(raw, &masks) {
+            self.queue.write_texture(
+                self.source.as_image_copy(),
+                raw,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: None,
+                },
+                self.source.size(),
+            );
+            #[cfg(test)]
+            {
+                self.transfers.source_uploads += 1;
             }
-            let mode = match red.mode.as_str() {
-                "solid" => 2,
-                "mosaic" => 1,
-                _ => 0,
-            };
-            for (src, dst, dx, dy) in [
-                (&self.source, &self.scratch, 1, 0),
-                (&self.scratch, &self.source, 0, 1),
-            ] {
-                let params = [x, y, right, bottom, dx, dy, mode, 0];
-                self.pass(
-                    &mut encoder,
-                    src,
-                    dst,
-                    bytemuck::cast_slice(&params),
-                    Some([x, y, right - x, bottom - y]),
-                );
+            for &[x, y, right, bottom, mode] in &masks {
+                for (src, dst, dx, dy) in [
+                    (&self.source, &self.scratch, 1, 0),
+                    (&self.scratch, &self.source, 0, 1),
+                ] {
+                    let params = [x, y, right, bottom, dx, dy, mode, 0];
+                    self.pass(
+                        &mut encoder,
+                        src,
+                        dst,
+                        bytemuck::cast_slice(&params),
+                        Some([x, y, right - x, bottom - y]),
+                    );
+                }
             }
         }
         let bg = &recipe.frame.background;
@@ -295,16 +344,22 @@ impl Compositor {
             })
             .map_or(-1.0, |e| (ms - e.t) as f64 / 360.0);
         let camera_rect = if let Some(layer) = pip {
-            self.queue.write_texture(
-                self.camera.as_image_copy(),
-                layer.rgba,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(super::pip::SIDE * 4),
-                    rows_per_image: None,
-                },
-                self.camera.size(),
-            );
+            if previous_textures.camera != Some(layer.frame_index) {
+                self.queue.write_texture(
+                    self.camera.as_image_copy(),
+                    layer.rgba,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(super::pip::SIDE * 4),
+                        rows_per_image: None,
+                    },
+                    self.camera.size(),
+                );
+                #[cfg(test)]
+                {
+                    self.transfers.camera_uploads += 1;
+                }
+            }
             layer.rect
         } else {
             [0.0; 4]
@@ -387,12 +442,34 @@ impl Compositor {
         rx.recv()
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
-        let mut rgba = Vec::with_capacity(ow as usize * oh as usize * 4);
-        for row in slice.get_mapped_range().chunks_exact(self.pitch as usize) {
-            rgba.extend_from_slice(&row[..ow as usize * 4]);
-        }
+        self.resident = Resident {
+            source: Arc::downgrade(raw),
+            masks,
+            camera: pip.map(|layer| layer.frame_index),
+        };
+        let mapped = slice.get_mapped_range();
+        let result = if self.pitch == ow * 4 {
+            // FFmpeg can consume tightly packed RGBA directly from the mapped
+            // staging buffer. Preview still takes ownership for Tauri IPC.
+            #[cfg(test)]
+            {
+                self.transfers.borrowed_frames += 1;
+            }
+            consume(Cow::Borrowed(&mapped))
+        } else {
+            #[cfg(test)]
+            {
+                self.transfers.packed_frames += 1;
+            }
+            let mut rgba = Vec::with_capacity(ow as usize * oh as usize * 4);
+            for row in mapped.chunks_exact(self.pitch as usize) {
+                rgba.extend_from_slice(&row[..ow as usize * 4]);
+            }
+            consume(Cow::Owned(rgba))
+        };
+        drop(mapped);
         self.readback.unmap();
-        Ok(rgba)
+        Ok(result)
     }
 }
 
@@ -400,6 +477,24 @@ impl Compositor {
 mod tests {
     use super::*;
     use cvcap::{CursorSample, RedactionEntry};
+
+    #[test]
+    fn source_reuse_requires_the_same_snapshot_and_ordered_masks() {
+        let mut pixels = Arc::new(vec![0; 16]);
+        let masks = [[0, 0, 1, 2, 1], [0, 0, 2, 2, 2]];
+        let resident = Resident {
+            source: Arc::downgrade(&pixels),
+            masks: masks.to_vec(),
+            camera: None,
+        };
+        assert!(resident.matches(&pixels.clone(), &masks));
+        assert!(!resident.matches(&pixels, &[masks[1], masks[0]]));
+        assert!(!resident.matches(&pixels, &[]));
+        assert!(!resident.matches(&Arc::new(vec![0; 16]), &masks));
+        Arc::make_mut(&mut pixels)[0] = 255;
+        assert!(!resident.matches(&pixels, &masks));
+        assert!(resident.source.upgrade().is_none());
+    }
 
     #[test]
     fn gpu_readback_and_redactions() {
@@ -438,21 +533,48 @@ mod tests {
                 }
             })
             .collect();
+        let raw = Arc::new(raw);
         let render = |gpu: &mut Compositor, recipe: &EditRecipe| {
-            gpu.render(&raw, recipe, &pose, &pose, 12, &[], None)
-                .unwrap()
+            gpu.render(&raw, recipe, &pose, &pose, 12, &[], None, |p| {
+                p.into_owned()
+            })
+            .unwrap()
         };
-        assert_eq!(render(&mut gpu, &recipe), raw);
+        assert_eq!(render(&mut gpu, &recipe), *raw);
+        assert_eq!(gpu.transfers.packed_frames, 1);
         let camera = [240u8, 30, 80, 255].repeat((super::super::pip::SIDE.pow(2)) as usize);
-        let layer = super::super::pip::Layer {
+        let mut layer = super::super::pip::Layer {
+            frame_index: 0,
             rgba: &camera,
             rect: [25.0, 25.0, 30.0, 15.0],
         };
         let result = gpu
-            .render(&raw, &recipe, &pose, &pose, 12, &[], Some(&layer))
+            .render(&raw, &recipe, &pose, &pose, 12, &[], Some(&layer), |p| {
+                p.into_owned()
+            })
             .unwrap();
         assert_eq!(result[2525 * 4], 240);
         assert_eq!(result[1010 * 4], 0);
+        layer.rect[0] = 75.0;
+        let moved = gpu
+            .render(&raw, &recipe, &pose, &pose, 20, &[], Some(&layer), |p| {
+                p.into_owned()
+            })
+            .unwrap();
+        assert_eq!(moved[2525 * 4], 0);
+        assert_eq!(moved[2575 * 4], 240);
+        assert_eq!(gpu.transfers.source_uploads, 1);
+        assert_eq!(gpu.transfers.camera_uploads, 1);
+        layer.frame_index = 1;
+        let next = [42u8, 30, 80, 255].repeat((super::super::pip::SIDE.pow(2)) as usize);
+        layer.rgba = &next;
+        let changed = gpu
+            .render(&raw, &recipe, &pose, &pose, 40, &[], Some(&layer), |p| {
+                p[2575 * 4]
+            })
+            .unwrap();
+        assert_eq!(changed, 42);
+        assert_eq!(gpu.transfers.camera_uploads, 2);
         recipe.redactions.push(RedactionEntry {
             id: "r".into(),
             start_ms: 0,
@@ -470,6 +592,8 @@ mod tests {
             .any(|p| p[0] > p[2].saturating_add(40)));
         recipe.captions.cues.clear();
         let blur = render(&mut gpu, &recipe);
+        assert_eq!(gpu.transfers.source_uploads, 2);
+        assert_eq!(render(&mut gpu, &recipe), blur);
         let pixel = |x: usize, y: usize| (100 * y + x) * 4;
         assert!(blur[pixel(49, 50)] > 80 && blur[pixel(49, 50)] < 128);
         assert!(blur[pixel(50, 50)] > 128 && blur[pixel(50, 50)] < 180);
@@ -480,5 +604,15 @@ mod tests {
         recipe.redactions[0].mode = "solid".into();
         let solid = render(&mut gpu, &recipe);
         assert_eq!(&solid[pixel(50, 50)..pixel(51, 50)], &[15, 17, 22, 255]);
+        assert_eq!(gpu.transfers.source_uploads, 4);
+        let restored = gpu
+            .render(&raw, &recipe, &pose, &pose, 101, &[], None, |p| {
+                p.into_owned()
+            })
+            .unwrap();
+        assert_eq!(restored, *raw);
+        assert_eq!(gpu.transfers.source_uploads, 5);
+        assert_eq!(render(&mut gpu, &recipe), solid);
+        assert_eq!(gpu.transfers.source_uploads, 6);
     }
 }

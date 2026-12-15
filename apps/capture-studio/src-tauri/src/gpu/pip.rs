@@ -16,6 +16,7 @@ pub struct Camera {
 }
 
 pub struct Layer<'a> {
+    pub frame_index: u64,
     pub rgba: &'a [u8],
     pub rect: [f32; 4],
 }
@@ -29,8 +30,7 @@ impl Camera {
         self.frame = None;
     }
 
-    fn start(&mut self, path: &Path, frame: u64) -> Result<(), String> {
-        self.stop();
+    fn decoder(path: &Path, frame: u64) -> Result<Command, String> {
         let ffmpeg =
             crate::export::resolve_ffmpeg_binary().ok_or("FFmpeg unavailable for camera")?;
         let mut command = Command::new(ffmpeg);
@@ -42,7 +42,7 @@ impl Camera {
         let filter = format!(
             "fps=30,scale={SIDE}:{SIDE}:force_original_aspect_ratio=increase,crop={SIDE}:{SIDE}"
         );
-        let child = command
+        command
             .args([
                 "-nostdin",
                 "-xerror",
@@ -54,11 +54,30 @@ impl Camera {
             ])
             .arg(path)
             .args([
-                "-an", "-sn", "-vf", &filter, "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+                "-an", "-sn", "-vf", &filter, "-pix_fmt", "rgba", "-f", "rawvideo",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(command)
+    }
+
+    // Let FFmpeg close the file normally before Windows publishes the track.
+    pub fn validate(path: &Path) -> Result<(), String> {
+        let result = Self::decoder(path, 0)?
+            .args(["-frames:v", "1", "pipe:1"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !result.status.success() || result.stdout.len() != (SIDE * SIDE * 4) as usize {
+            return Err("Empty or invalid camera recording".into());
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, path: &Path, frame: u64) -> Result<(), String> {
+        self.stop();
+        let child = Self::decoder(path, frame)?
+            .arg("pipe:1")
             .spawn()
             .map_err(|e| e.to_string())?;
         self.child = Some(child);
@@ -85,7 +104,9 @@ impl Camera {
             self.stop();
             return Err("当前无法移除背景，请在镜头设置中关闭出镜画面后再导出。".into());
         }
-        let target = ms.saturating_mul(30) / 1000;
+        // Source timestamps are rounded to the nearest millisecond. Accept
+        // half a millisecond of rounding at frame boundaries (33 ms is frame 1).
+        let target = ms.saturating_mul(30).saturating_add(15) / 1000;
         // Once the camera ends, keep rendering the screen without probing
         // the file again on every large forward seek.
         if self.pixels.is_empty() && self.frame.is_some_and(|end| target >= end) {
@@ -119,6 +140,7 @@ impl Camera {
             next += 1;
         }
         Ok(Some(Layer {
+            frame_index: target,
             rgba: &self.pixels,
             rect: placement(opt, dimensions),
         }))

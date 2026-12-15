@@ -64,6 +64,7 @@ impl Session {
             ms,
             self.reader.events(),
             pip.as_ref(),
+            |pixels| pixels.into_owned(),
         )
     }
 }
@@ -175,5 +176,7 @@ mod tests {
             end_ms: 900,
         });
         assert_eq!(preview.frame(&edit, 700, &pose, &pose).unwrap()[center], 15);
+        edit.redactions.clear();
+        assert_eq!(preview.frame(&edit, 700, &pose, &pose).unwrap(), frame);
     }
 }

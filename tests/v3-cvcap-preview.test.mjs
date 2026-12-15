@@ -105,7 +105,7 @@ test('Camera PiP seeks a local WebM, obeys corner, size, shape and masking, and 
   await writer.writeFrame(0, new Uint8Array(new Uint32Array(160 * 90).fill(0xff111111).buffer));
   const { edit } = await writer.finish({ durationMs: 1000 });
   const track = join(pkg, writer.cameraRel);
-  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90:r=30:d=0.4',
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', "color=red:s=160x90:r=30:d=0.4,drawbox=color=blue:t=fill:enable='eq(n,1)'",
     '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=30:d=0.4', '-filter_complex',
     'concat=n=2:v=1:a=0', '-c:v', 'libvpx', '-threads', '1', '-an', track], { windowsHide: true });
   const ui = createRequire(new URL('../apps/capture-studio/ui/package.json', import.meta.url));
@@ -114,7 +114,7 @@ test('Camera PiP seeks a local WebM, obeys corner, size, shape and masking, and 
   t.after(() => host.close());
   const browser = await launchBrowser();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const page = await browser.newPage({ viewport: { width: 1200, height: 700 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
@@ -141,7 +141,11 @@ test('Camera PiP seeks a local WebM, obeys corner, size, shape and masking, and 
   };
   const seek = ms => page.locator('.track-lane').first().evaluate((el, ms) => {
     const r = el.getBoundingClientRect();
-    el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width * ms / 1000 }));
+    // MouseEvent truncates fractional coordinates. Use a wide enough lane
+    // and round to the nearest pixel to hit the intended millisecond.
+    const clientX = Math.round(r.left + r.width * ms / 1000);
+    if (Math.round((clientX - r.left) / r.width * 1000) !== ms) throw new Error('Inexact timeline seek');
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX }));
   }, ms);
   const pixel = (x, y, channel) => page.waitForFunction(([x, y, channel]) => {
     const ctx = document.querySelector('.stage-canvas')?.getContext('2d');
@@ -152,6 +156,10 @@ test('Camera PiP seeks a local WebM, obeys corner, size, shape and masking, and 
   await open();
   await pixel(1136, 576, 0);
   assert.equal(await page.evaluate(() => window.cameras.size), 1);
+  await seek(33);
+  await pixel(1136, 576, 2);
+  await seek(67);
+  await pixel(1136, 576, 0);
   await seek(610);
   await pixel(1136, 576, 2);
   await seek(920);

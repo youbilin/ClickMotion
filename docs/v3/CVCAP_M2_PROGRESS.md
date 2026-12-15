@@ -3,7 +3,8 @@
 ## 已交付：ZPNG 与 LZ4 双向瓦片编解码
 
 - 保留 CVF v1 的 16 字节头、帧 chunk、24 字节索引和既有 codec 编号。新增 `codec = 3` 的 `cvf-tile-zpng` 与 `codec = 4` 的 `cvf-tile-lz4`，原 QOI、WebP 编号和读取路径不变。
-- ZPNG 每行在 None、Sub、Up、Paeth 预测中确定性选择残差分数最低项，再用 Zstandard level 1 压缩。瓦片头采用 V3 规范中的 8 字节布局，当前不使用字典。
+- Rust 实时 ZPNG 编码器对相同行直接使用 Up，其余行最多采样 16 个像素，在 None、Sub、Up 之间选择。解码端保留 Paeth，兼容原有包和 JavaScript 写入器。Zstandard 仍使用 level 1，保留 8 字节瓦片头，当前不使用字典。
+- Rust 在编码线程复用 Zstandard 上下文和两块暂存缓冲。普通录制线程以 9 MiB 滤波缓冲容量为保留上限，Rayon 工作线程以 512 KiB 为上限。超过上限时两块缓冲都在本次编码后释放。解码 Up 行直接累加上一行，省去逐字节预测器分支。
 - LZ4 使用 V3 规定的尺寸前缀块格式，当前保存原始 RGBA，不启用 Sub 预滤波。
 - Rust 脏瓦片由 Rayon 并行编码。结果按原网格顺序汇总，写入与索引时间顺序保持确定性。Node/WASM 路径提供纯 JavaScript LZ4 块编码器。
 - Node Zstandard 优先使用运行时原生实现。Node 20 和浏览器使用 `zstd-codec` 的 MIT WebAssembly fallback。该依赖隔离在 `packages/cvcap`，根 `package.json` 仍不引入依赖。Rust crate 仅增加 MIT、Apache-2.0、BSD 兼容依赖。
@@ -72,7 +73,7 @@
 
 - `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
-- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 5 项 Rust 测试通过。
+- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 7 项 Rust 测试通过，新增跨尺寸复用、透明通道及旧版 Paeth 和 Up 行解码验证。
 - ClickCapture Rust 测试共 37 项通过，3 项按需测试跳过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
 - DXGI 合成测试覆盖多个重叠的移动矩形、源区露出、目标区重绘、非整数缩放、末端像素、无效元数据、SKIP 与 ZPNG 包乱序回读。测试将增量 RGBA 和解码结果分别与完整画面采样逐字节比对。Windows D3D11 WARP 使用 37×13 合成纹理验证行间距、重复映射和最后一个像素的局部更新。后端选择测试覆盖 WGC 能力不足和 DXGI 启动失败。
 - `npm run check`：通过。
@@ -86,9 +87,32 @@
 - Chromium 连接本地 Rust 服务，直接跳转至 3840×2160 合成 QOI 样本的 366 ms 静止帧。三次 `206` 响应分别读取文件头、最近的关键帧及一帧增量，共 134,109 字节，完整 CVF 为 267,921 字节。恢复后的 RGBA 与原始帧 SHA-256 一致。
 - 需要在实际 WebView2 和物理 GPU 中确认隔离状态，以真实 4K 包测量 60 fps 播放、seek 延迟、主线程长任务和内存占用。上述字节数只计算源纹理写入，未计入 Worker 内部整帧恢复、显存分配或最终画布合成。
 
+## 2026-12-15 单线程编码基准
+
+在 Windows build 22631、Intel Core i7-13700H、Rust 1.99.1 x86_64-pc-windows-gnu 上运行独立 CVCap crate 的 release 示例。输入为 41,660,416 字节合成 RGBA。每个场景、每个编码器预热 1 轮，测量 5 轮，分别取编码和解码时间中位数。总吞吐用总原始字节除以各场景中位时间之和，MB 按 1,000,000 字节计算。每轮逐字节核对 RGBA 和尺寸，并检查编码长度稳定。样本生成和断言均在计时外。
+
+| 编码 | 负载字节 | 编码 ms | 解码 ms | 编码 MB/s | 解码 MB/s |
+|---|---:|---:|---:|---:|---:|
+| ZPNG 优化前 | 11,488,045 | 281.774 | 51.302 | 147.85 | 812.06 |
+| ZPNG 优化后 | 11,323,568 | 42.403 | 33.703 | 982.49 | 1,236.10 |
+| LZ4 | 19,337,334 | 16.970 | 15.849 | 2,454.90 | 2,628.55 |
+| QOI | 17,426,297 | 42.822 | 34.720 | 972.88 | 1,199.91 |
+| WebP-m1 | 8,068,044 | 1,008.686 | 78.108 | 41.30 | 533.37 |
+
+优化前基于 `c162fd7` 的编码器运行同一基准。其余三种编码的结果取自优化后的同一次运行。WebP 对照组通过可选的 `webp 0.3.1` 和 `libwebp-sys 0.9.6` 显式设置 `lossless = 1`、`method = 1`、`quality = 75`、`exact = 1`、`thread_level = 0`。WebP 解码走项目原生 `image` 路径。常规桌面构建不启用该基准依赖。
+
+| 场景 | 输入 | ZPNG 编码 ms | WebP-m1 编码 ms | 加速倍数 | 比 QOI 缩小 |
+|---|---|---:|---:|---:|---:|
+| 静态界面 | 1 张 1920×1080 关键帧 | 9.418 | 67.791 | 7.20× | 49.54% |
+| 逐字输入 | 128 块 128×128 瓦片 | 4.538 | 98.946 | 21.80× | 40.99% |
+| 列表滚动 | 128 块 128×128 瓦片 | 10.564 | 126.774 | 12.00× | 41.79% |
+| 动态渐变与颗粒 | 2 张 1920×1080 关键帧 | 17.884 | 715.175 | 39.99× | 33.97% |
+
+这组混合样本中，ZPNG 编码速度达到 WebP-m1 的 23.79 倍，负载比 QOI 小 35.02%。动态样本对综合倍数影响很大，前三个 UI 场景合计 11.97 倍。固定输入只比较编解码器，未包括桌面采集、瓦片查找、文件写入和整包索引。CI 用 `--smoke` 核对小尺寸样本的四种回环，不按耗时判定成败。
+
 ## 尚未验收的指标与剩余工作
 
-- 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
+- 混合合成样本满足速度和体积目标，静态界面与滚动分项速度仍低于 20 倍。还需在真实录制素材、桌面发行构建上测量多核吞吐、关键帧延迟与整包体积。维持现有关键帧间隔和脏瓦片占比阈值，避免仅依赖合成样本调整跳转成本。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
 - 仍需在真实显示器验证 DXGI 驱动下发的移动矩形、多屏切换、系统光标分离及设备丢失后的连续录制，并与 WGC、像素比较路径对照测量高频滚动时的 CPU 占用、压缩率和帧率。合成纹理测试不覆盖物理驱动与 WebView2。
 
@@ -106,6 +130,7 @@ node --test tests/v3-cvcap-worker.test.mjs
 node --test tests/v3-cvcap-preview.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --release --locked --features codec-bench --example codec_bench
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/asset-server/Cargo.toml --locked
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
 npm test

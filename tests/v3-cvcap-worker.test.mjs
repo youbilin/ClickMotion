@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -604,12 +605,27 @@ for (const codec of ['qoi', 'lz4', 'zpng']) {
   });
 }
 
-test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in Node and WASM', async (t) => {
+function makeRust4kPackage(t) {
   const pkg = mkdtempSync(join(tmpdir(), 'cvcap-zpng-4k-'));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   const result = runCargo('run', 'packages/cvcap/rust/Cargo.toml',
     ['--locked', '--bin', 'cvcap_cli', '--', 'generate', pkg, 'cvf-tile-zpng', '--4k'], { stdio: 'pipe' });
   assert.equal(result.status, 0, result.stderr?.toString());
+  return pkg;
+}
+
+function paintRust4kFrame(rgba, f) {
+  rgba.fill(Buffer.from([24, 32, 48, 255]));
+  if (f >= 3) {
+    const pixel = Buffer.from([240, 90 + f * 20, 60, 255]);
+    for (let y = 40; y < 90; y++) rgba.fill(pixel, (3840 * y + 80) * 4, (3840 * y + 130) * 4);
+    rgba.set([17, 34, 51, f], rgba.length - 4);
+  }
+  return rgba;
+}
+
+test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in Node and WASM', async (t) => {
+  const pkg = makeRust4kPackage(t);
   const reference = await openCvcap(pkg, { cacheFrames: 4 });
   t.after(() => reference.close());
   const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
@@ -623,12 +639,7 @@ test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in No
   t.after(() => reader.close());
   const rgba = Buffer.alloc(3840 * 2160 * 4);
   for (const f of [5, 2, 4, 3, 1, 0]) {
-    rgba.fill(Buffer.from([24, 32, 48, 255]));
-    if (f >= 3) {
-      const pixel = Buffer.from([240, 90 + f * 20, 60, 255]);
-      for (let y = 40; y < 90; y++) rgba.fill(pixel, (3840 * y + 80) * 4, (3840 * y + 130) * 4);
-      rgba.set([17, 34, 51, f], rgba.length - 4);
-    }
+    paintRust4kFrame(rgba, f);
     for (const source of [reference, reader]) {
       const frame = await source.getFrameAt(f * 100);
       assert.equal(Buffer.compare(frame.data, rgba), 0, `4K frame ${f}`);
@@ -723,12 +734,14 @@ test('V3 built ClickCapture decodes CVF in Chromium workers and handles a missin
         window.seekResult = null;
         window.workerResult = null;
         this.addEventListener('error', (event) => { window.workerResult = event.message || 'worker error'; });
-        this.addEventListener('message', ({ data }) => {
+        this.addEventListener('message', async ({ data }) => {
           if (data.error) window.workerResult = data.error.message;
           if (data.type === 'ready') window.workerBackend = data.backend;
           if (data.requestId === -1 && data.error) window.seekResult = data.error.message;
           if (data.type === 'frame') {
-            const result = Array.from(new Uint8Array(data.frame.data));
+            // Keep the 4K buffer in Chromium. Only send the digest to the test.
+            const pixels = new Uint8Array(data.frame.data, 0, data.frame.byteLength);
+            const result = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.slice())));
             if (data.requestId === -1) window.seekResult = result;
             else window.workerResult = result;
           }
@@ -737,14 +750,19 @@ test('V3 built ClickCapture decodes CVF in Chromium workers and handles a missin
     };
   });
   await page.goto(`${host.baseUrl}/cvcap/ui/index.html`);
-  for (const [codec, backend] of [
+  const largePkg = makeRust4kPackage(t);
+  const rgba = Buffer.alloc(3840 * 2160 * 4);
+  const digest = (pixels) => [...createHash('sha256').update(pixels).digest()];
+  for (const [codec, backend, large] of [
     ['qoi', 'rust-wasm'], ['lz4', 'rust-wasm'], ['webp', 'native-webp'], ['zpng', 'rust-wasm'],
+    ['zpng', 'rust-wasm', true],
     ['qoi', 'js'], ['lz4', 'js'], ['zpng', 'js'],
+    ['zpng', 'js', true],
   ]) {
     if (codec === 'qoi' && backend === 'js') await page.route('**/*.wasm', (route) => route.abort());
     const previousRequests = wasmRequests.length;
-    const fixture = await makePackage(`cvf-tile-${codec}`);
-    t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+    const fixture = large ? { pkgDir: largePkg } : await makePackage(`cvf-tile-${codec}`);
+    if (!large) t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
     const [worker] = await Promise.all([
       page.waitForEvent('worker'),
       page.locator('input[webkitdirectory]').setInputFiles(fixture.pkgDir),
@@ -753,14 +771,14 @@ test('V3 built ClickCapture decodes CVF in Chromium workers and handles a missin
     await page.waitForFunction(() => window.workerResult != null);
     const result = await page.evaluate(() => window.workerResult);
     assert.ok(Array.isArray(result), `${codec}: ${typeof result === 'string' ? result : 'missing frame'}`);
-    assert.equal(Buffer.compare(Buffer.from(result), fixture.first), 0, codec);
+    assert.deepEqual(result, digest(large ? paintRust4kFrame(rgba, 0) : fixture.first), codec);
     assert.equal(await page.evaluate(() => window.workerBackend), backend, codec);
     assert.equal(wasmRequests.length - previousRequests, codec === 'webp' ? 0 : 1);
-    await page.evaluate(() => window.currentWorker.postMessage({ type: 'get-frame', requestId: -1, timeMs: 366 }));
+    await page.evaluate((timeMs) => window.currentWorker.postMessage({ type: 'get-frame', requestId: -1, timeMs }), large ? 500 : 366);
     await page.waitForFunction(() => window.seekResult != null);
     const seek = await page.evaluate(() => window.seekResult);
     assert.ok(Array.isArray(seek), `${codec} seek: ${typeof seek === 'string' ? seek : 'missing frame'}`);
-    assert.equal(Buffer.compare(Buffer.from(seek), fixture.expected), 0, `${codec} ${backend} seek`);
+    assert.deepEqual(seek, digest(large ? paintRust4kFrame(rgba, 5) : fixture.expected), `${codec} ${backend} seek`);
     assert.equal(zstdRequests.length > 0, codec === 'zpng' && backend === 'js');
     await Promise.all([
       worker.waitForEvent('close', { timeout: 5000 }),

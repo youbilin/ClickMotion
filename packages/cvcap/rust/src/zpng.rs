@@ -1,5 +1,14 @@
 #[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
+
+// The concatenated Zstandard frames contain one continuous sequence of
+// filtered bytes. No padding, index or predictor reset at a frame boundary.
+#[cfg(not(target_arch = "wasm32"))]
+const PART_BYTES: usize = 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const SPLIT_THRESHOLD: usize = 8 * PART_BYTES;
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let p = a as i32 + b as i32 - c as i32;
@@ -117,9 +126,6 @@ impl Encoder {
             filtered,
             compressed,
         } = self;
-        if compressor.is_none() {
-            *compressor = Some(zstd::bulk::Compressor::new(1).map_err(|e| e.to_string())?);
-        }
         let stride = width as usize * 4;
         let pitch = stride + 1;
         if filtered.len() < len {
@@ -127,7 +133,7 @@ impl Encoder {
             filtered.resize(len, 0);
         }
         // Read predictors from the original RGBA, including the row above each
-        // band. Boundaries must not reset Up or introduce extra zstd frames.
+        // band. Boundaries must not reset Up.
         let filter_band = |first: usize, band: &mut [u8]| {
             let mut src = first * stride;
             for dest in band.chunks_exact_mut(pitch) {
@@ -137,7 +143,6 @@ impl Encoder {
             }
         };
         if parallel && len >= 4 * 1024 * 1024 && rayon::current_num_threads() > 1 {
-            use rayon::prelude::*;
             let rows = (256 * 1024 / pitch).max(1);
             filtered[..len]
                 .par_chunks_mut(rows * pitch)
@@ -146,7 +151,13 @@ impl Encoder {
         } else {
             filter_band(0, &mut filtered[..len]);
         }
-        let bound = 8 + zstd::zstd_safe::compress_bound(len);
+        let split = parallel && len >= SPLIT_THRESHOLD;
+        let part_bound = zstd::zstd_safe::compress_bound(PART_BYTES);
+        let bound = 8 + if split {
+            len.div_ceil(PART_BYTES) * part_bound
+        } else {
+            zstd::zstd_safe::compress_bound(len)
+        };
         if compressed.len() < bound {
             compressed.reserve_exact(bound - compressed.len());
             compressed.resize(bound, 0);
@@ -154,13 +165,44 @@ impl Encoder {
         compressed[..2].copy_from_slice(&(width as u16).to_le_bytes());
         compressed[2..4].copy_from_slice(&(height as u16).to_le_bytes());
         compressed[4..8].copy_from_slice(&[0, 1, 0, 0]);
-        let written = compressor
-            .as_mut()
-            .unwrap()
-            .compress_to_buffer(&filtered[..len], &mut compressed[8..])
-            .map_err(|e| format!("ZPNG zstd encode failed: {e}"))?;
+        let written = if split {
+            compress_parts(&filtered[..len], &mut compressed[8..bound], part_bound)?
+        } else {
+            if compressor.is_none() {
+                *compressor = Some(zstd::bulk::Compressor::new(1).map_err(|e| e.to_string())?);
+            }
+            compressor
+                .as_mut()
+                .unwrap()
+                .compress_to_buffer(&filtered[..len], &mut compressed[8..])
+                .map_err(|e| format!("ZPNG zstd encode failed: {e}"))?
+        };
         Ok(&compressed[..8 + written])
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compress_parts(src: &[u8], out: &mut [u8], slot: usize) -> Result<usize, String> {
+    // Each worker owns one disjoint slot in the Writer's existing scratch.
+    let lengths: Result<Vec<_>, _> = out
+        .par_chunks_mut(slot)
+        .enumerate()
+        .map(|(i, dst)| {
+            let start = i * PART_BYTES;
+            let part = &src[start..src.len().min(start + PART_BYTES)];
+            zstd::bulk::compress_to_buffer(part, dst, 1)
+                .map_err(|e| format!("ZPNG zstd encode failed: {e}"))
+        })
+        .collect();
+    let mut written = 0;
+    for (i, n) in lengths?.into_iter().enumerate() {
+        let start = i * slot;
+        if written != start {
+            out.copy_within(start..start + n, written);
+        }
+        written += n;
+    }
+    Ok(written)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -201,7 +243,44 @@ fn decompress(bytes: &[u8], expected: usize) -> Result<Vec<u8>, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn decompress(bytes: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+    if expected >= SPLIT_THRESHOLD && rayon::current_num_threads() > 1 {
+        if let Some(parts) = split_frames(bytes, expected) {
+            let mut filtered = vec![0; expected];
+            let results: Result<Vec<_>, String> = filtered
+                .par_chunks_mut(PART_BYTES)
+                .enumerate()
+                .map(|(i, dst)| {
+                    let n = zstd::bulk::decompress_to_buffer(parts[i], dst)
+                        .map_err(|e| format!("ZPNG zstd decode failed: {e}"))?;
+                    if n != dst.len() {
+                        return Err("ZPNG part length mismatch".into());
+                    }
+                    Ok(())
+                })
+                .collect();
+            results?;
+            return Ok(filtered);
+        }
+    }
     zstd::bulk::decompress(bytes, expected).map_err(|e| format!("ZPNG zstd decode failed: {e}"))
+}
+
+// Only parallelize the Writer's exact layout. Other sizes, unknown content
+// lengths and older single-frame payloads use the original bounded decoder.
+#[cfg(not(target_arch = "wasm32"))]
+fn split_frames(mut bytes: &[u8], mut remaining: usize) -> Option<Vec<&[u8]>> {
+    let mut parts = Vec::with_capacity(remaining.div_ceil(PART_BYTES));
+    while remaining > 0 {
+        let n = remaining.min(PART_BYTES);
+        if zstd::zstd_safe::get_frame_content_size(bytes).ok()?? != n as u64 {
+            return None;
+        }
+        let size = zstd::zstd_safe::find_frame_compressed_size(bytes).ok()?;
+        parts.push(bytes.get(..size)?);
+        bytes = &bytes[size..];
+        remaining -= n;
+    }
+    bytes.is_empty().then_some(parts)
 }
 
 pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
@@ -253,6 +332,41 @@ pub(crate) fn restore_rows(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_keyframes_keep_one_filtered_image_across_zstd_frames() {
+        let (w, h) = (2049, 1025);
+        let expected = (w * 4 + 1) * h;
+        let mut state = 0x3a7b9123u32;
+        let mut rgba: Vec<_> = (0..w * h * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect();
+        // Incompressible data exercises overlapping slot compaction. Repeated
+        // rows across the first split require a predictor from the prior part.
+        let stride = w * 4;
+        rgba.copy_within(126 * stride..127 * stride, 127 * stride);
+        let mut encoder = Encoder::default();
+        let encoded = encoder.encode(&rgba, w as u32, h as u32, true).unwrap();
+        let parts = split_frames(&encoded[8..], expected).unwrap();
+        assert_eq!(parts.len(), 9);
+        let legacy = encode_zpng(&rgba, w as u32, h as u32).unwrap();
+        assert!(split_frames(&legacy[8..], expected).is_none());
+        assert!(decode_zpng(&legacy).unwrap().0 == rgba);
+        // The previous Reader's single bulk call must consume all parts.
+        let rows = zstd::bulk::decompress(&encoded[8..], expected).unwrap();
+        assert!(rows == inflate_rows(&legacy).unwrap().0);
+        assert!(decode_zpng(encoded).unwrap().0 == rgba);
+        assert!(decode_zpng(&encoded[..encoded.len() - 1]).is_err());
+        let mut trailing = encoded.to_vec();
+        trailing.extend_from_slice(parts[0]);
+        assert!(decode_zpng(&trailing).is_err());
+        let mut broken = encoded.to_vec();
+        broken[8 + parts[0].len()] ^= 0xff;
+        assert!(decode_zpng(&broken).is_err());
+    }
 
     #[test]
     fn parallel_keyframes_match_serial_payload_across_band_edges() {

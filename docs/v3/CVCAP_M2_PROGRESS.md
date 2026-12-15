@@ -173,6 +173,23 @@ Windows GNU 调试构建用默认硬件 D3D11 设备交替读取两张 3840×216
 
 同机不同轮次有波动。LZ4 4K release 另一次写入仅 97.90 fps，关键帧 P95 达 146.18 ms。单线程 ZPNG 的旧接口冷寻帧耗时较基线上升。两轮桌面参数下 ZPNG 写入和共享寻帧均有改善，LZ4 写入速度未稳定提升。4K 冷寻帧仍未达到平均 15 ms，需继续分解关键帧解压和多帧滚动恢复成本。
 
+### 4K 冷寻帧分段计时
+
+可选的 `seek-profile` 特性在 Reader 内按阶段累计墙钟耗时，默认构建不采集。基准沿用原有 32 个乱序位置，按有效画面把静止尾帧归到对应关键帧，分别统计独立 Vec 与共享接口。下表为优化前同机 `capture` 配置、20 线程单轮实测，单位为毫秒。分段数据为共享冷寻帧均值，未计入分段的开销包括索引定位、缓存操作和释放临时缓冲。解码列对 ZPNG 只计瓦片头检查和 Zstandard 解压，行还原另含紧凑化。增量应用含解析、解码和回填。
+
+| 编码 / 场景 | 样本 | 独立 / 共享 | 关键帧读取 | 解码 | 行还原 | 参考帧复制 | 增量读取 | 增量应用 |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| ZPNG 桌面 | 6 | 36.94 / 26.76 | 0.45 | 23.34 | 2.91 | 0 | 0 | 0 |
+| ZPNG 输入 | 10 | 38.47 / 32.01 | 0.44 | 22.61 | 2.92 | 5.84 | 0.06 | 0.09 |
+| ZPNG 滚动 | 8 | 69.29 / 65.19 | 0.42 | 24.45 | 3.08 | 7.38 | 1.99 | 27.11 |
+| ZPNG 动态 | 8 | 43.41 / 36.27 | 5.84 | 25.94 | 3.88 | 0 | 0 | 0 |
+| LZ4 桌面 | 6 | 22.67 / 16.31 | 1.21 | 14.95 | 0 | 0 | 0 | 0 |
+| LZ4 输入 | 10 | 30.65 / 24.48 | 1.38 | 16.14 | 0 | 6.55 | 0.06 | 0.18 |
+| LZ4 滚动 | 8 | 50.74 / 41.49 | 1.30 | 15.97 | 0 | 6.04 | 3.09 | 14.24 |
+| LZ4 动态 | 8 | 29.41 / 19.19 | 10.95 | 6.83 | 0 | 0 | 0 | 0 |
+
+同轮 ZPNG / LZ4 共享冷寻帧均值 40.39 / 25.88 ms。另一次关闭分段计时的独立运行测得 33.98 / 21.91 ms，轮次差异不能直接归因于计时。CI 用小尺寸回环验证分组计数和热读快照复用，不设时间门槛。
+
 ## 尚未验收的指标与剩余工作
 
 - 混合合成样本满足速度和体积目标，静态界面与滚动分项速度仍低于 20 倍。还需在真实录制素材、桌面发行构建上测量多核吞吐、关键帧延迟与整包体积。维持现有关键帧间隔和脏瓦片占比阈值，避免仅依赖合成样本调整跳转成本。
@@ -198,6 +215,7 @@ node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example p
 node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --release -- --1080p
 node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --release
 node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --profile capture
+node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --locked --example package_bench --profile capture --features seek-profile
 # 单线程对照在新的 PowerShell 窗口设置 $env:RAYON_NUM_THREADS = '1' 后重复运行。可在 -- 后指定 zpng、lz4、qoi 或 webp。
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/asset-server/Cargo.toml --locked
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml

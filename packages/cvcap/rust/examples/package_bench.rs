@@ -60,6 +60,37 @@ impl Timing {
     }
 }
 
+#[cfg(feature = "seek-profile")]
+#[derive(Default)]
+struct SceneSamples {
+    owned: Timing,
+    shared: Timing,
+    stages: Vec<cvcap::reader::SeekProfile>,
+}
+
+#[cfg(feature = "seek-profile")]
+impl SceneSamples {
+    fn report(&mut self, name: &str, expected: usize) {
+        assert_eq!(self.stages.len(), expected);
+        self.owned.report(&format!("cold_{name}"));
+        self.shared.report(&format!("shared_cold_{name}"));
+        let mean = |field: fn(&cvcap::reader::SeekProfile) -> Duration| {
+            self.stages
+                .iter()
+                .map(field)
+                .sum::<Duration>()
+                .as_secs_f64()
+                * 1000.
+                / expected as f64
+        };
+        println!(
+            "shared_stages_{name},key_read_ms={:.3},key_decode_ms={:.3},key_rows_ms={:.3},base_copy_ms={:.3},delta_read_ms={:.3},delta_apply_ms={:.3}",
+            mean(|p| p.key_read), mean(|p| p.key_decode), mean(|p| p.key_rows),
+            mean(|p| p.base_copy), mean(|p| p.delta_read), mean(|p| p.delta_apply)
+        );
+    }
+}
+
 fn measure(dir: &Path, width: u32, height: u32, frames: u32, encoding: TileEncoding) {
     let config = CvcapWriterConfig {
         width,
@@ -142,6 +173,8 @@ fn measure(dir: &Path, width: u32, height: u32, frames: u32, encoding: TileEncod
     let mut hot = Timing::default();
     let mut shared_cold = Timing::default();
     let mut shared_hot = Timing::default();
+    #[cfg(feature = "seek-profile")]
+    let mut scenes: [SceneSamples; 4] = Default::default();
     for sample in 0..CYCLE {
         let i = (sample * 45 + 17) % frames;
         let mut reader = open();
@@ -157,17 +190,39 @@ fn measure(dir: &Path, width: u32, height: u32, frames: u32, encoding: TileEncod
         }
         drop(reader);
         let mut reader = open();
-        for samples in [&mut shared_cold, &mut shared_hot] {
-            let start = Instant::now();
-            let actual = reader.get_frame_shared_at(t).unwrap();
-            samples.0.push(start.elapsed());
-            assert!(*actual == rgba, "shared seek frame {i}");
+        let start = Instant::now();
+        let actual = reader.get_frame_shared_at(t).unwrap();
+        shared_cold.0.push(start.elapsed());
+        assert!(*actual == rgba, "shared seek frame {i}");
+        #[cfg(feature = "seek-profile")]
+        {
+            let scene = &mut scenes[match i % CYCLE {
+                0..=5 => 0,
+                6..=15 => 1,
+                16..=23 => 2,
+                _ => 3,
+            }];
+            scene.owned.0.push(*cold.0.last().unwrap());
+            scene.shared.0.push(*shared_cold.0.last().unwrap());
+            scene.stages.push(reader.seek_profile);
         }
+        let start = Instant::now();
+        let repeat = reader.get_frame_shared_at(t).unwrap();
+        shared_hot.0.push(start.elapsed());
+        assert!(std::sync::Arc::ptr_eq(&actual, &repeat));
+        assert!(*repeat == rgba, "repeated shared seek frame {i}");
     }
     cold.report("cold");
     hot.report("hot");
     shared_cold.report("shared_cold");
     shared_hot.report("shared_hot");
+    #[cfg(feature = "seek-profile")]
+    {
+        scenes[0].report("desktop", 6);
+        scenes[1].report("typing", 10);
+        scenes[2].report("scroll", 8);
+        scenes[3].report("motion", 8);
+    }
 }
 
 fn main() {

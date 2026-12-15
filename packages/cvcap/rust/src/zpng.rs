@@ -205,6 +205,10 @@ fn decompress(bytes: &[u8], expected: usize) -> Result<Vec<u8>, String> {
 }
 
 pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    restore_rows(inflate_rows(bytes)?)
+}
+
+pub(crate) fn inflate_rows(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if bytes.len() < 8 {
         return Err("ZPNG payload too short".into());
     }
@@ -218,11 +222,17 @@ pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if expected > crate::MAX_DECODE_BYTES {
         return Err("ZPNG filtered payload too large".into());
     }
-    let mut rgba = decompress(&bytes[8..], expected)?;
-    let row_bytes = width as usize * 4;
+    let rgba = decompress(&bytes[8..], expected)?;
     if rgba.len() != expected {
         return Err("ZPNG filtered payload length mismatch".into());
     }
+    Ok((rgba, width, height))
+}
+
+pub(crate) fn restore_rows(
+    (mut rgba, width, height): (Vec<u8>, u32, u32),
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let row_bytes = width as usize * 4;
     // Compact each row over its filter byte without allocating a second 4K frame.
     for y in 0..height as usize {
         let dst = y * row_bytes;
@@ -236,7 +246,7 @@ pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
         let previous = (y > 0).then(|| &decoded[dst - row_bytes..]);
         unfilter_row(&mut rest[..row_bytes], previous, mode);
     }
-    rgba.truncate(rgba_len);
+    rgba.truncate(row_bytes * height as usize);
     Ok((rgba, width, height))
 }
 

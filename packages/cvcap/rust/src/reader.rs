@@ -13,6 +13,33 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+#[cfg(feature = "seek-profile")]
+use std::time::Duration;
+
+/// Wall time for the last shared seek. Only built for the package benchmark.
+#[cfg(feature = "seek-profile")]
+#[derive(Default, Clone, Copy)]
+pub struct SeekProfile {
+    pub key_read: Duration,
+    pub key_decode: Duration,
+    pub key_rows: Duration,
+    pub base_copy: Duration,
+    pub delta_read: Duration,
+    pub delta_apply: Duration,
+}
+
+macro_rules! timed {
+    ($reader:expr, $stage:ident, $work:expr) => {{
+        #[cfg(feature = "seek-profile")]
+        let start = std::time::Instant::now();
+        let result = $work;
+        #[cfg(feature = "seek-profile")]
+        {
+            $reader.seek_profile.$stage += start.elapsed();
+        }
+        result
+    }};
+}
 
 struct FrameLru {
     cap: usize,
@@ -62,6 +89,8 @@ pub struct CvcapReader {
     cursor_samples: Vec<CursorSample>,
     events: Vec<EventRecord>,
     cache: FrameLru,
+    #[cfg(feature = "seek-profile")]
+    pub seek_profile: SeekProfile,
 }
 
 impl CvcapReader {
@@ -118,6 +147,8 @@ impl CvcapReader {
             cursor_samples,
             events,
             cache: FrameLru::new(cache_frames),
+            #[cfg(feature = "seek-profile")]
+            seek_profile: SeekProfile::default(),
         })
     }
 
@@ -197,6 +228,10 @@ impl CvcapReader {
 
     /// Immutable RGBA snapshot. It remains valid across seeks and cache evictions.
     pub fn get_frame_shared_at(&mut self, time_ms: u32) -> Result<Arc<Vec<u8>>, String> {
+        #[cfg(feature = "seek-profile")]
+        {
+            self.seek_profile = SeekProfile::default();
+        }
         if self.manifest.video.encoding == "mkv-ffv1" {
             return self.decode_ffv1_frame(time_ms).map(Arc::new);
         }
@@ -250,11 +285,12 @@ impl CvcapReader {
                     self.cache.insert(i, Arc::clone(&buf));
                 }
                 FrameKind::DeltaTiles => {
-                    let chunk = self.read_chunk(cur.offset, cur.length)?;
+                    let chunk = timed!(self, delta_read, self.read_chunk(cur.offset, cur.length))?;
                     if chunk.len() < 8 || chunk[0] != FrameKind::DeltaTiles as u8 {
                         return Err(format!("Corrupt delta chunk at index {i}"));
                     }
-                    self.apply_delta(Arc::make_mut(&mut buf).as_mut_slice(), &chunk)?;
+                    let frame = timed!(self, base_copy, Arc::make_mut(&mut buf));
+                    timed!(self, delta_apply, self.apply_delta(frame, &chunk))?;
                 }
             }
         }
@@ -336,7 +372,7 @@ impl CvcapReader {
     }
 
     fn decode_keyframe(&mut self, entry: IndexRecord) -> Result<Vec<u8>, String> {
-        let chunk = self.read_chunk(entry.offset, entry.length)?;
+        let chunk = timed!(self, key_read, self.read_chunk(entry.offset, entry.length))?;
         if chunk.len() < 8 || chunk[0] != FrameKind::Keyframe as u8 {
             return Err("Corrupt keyframe chunk".to_string());
         }
@@ -344,7 +380,13 @@ impl CvcapReader {
         if 8 + payload_len > chunk.len() {
             return Err("Keyframe payload out of bounds".to_string());
         }
-        let (rgba, w, h) = self.decode_tile(&chunk[8..8 + payload_len])?;
+        let payload = &chunk[8..8 + payload_len];
+        let (rgba, w, h) = if self.encoding == Some(TileEncoding::Zpng) {
+            let rows = timed!(self, key_decode, crate::zpng::inflate_rows(payload))?;
+            timed!(self, key_rows, crate::zpng::restore_rows(rows))?
+        } else {
+            timed!(self, key_decode, self.decode_tile(payload))?
+        };
         if (w, h) != (self.manifest.video.width, self.manifest.video.height) {
             return Err(format!("Keyframe dimensions {w}x{h} mismatch stream"));
         }

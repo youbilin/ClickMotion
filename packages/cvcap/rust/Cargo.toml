@@ -20,6 +20,7 @@ webp = { version = "0.3.1", default-features = false, optional = true }
 
 [features]
 codec-bench = ["dep:webp"]
+seek-profile = []
 
 [[example]]
 name = "codec_bench"

@@ -3,6 +3,7 @@ import type { EditRecipe, OpenedPackage, ZoomEntry } from '../types';
 import { reclusterZooms, saveEditRecipe } from '../bridge';
 import { nextOutputStepMs, framePoint } from '../renderer/motion.js';
 import { renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
+import { WebGpuPreview } from '../renderer/webGpuPreview';
 import { Inspector } from './Inspector';
 import type { EditChange } from './useSpeech';
 import { Timeline } from './Timeline';
@@ -101,11 +102,18 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   };
 
   const preview = useRef<{ busy: boolean; next?: () => Promise<unknown> }>({ busy: false });
-  useEffect(() => () => {
-    preview.current.next = undefined;
-    if (pkg.baseUrl) {
-      window.__TAURI__?.core.invoke('capture_close_preview', { packageDir: pkg.packageDir }).catch(console.warn);
-    }
+  const webGpu = useRef<WebGpuPreview | null>(null);
+  useEffect(() => {
+    const session = new WebGpuPreview(pkg.reader);
+    webGpu.current = session;
+    return () => {
+      preview.current.next = undefined;
+      session.close();
+      webGpu.current = null;
+      if (pkg.baseUrl) {
+        window.__TAURI__?.core.invoke('capture_close_preview', { packageDir: pkg.packageDir }).catch(console.warn);
+      }
+    };
   }, [pkg]);
 
   useEffect(() => {
@@ -115,6 +123,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     // Keep one in-flight and one pending frame. Cancelling every in-flight
     // result on a slow machine would leave the canvas empty during playback.
     queue.next = () => renderCvcapFrameToCanvas(canvas, pkg.reader, recipe, timeMs, {
+      webGpu: webGpu.current,
       selectedRedactionId,
       packageDir: pkg.baseUrl ? pkg.packageDir : undefined,
       drawFrameRectOut: frameRectRef.current,

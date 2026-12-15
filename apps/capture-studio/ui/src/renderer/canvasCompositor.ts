@@ -1,5 +1,6 @@
 import { blurRegion } from './blur.js';
 import { createMotionSampler } from './motion.js';
+import type { WebGpuPreview } from './webGpuPreview';
 import type { CvcapEvent, CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
 
 export interface CompositeFrameState {
@@ -220,7 +221,12 @@ export async function renderCvcapFrameToCanvas(
   reader: CvcapReaderHandle,
   recipe: EditRecipe,
   timeMs: number,
-  options: { packageDir?: string; selectedRedactionId?: string | null; drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number } } = {},
+  options: {
+    webGpu?: WebGpuPreview | null;
+    packageDir?: string;
+    selectedRedactionId?: string | null;
+    drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number };
+  } = {},
 ): Promise<CompositeFrameState> {
   const { w, h } = getAspectDimensions(recipe.aspectRatio);
   timeMs = Math.max(0, Math.round(timeMs));
@@ -265,6 +271,7 @@ export async function renderCvcapFrameToCanvas(
       const bytes = await window.__TAURI__!.core.invoke('capture_preview_frame', {
         packageDir: options.packageDir, edit: recipe, ms: timeMs, pose: zoom, previous: prior || zoom,
       });
+      if (options.webGpu?.closed) return { timeMs, width: w, height: h, activeZoomId: null };
       if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== w * h * 4) throw new Error('Invalid preview dimensions');
       ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), w, h), 0, 0);
       const selected = recipe.redactions.find((r) => r.id === options.selectedRedactionId && timeMs >= r.startMs && timeMs <= r.endMs);
@@ -282,15 +289,34 @@ export async function renderCvcapFrameToCanvas(
       return { timeMs, width: w, height: h, activeZoomId: zoom.activeId };
     } catch (e) {
       softwarePreview.add(reader);
-      console.warn('Using Canvas preview', e);
+      console.warn('Using browser preview', e);
     }
   }
   const lookback = Math.max(recipe.cursor.clickRipple ? 360 : 0,
     recipe.keystrokeHud?.enabled ? Math.min(10000, recipe.keystrokeHud.durationMs ?? 1400) : 0);
-  const [frame, events] = await Promise.all([
-    reader.getFrameAt(timeMs),
-    lookback ? reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [],
-  ]);
+  const events = lookback ? await reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [];
+  const { width, height } = reader.manifest.video;
+  const viewW = width / zoom.scale;
+  const viewH = height / zoom.scale;
+  const vx0 = Math.max(0, Math.min(width - viewW, zoom.fx * width - viewW * 0.5));
+  const vy0 = Math.max(0, Math.min(height - viewH, zoom.fy * height - viewH * 0.5));
+  const { cursor } = zoom;
+  const cx = ox + ((cursor.nx * width - vx0) / viewW) * drawW;
+  const cy = oy + ((cursor.ny * height - vy0) / viewH) * drawH;
+  const click = [...events].reverse().find((e) => e.kind === 'click' || e.kind === 'dblclick');
+  const clickAge = click ? timeMs - click.t : null;
+  const cursorScale = recipe.cursor.scale * zoom.press * (w / 1280);
+  const radius = recipe.frame.radius * (w / 1280);
+  // Active redactions must be applied to the full-resolution source before sampling.
+  const redacted = recipe.redactions.some((r) => timeMs >= r.startMs && timeMs <= r.endMs);
+  const surface = !redacted && await options.webGpu?.render(timeMs, {
+    width: w, height: h, rect: [ox, oy, drawW, drawH],
+    crop: [vx0 / width, vy0 / height, viewW / width, viewH / height],
+    radius, shadow: recipe.frame.shadow,
+    ripple: [cx, cy, cursorScale, cursor.visible && recipe.cursor.clickRipple && clickAge !== null ? clickAge / 360 : -1],
+  });
+  const frame = surface || options.webGpu?.closed ? null : await reader.getFrameAt(timeMs);
+  if (options.webGpu?.closed) return { timeMs, width: w, height: h, activeZoomId: null };
   // 1. Background fill
   if (recipe.frame.background.type === 'solid') {
     ctx.fillStyle = recipe.frame.background.color || '#13151a';
@@ -307,51 +333,49 @@ export async function renderCvcapFrameToCanvas(
     ctx.fillRect(0, 0, w, h);
   }
 
-  // 2. Decode lossless frame from .cvcap into reusable offscreen surface
-  let off = offscreenCache.get(reader);
-  if (!off || off.width !== frame.width || off.height !== frame.height) {
-    off = document.createElement('canvas');
-    off.width = frame.width;
-    off.height = frame.height;
-    offscreenCache.set(reader, off);
+  if (surface) {
+    ctx.drawImage(surface, 0, 0);
+  } else if (frame) {
+    // 2. Decode lossless frame from .cvcap into reusable offscreen surface
+    let off = offscreenCache.get(reader);
+    if (!off || off.width !== frame.width || off.height !== frame.height) {
+      off = document.createElement('canvas');
+      off.width = frame.width;
+      off.height = frame.height;
+      offscreenCache.set(reader, off);
+    }
+    const offCtx = off.getContext('2d')!;
+    const imgData = offCtx.createImageData(frame.width, frame.height);
+    imgData.data.set(frame.data);
+    offCtx.putImageData(imgData, 0, 0);
+
+    applyRedactionsToCanvas(offCtx, frame.width, frame.height, recipe, timeMs, options.selectedRedactionId || null);
+
+    ctx.save();
+    if (recipe.frame.shadow > 0) {
+      ctx.shadowColor = `rgba(0, 0, 0, ${(recipe.frame.shadow * 0.7).toFixed(2)})`;
+      ctx.shadowBlur = 36 * recipe.frame.shadow;
+      ctx.shadowOffsetY = 14 * recipe.frame.shadow;
+    }
+    drawRoundedRectPath(ctx, ox, oy, drawW, drawH, radius);
+    ctx.fillStyle = '#000000';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRectPath(ctx, ox, oy, drawW, drawH, radius);
+    ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(off, vx0, vy0, viewW, viewH, ox, oy, drawW, drawH);
+    ctx.restore();
   }
-  const offCtx = off.getContext('2d')!;
-  const imgData = offCtx.createImageData(frame.width, frame.height);
-  imgData.data.set(frame.data);
-  offCtx.putImageData(imgData, 0, 0);
-
-  applyRedactionsToCanvas(offCtx, frame.width, frame.height, recipe, timeMs, options.selectedRedactionId || null);
-
-  const viewW = frame.width / zoom.scale;
-  const viewH = frame.height / zoom.scale;
-  const vx0 = Math.max(0, Math.min(frame.width - viewW, zoom.fx * frame.width - viewW * 0.5));
-  const vy0 = Math.max(0, Math.min(frame.height - viewH, zoom.fy * frame.height - viewH * 0.5));
 
   ctx.save();
-  if (recipe.frame.shadow > 0) {
-    ctx.shadowColor = `rgba(0, 0, 0, ${(recipe.frame.shadow * 0.7).toFixed(2)})`;
-    ctx.shadowBlur = 36 * recipe.frame.shadow;
-    ctx.shadowOffsetY = 14 * recipe.frame.shadow;
-  }
-  drawRoundedRectPath(ctx, ox, oy, drawW, drawH, recipe.frame.radius * (w / 1280));
-  ctx.fillStyle = '#000000';
-  ctx.fill();
-  ctx.restore();
-
-  ctx.save();
-  drawRoundedRectPath(ctx, ox, oy, drawW, drawH, recipe.frame.radius * (w / 1280));
+  drawRoundedRectPath(ctx, ox, oy, drawW, drawH, radius);
   ctx.clip();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(off, vx0, vy0, viewW, viewH, ox, oy, drawW, drawH);
-
-  const { cursor } = zoom;
   if (cursor.visible) {
-    const cx = ox + ((cursor.nx * frame.width - vx0) / viewW) * drawW;
-    const cy = oy + ((cursor.ny * frame.height - vy0) / viewH) * drawH;
-    const click = [...events].reverse().find((e) => e.kind === 'click' || e.kind === 'dblclick');
-    drawVectorCursor(ctx, cx, cy, cursor, recipe.cursor.scale * zoom.press * (w / 1280),
-      zoom.tilt, recipe.cursor.clickRipple, click ? timeMs - click.t : null);
+    drawVectorCursor(ctx, cx, cy, cursor, cursorScale, zoom.tilt, !surface && recipe.cursor.clickRipple, clickAge);
   }
   ctx.restore();
 

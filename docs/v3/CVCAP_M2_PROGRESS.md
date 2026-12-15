@@ -35,12 +35,18 @@
 - 浏览器 Reader 新增 `getFrameUpdateAt(timeMs, baseFrameIndex)`。传入当前纹理实际对应的帧号，首次或重建纹理时传 `null`。返回的 `regions` 按字节偏移描述连续 RGBA 矩形。前进时合并中间所有脏瓦片，重复帧和纯 SKIP 不返回像素。逆向、跨关键帧或缺少中间记录时返回整帧。瓦片坐标历史和 RGBA 帧缓存使用相同的条目上限。
 - 主线程和 Worker 同时支持隔离时，每个 Worker 最多保留一块整帧大小的 SharedArrayBuffer。消费方在同步读取结束后调用 `release()`，之后不能再访问该视图。缓冲区占用中、隔离不可用或共享被拒绝时，Worker 改用独立 Transferable。原 `getFrameAt` 保持整帧语义。
 
+## WebGPU 增量预览
+
+- 桌面端继续优先使用原生预览。浏览器或桌面回退到 Web 预览时，工作台按需创建 WebGPU 设备，维护一张源分辨率的 RGBA 纹理。首帧整张写入，后续按 `regions` 的原点、行宽和偏移分别调用 `writeTexture`。静止帧跳过纹理写入，仍按当前时间更新镜头、光标和字幕。
+- WGSL 负责缩放裁剪、圆角、阴影和点击波纹，输出到独立画布。可见画布继续通过 Canvas2D 组合背景、屏幕、矢量指针、字幕和按键提示。脱敏生效时使用原有全分辨率 Canvas2D 路径，在采样前应用遮挡、马赛克或模糊。
+- 不支持 WebGPU、初始化失败或上传抛错时使用 Canvas2D。设备丢失后在下一次渲染尝试重建一次，强制整帧刷新。工作台卸载时释放设备、纹理、参数缓冲区与画布配置，即使采录单仍保留 Reader。Worker 交付的共享视图在同步写入结束后归还。
+
 ## Rust-WASM 关键帧与瓦片解码
 
 - ClickCapture 开发和生产构建都会运行 `packages/cvcap/build-wasm.mjs`。脚本用当前 Rust 工具链和锁文件编译 `wasm32-unknown-unknown` 的库目标。文件读写、FFmpeg、Rayon 和原生图像库留在桌面端。Vite 将生成的 `packages/cvcap/dist/cvcap.wasm` 作为带哈希的独立资源打包。CI 和 Windows 发布流程安装对应目标，Tauri 的脚本策略增加 `'wasm-unsafe-eval'` 以允许编译 WASM。
 - 每个 Worker 持有独立实例，通过 Rust 导出的三个函数预留输入、解码和取得输出，无需额外的绑定生成器。WASM 和原生端共享 QOI、LZ4 解码及 ZPNG 行还原，WASM 的 Zstandard 解压使用纯 Rust 的 `ruzstd`。ZPNG 在滤波缓冲区中逐行还原，避免分配第二个完整帧。QOI 检查操作码、像素数量和结束标记，LZ4 在解压前核对尺寸前缀。
 - WASM 校验帧或瓦片尺寸后解码，Worker 同步复制输出，避免并发跳转或内存增长导致旧视图失效。帧索引、增量合成、LRU 与并发请求合并仍在 Worker 的 JavaScript 中。浏览器默认按 256 MiB 估算缓存帧数，最少 4 帧，最多 64 帧。3840×2160 默认缓存 8 帧，显式 `cacheFrames` 继续生效。此预算仅覆盖缓存的 RGBA，未计入 WASM 内存、传输快照和工作帧。
-- 模块下载失败、编译失败或 WASM 运行时陷阱会切回 Worker 内的原有解码器。格式错误会直接上报。生产构建中 Worker 入口约 17 KB，WASM 约 107 KB。正常 Rust-WASM 路径无需加载约 1.8 MB 的 `zstd-codec`。分发包仍包含主线程和 Worker 各一份 Zstandard 回退资源。
+- 模块下载失败、编译失败或 WASM 运行时陷阱会切回 Worker 内的原有解码器。格式错误会直接上报。生产构建中 Worker 入口约 19 KB，WASM 约 107 KB。正常 Rust-WASM 路径无需加载约 1.8 MB 的 `zstd-codec`。分发包仍包含主线程和 Worker 各一份 Zstandard 回退资源。
 
 ## 按需读取 CVF
 
@@ -56,20 +62,21 @@
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 5 项 Rust 测试通过。
 - ClickCapture Rust 测试共 32 项通过，3 项按需测试跳过。覆盖超过 4 GiB 的偏移计算以及本地 HTTP 服务的完整读取、区间和越界响应。
 - `npm run check`：通过。
-- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 65 项通过。
-- `node --test tests/v3-cvcap-worker.test.mjs` 共 17 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。
+- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 68 项通过。
+- `node --test tests/v3-cvcap-worker.test.mjs` 共 19 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、跨帧脏区合并、共享缓冲区占用与拒绝共享、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。
 - Chromium 在生产构建中检查四种编码的实际 Worker 后端，逐字节验证首帧和 366 ms 跳转结果。拦截 WASM 下载后，对三种编码重复相同检查。仅 ZPNG 回退请求旧 Zstandard 模块。离开工作台后逐一确认 Worker 释放。
 
 ## 浏览器联调与验收范围
 
+- `tests/v3-cvcap-preview.test.mjs` 使用 Vite 生产预览与 Chromium SwiftShader。在跨源隔离页面导入 3840×2160 QOI 文件夹，校验共享缓冲区尺寸、实际纹理写入范围和 1280×720 最终画布的完整像素 SHA-256。首帧写入 33,177,600 字节，样本中的 64×64 和 64×48 两块变化共写入 28,672 字节，静止帧为 0。测试还覆盖脱敏进出、跨关键帧、逆向跳转、主动销毁设备后重建、模拟写入失败、退出并重新打开。测试用的浏览器启动参数仅作用于自动化进程。
 - Chromium 连接本地 Rust 服务，直接跳转至 3840×2160 合成 QOI 样本的 366 ms 静止帧。三次 `206` 响应分别读取文件头、最近的关键帧及一帧增量，共 134,109 字节，完整 CVF 为 267,921 字节。恢复后的 RGBA 与原始帧 SHA-256 一致。
-- 需要在实际 WebView2 中以真实 4K 包测量 seek 延迟、主线程长任务和内存占用。Chromium 小样本回归只验证功能。
+- 需要在实际 WebView2 和物理 GPU 中确认隔离状态，以真实 4K 包测量 60 fps 播放、seek 延迟、主线程长任务和内存占用。上述字节数只计算源纹理写入，未计入 Worker 内部整帧恢复、显存分配或最终画布合成。
 
 ## 尚未验收的指标与剩余工作
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects 与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
+- DXGI MoveRects 尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
 
 ## 复现
 
@@ -82,6 +89,7 @@ npx --prefix apps/motion-engine playwright install chromium
 npm run build:capture
 npm run check
 node --test tests/v3-cvcap-worker.test.mjs
+node --test tests/v3-cvcap-preview.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
 npm test

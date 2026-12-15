@@ -171,10 +171,18 @@ export interface CvcapEvent {
   };
 }
 
+export interface FrameUpdate {
+  frameIndex: number;
+  data: Uint8Array;
+  regions: Array<{ x: number; y: number; w: number; h: number; offset: number }>;
+  release(): void;
+}
+
 export interface CvcapReaderHandle {
   readonly manifest: CvcapManifest;
   readonly durationMs: number;
   getFrameAt(timeMs: number): Promise<{ width: number; height: number; data: Uint8Array }>;
+  getFrameUpdateAt(timeMs: number, baseFrameIndex: number | null): Promise<FrameUpdate>;
   getCursorAt(timeMs: number): CursorSample;
   getEvents(range?: { startMs?: number; endMs?: number }): Promise<CvcapEvent[]>;
   getMediaPaths(): { micAudio: string | null; systemAudio: string | null; camera: string | null };

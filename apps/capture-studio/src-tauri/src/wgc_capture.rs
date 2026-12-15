@@ -4,7 +4,9 @@
 //! so `.cvcap` frames remain 100% cursor-free and borderless.
 
 use crate::capture::PhysicalRect;
+use crate::capture_capabilities::{self, DirtyRegionStrategy};
 use crate::session::CaptureTarget;
+use cvcap::DirtyRect;
 
 pub const WGC_CURSOR_CAPTURE_ENABLED: bool = false;
 pub const WGC_BORDER_REQUIRED: bool = false;
@@ -18,7 +20,8 @@ mod win_impl {
     use windows::core::Interface;
     use windows::Foundation::TypedEventHandler;
     use windows::Graphics::Capture::{
-        Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+        Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem,
+        GraphicsCaptureSession,
     };
     use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
     use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -49,10 +52,11 @@ mod win_impl {
         _context: ID3D11DeviceContext,
         pool: Direct3D11CaptureFramePool,
         session: GraphicsCaptureSession,
-        latest: Arc<Mutex<Option<(Vec<u8>, u32, u32)>>>,
+        latest: Arc<Mutex<Option<(Vec<u8>, u32, u32, Option<Vec<DirtyRect>>)>>>,
         closed: Arc<AtomicBool>,
         crop_origin: (i32, i32),
         crop_rect: Option<PhysicalRect>,
+        dirty_regions_enabled: bool,
     }
 
     impl WgcSession {
@@ -91,8 +95,9 @@ mod win_impl {
                 .cast()
                 .map_err(|e| format!("Cast IDirect3DDevice failed: {e}"))?;
 
-            let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-                .map_err(|e| format!("IGraphicsCaptureItemInterop unavailable: {e}"))?;
+            let interop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                    .map_err(|e| format!("IGraphicsCaptureItemInterop unavailable: {e}"))?;
 
             let (item, crop_origin, crop_rect) = match target {
                 CaptureTarget::Window { hwnd, .. } => {
@@ -148,38 +153,86 @@ mod win_impl {
             let _ = session.SetIsBorderRequired(WGC_BORDER_REQUIRED);
             let _ = session.SetIsCursorCaptureEnabled(WGC_CURSOR_CAPTURE_ENABLED);
 
-            let latest: Arc<Mutex<Option<(Vec<u8>, u32, u32)>>> = Arc::new(Mutex::new(None));
+            let capabilities = capture_capabilities::probe(target.mode_str(), true);
+            let dirty_regions_enabled = capabilities.strategy
+                == DirtyRegionStrategy::WgcDirtyRegions
+                && session
+                    .SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly)
+                    .is_ok();
+
+            let latest: Arc<Mutex<Option<(Vec<u8>, u32, u32, Option<Vec<DirtyRect>>)>>> =
+                Arc::new(Mutex::new(None));
             let closed = Arc::new(AtomicBool::new(false));
             let dev_clone = device.clone();
             let ctx_clone = context.clone();
             let latest_clone = Arc::clone(&latest);
             let closed_clone = Arc::clone(&closed);
 
-            let handler = TypedEventHandler::<Direct3D11CaptureFramePool, windows::core::IInspectable>::new(
-                move |pool_opt, _| {
-                    if closed_clone.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-                    let Ok(pool_ref) = pool_opt.ok() else {
-                        return Ok(());
-                    };
-                    if let Ok(frame) = pool_ref.TryGetNextFrame() {
-                        if let Ok(surface) = frame.Surface() {
-                            if let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>() {
-                                if let Ok(tex) = unsafe { access.GetInterface::<ID3D11Texture2D>() } {
-                                    if let Ok(captured) = read_texture_bgra(&dev_clone, &ctx_clone, &tex) {
-                                        if let Ok(mut guard) = latest_clone.lock() {
-                                            *guard = Some(captured);
-                                        }
+            let handler = TypedEventHandler::<
+                Direct3D11CaptureFramePool,
+                windows::core::IInspectable,
+            >::new(move |pool_opt, _| {
+                if closed_clone.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let Ok(pool_ref) = pool_opt.ok() else {
+                    return Ok(());
+                };
+                if let Ok(frame) = pool_ref.TryGetNextFrame() {
+                    if let Ok(surface) = frame.Surface() {
+                        if let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>() {
+                            if let Ok(tex) = unsafe { access.GetInterface::<ID3D11Texture2D>() } {
+                                if let Ok((captured, src_w, src_h)) =
+                                    read_texture_bgra(&dev_clone, &ctx_clone, &tex)
+                                {
+                                    let dirty = if dirty_regions_enabled
+                                        && frame.DirtyRegionMode().ok()
+                                            == Some(GraphicsCaptureDirtyRegionMode::ReportOnly)
+                                    {
+                                        frame.DirtyRegions().ok().map(|regions| {
+                                            regions
+                                                .into_iter()
+                                                .filter_map(|r| {
+                                                    (r.Width > 0 && r.Height > 0).then_some(
+                                                        DirtyRect {
+                                                            x: r.X.max(0) as u32,
+                                                            y: r.Y.max(0) as u32,
+                                                            width: r.Width as u32,
+                                                            height: r.Height as u32,
+                                                        },
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>()
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    if let Ok(mut guard) = latest_clone.lock() {
+                                        let dirty = if dirty_regions_enabled {
+                                            match (guard.as_ref(), dirty) {
+                                                (None, current) => current,
+                                                (
+                                                    Some((_, _, _, Some(pending))),
+                                                    Some(mut current),
+                                                ) => {
+                                                    current.extend(pending.iter().copied());
+                                                    Some(current)
+                                                }
+                                                (Some(_), _) => None,
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        *guard = Some((captured, src_w, src_h, dirty));
                                     }
                                 }
                             }
                         }
-                        let _ = frame.Close();
                     }
-                    Ok(())
-                },
-            );
+                    let _ = frame.Close();
+                }
+                Ok(())
+            });
             pool.FrameArrived(&handler)
                 .map_err(|e| format!("WGC FrameArrived failed: {e}"))?;
             session
@@ -188,12 +241,22 @@ mod win_impl {
 
             let wait_start = Instant::now();
             while wait_start.elapsed() < Duration::from_millis(600) {
-                if latest.lock().ok().and_then(|g| g.as_ref().map(|_| ())).is_some() {
+                if latest
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|_| ()))
+                    .is_some()
+                {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(12));
             }
-            if latest.lock().ok().and_then(|g| g.as_ref().map(|_| ())).is_none() {
+            if latest
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|_| ()))
+                .is_none()
+            {
                 closed.store(true, Ordering::SeqCst);
                 let _ = session.Close();
                 let _ = pool.Close();
@@ -209,19 +272,45 @@ mod win_impl {
                 closed,
                 crop_origin,
                 crop_rect,
+                dirty_regions_enabled,
             })
         }
 
         pub fn latest_rgba_scaled(&self, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
-            let guard = self.latest.lock().ok()?;
-            let (bgra, src_w, src_h) = guard.as_ref()?;
+            self.latest_rgba_scaled_with_dirty(dst_w, dst_h)
+                .map(|(rgba, _)| rgba)
+        }
+
+        pub fn latest_rgba_scaled_with_dirty(
+            &self,
+            dst_w: u32,
+            dst_h: u32,
+        ) -> Option<(Vec<u8>, Option<Vec<DirtyRect>>)> {
+            let mut guard = self.latest.lock().ok()?;
+            let (bgra, src_w, src_h, dirty_pending) = guard.as_mut()?;
+            let dirty = if self.dirty_regions_enabled {
+                let dirty = dirty_pending.take();
+                *dirty_pending = Some(Vec::new());
+                dirty
+            } else {
+                None
+            };
             let crop = self.crop_rect.map(|r| {
                 let cx = (r.x - self.crop_origin.0).max(0) as u32;
                 let cy = (r.y - self.crop_origin.1).max(0) as u32;
                 (cx, cy, r.width.max(1) as u32, r.height.max(1) as u32)
             });
-            Some(bgra_to_rgba_crop_scale(bgra, *src_w, *src_h, crop, dst_w, dst_h))
+            let rgba = bgra_to_rgba_crop_scale(bgra, *src_w, *src_h, crop, dst_w, dst_h);
+            let dirty = dirty
+                .as_ref()
+                .map(|regions| {
+                    capture_capabilities::scale_dirty_regions(
+                        regions, *src_w, *src_h, crop, dst_w, dst_h,
+                    )
+                });
+            Some((rgba, dirty))
         }
+
     }
 
     impl Drop for WgcSession {
@@ -320,6 +409,13 @@ impl WgcSession {
         Err("WGC is only available on Windows.".to_string())
     }
     pub fn latest_rgba_scaled(&self, _dst_w: u32, _dst_h: u32) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn latest_rgba_scaled_with_dirty(
+        &self,
+        _dst_w: u32,
+        _dst_h: u32,
+    ) -> Option<(Vec<u8>, Option<Vec<DirtyRect>>)> {
         None
     }
 }

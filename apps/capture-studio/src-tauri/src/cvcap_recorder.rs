@@ -401,18 +401,24 @@ where
         }
 
         let maybe_frame = if let Some(ref wgc) = wgc_session {
-            wgc.latest_rgba_scaled(out_w, out_h)
+            wgc.latest_rgba_scaled_with_dirty(out_w, out_h)
         } else {
             let rect = target.live_rect();
             if rect.is_valid() {
-                capture_window_or_rect_rgba_exact(locked_hwnd, rect, out_w, out_h).ok()
+                capture_window_or_rect_rgba_exact(locked_hwnd, rect, out_w, out_h)
+                    .ok()
+                    .map(|rgba| (rgba, None))
             } else {
                 None
             }
         };
 
-        if let Some(rgba) = maybe_frame {
-            writer.write_frame_rgba(active_elapsed_ms as u32, &rgba)?;
+        if let Some((rgba, dirty_regions)) = maybe_frame {
+            writer.write_frame_rgba_with_dirty_regions(
+                active_elapsed_ms as u32,
+                &rgba,
+                dirty_regions.as_deref(),
+            )?;
             last_frame = Some(rgba);
             frame_count += 1;
             active_elapsed_ms = (frame_count as u64 * 1000) / target_fps as u64;

@@ -194,4 +194,52 @@ mod tests {
             let _ = fs::remove_dir_all(dir);
         }
     }
+
+    #[test]
+    fn dirty_region_hints_map_to_tiles_and_preserve_pixels() {
+        let dir = make_temp_dir("dirty-hints");
+        let (w, h) = (256u32, 128u32);
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                id: "dirty_hints".to_string(),
+                width: w,
+                height: h,
+                encoding: TileEncoding::Qoi,
+                tile_size: 128,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = vec![10u8; (w * h * 4) as usize];
+        writer.write_frame_rgba(0, &first).unwrap();
+        let mut second = first.clone();
+        let changed = ((17 * w + 9) * 4) as usize;
+        second[changed..changed + 4].copy_from_slice(&[200, 100, 50, 255]);
+        let regions = [DirtyRect {
+            x: 9,
+            y: 17,
+            width: 1,
+            height: 1,
+        }];
+        assert_eq!(
+            writer
+                .write_frame_rgba_with_dirty_regions(33, &second, Some(&regions))
+                .unwrap(),
+            FrameKind::DeltaTiles
+        );
+        assert_eq!(
+            writer
+                .write_frame_rgba_with_dirty_regions(66, &second, Some(&[]))
+                .unwrap(),
+            FrameKind::Skip
+        );
+        writer.finish(Some(100), false).unwrap();
+
+        let mut reader = CvcapReader::open(&dir, 8).unwrap();
+        assert_eq!(reader.entries()[1].kind, FrameKind::DeltaTiles);
+        assert_eq!(reader.get_frame_at(33).unwrap(), second);
+        assert_eq!(reader.get_frame_at(66).unwrap(), second);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

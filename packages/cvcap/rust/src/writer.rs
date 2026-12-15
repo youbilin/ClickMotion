@@ -1,6 +1,6 @@
 use crate::format::{
     cluster_events_to_zooms, CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord,
-    FrameKind, IndexRecord, ManifestSource, ManifestTracks, ManifestVideo, RedactionEntry,
+    DirtyRect, FrameKind, IndexRecord, ManifestSource, ManifestTracks, ManifestVideo, RedactionEntry,
     TileEncoding, CVCAP_SCHEMA, CVCF_VERSION, DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
     DELTA_TILE_RATIO_LIMIT,
 };
@@ -151,6 +151,17 @@ impl CvcapWriter {
     }
 
     pub fn write_frame_rgba(&mut self, t_ms: u32, rgba: &[u8]) -> Result<FrameKind, String> {
+        self.write_frame_rgba_with_dirty_regions(t_ms, rgba, None)
+    }
+
+    /// Writes a frame using capture-provided dirty rectangles when they are trustworthy.
+    /// `Some(&[])` means unchanged. `None` keeps the existing pixel-diff path.
+    pub fn write_frame_rgba_with_dirty_regions(
+        &mut self,
+        t_ms: u32,
+        rgba: &[u8],
+        dirty_regions: Option<&[DirtyRect]>,
+    ) -> Result<FrameKind, String> {
         if self.finished {
             return Err("CvcapWriter already finished".to_string());
         }
@@ -164,8 +175,15 @@ impl CvcapWriter {
         let rows = self.config.height.div_ceil(tile_size);
         let total_tiles = (cols * rows) as usize;
 
-        let dirty_tiles = if let Some(prev) = self.prev_rgba.as_deref() {
-            compute_dirty_tiles(prev, curr, self.config.width, self.config.height, tile_size)
+        let dirty_tiles = if self.prev_rgba.is_some() {
+            dirty_regions
+                .and_then(|regions| dirty_tiles_from_regions(regions, self.config.width, self.config.height, tile_size))
+                .or_else(|| {
+                    self.prev_rgba.as_deref().map(|prev| {
+                        compute_dirty_tiles(prev, curr, self.config.width, self.config.height, tile_size)
+                    })
+                })
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -441,6 +459,66 @@ fn compute_dirty_tiles(prev: &[u8], curr: &[u8], width: u32, height: u32, tile_s
         }
     }
     dirty
+}
+
+fn dirty_tiles_from_regions(
+    regions: &[DirtyRect],
+    width: u32,
+    height: u32,
+    tile_size: u32,
+) -> Option<Vec<DirtyTile>> {
+    if regions.is_empty() {
+        return Some(Vec::new());
+    }
+    let cols = width.div_ceil(tile_size);
+    let rows = height.div_ceil(tile_size);
+    let mut covered = vec![false; (cols * rows) as usize];
+    let mut valid_region = false;
+
+    for region in regions {
+        let right = region.x.checked_add(region.width)?;
+        let bottom = region.y.checked_add(region.height)?;
+        let x0 = region.x.min(width);
+        let y0 = region.y.min(height);
+        let x1 = right.min(width);
+        let y1 = bottom.min(height);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        valid_region = true;
+        let first_col = x0 / tile_size;
+        let last_col = (x1 - 1) / tile_size;
+        let first_row = y0 / tile_size;
+        let last_row = (y1 - 1) / tile_size;
+        for row in first_row..=last_row {
+            for col in first_col..=last_col {
+                covered[(row * cols + col) as usize] = true;
+            }
+        }
+    }
+    if !valid_region {
+        return None;
+    }
+
+    let mut dirty = Vec::new();
+    for row in 0..rows {
+        for col in 0..cols {
+            if !covered[(row * cols + col) as usize] {
+                continue;
+            }
+            let x = col * tile_size;
+            let y = row * tile_size;
+            dirty.push(DirtyTile {
+                col: col as u16,
+                row: row as u16,
+                x,
+                y,
+                w: tile_size.min(width - x),
+                h: tile_size.min(height - y),
+            });
+        }
+    }
+    Some(dirty)
 }
 
 fn extract_tile_rgba(rgba: &[u8], full_w: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {

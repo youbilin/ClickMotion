@@ -18,6 +18,16 @@ pub const DEFAULT_TILE_SIZE: u32 = 128;
 pub const DEFAULT_KEYFRAME_INTERVAL_MS: u32 = 2000;
 pub const DELTA_TILE_RATIO_LIMIT: f64 = 0.60;
 
+/// A source-frame rectangle reported by a capture backend. The writer expands
+/// these rectangles to the configured tile grid before encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum FrameKind {

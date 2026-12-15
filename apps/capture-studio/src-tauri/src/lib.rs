@@ -3,6 +3,7 @@ pub mod asset_server;
 pub mod audio_capture;
 mod audio_stretch;
 pub mod capture;
+pub mod capture_capabilities;
 pub mod cvcap_recorder;
 pub mod export;
 mod gpu;

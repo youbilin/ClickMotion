@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
-import type { CaptureScope, OpenedPackage, RecentCaptureItem, LoadedShotlist } from '../types';
+import { ResolutionSelector } from './ResolutionSelector';
+import type { CaptureResolution, CaptureScope, OpenedPackage, RecentCaptureItem, LoadedShotlist } from '../types';
 import {
   createBrowserDemoPackage,
   isTauriRuntime,
@@ -25,6 +26,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onRefreshRecent,
 }) => {
   const [scope, setScope] = useState<CaptureScope>('window');
+  const [resolution, setResolution] = useState<CaptureResolution>('standard');
   const [mic, setMic] = useState(false);
   const [systemAudio, setSystemAudio] = useState(true);
   const [camera, setCamera] = useState(false);
@@ -35,7 +37,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const handleStartRecording = async () => {
     setNotice('');
     try {
-      await openSelectorForRecording({ mode: scope, mic, systemAudio });
+      await openSelectorForRecording({ mode: scope, mic, systemAudio, resolution });
     } catch (err: any) {
       setNotice(err?.message || '无法启动录制');
     }
@@ -125,6 +127,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         <div className="device-row">
           <div className="device-pills">
+            <ResolutionSelector value={resolution} onChange={setResolution} />
             <button
               type="button"
               className={`pill-toggle ${mic ? 'is-on' : ''}`}

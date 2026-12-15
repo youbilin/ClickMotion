@@ -34,6 +34,10 @@ pub fn trigger_toggle_recording_flow(app: &AppHandle) {
                 close_selector_overlay(&app_handle, true);
                 return;
             }
+            state.recording.set_pending_options(crate::session::PendingCaptureOptions {
+                system_audio: true,
+                ..Default::default()
+            });
             state.recording.set_selecting(true);
             if let Err(err) = open_selector_overlay(&app_handle, "window") {
                 eprintln!("[ClickCapture] selector error: {err}");

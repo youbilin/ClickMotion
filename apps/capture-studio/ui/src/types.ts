@@ -1,4 +1,5 @@
 export type CaptureScope = 'window' | 'region' | 'display';
+export type CaptureResolution = 'standard' | 'native';
 
 export interface CvcapManifest {
   schema: string;

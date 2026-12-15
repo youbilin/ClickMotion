@@ -1,6 +1,40 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_MAX_CAPTURE_WIDTH: u32 = 1920;
+/// Limit the *pixel count* so a portrait or ultrawide desktop can keep its
+/// native grid within the same memory budget as a 3840 x 2160 display.
+const MAX_OUTPUT_PIXELS: u64 = 3840 * 2160;
+const MAX_OUTPUT_SIDE: u32 = 8192;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureResolution {
+    #[default]
+    Standard,
+    Native,
+}
+
+impl CaptureResolution {
+    pub fn dimensions(self, rect: PhysicalRect) -> Result<(u32, u32), String> {
+        if !rect.is_capturable() {
+            return Err("Invalid or oversized capture surface".into());
+        }
+        let (w, h) = (rect.width as u32, rect.height as u32);
+        let max_width = match self {
+            Self::Standard => 1920,
+            Self::Native => MAX_OUTPUT_SIDE,
+        };
+        let scale = 1.0_f64
+            .min(max_width as f64 / w as f64)
+            .min(MAX_OUTPUT_SIDE as f64 / h as f64)
+            .min((MAX_OUTPUT_PIXELS as f64 / (w as f64 * h as f64)).sqrt());
+        // Preserve the existing even dimensions for downstream video encoders.
+        let even = |v: f64| (v as u32).max(2) & !1;
+        let width = even((w as f64 * scale).round());
+        let height = even((h as f64 * scale).round())
+            .min((MAX_OUTPUT_PIXELS / width as u64) as u32 & !1);
+        Ok((width, height))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +48,15 @@ pub struct PhysicalRect {
 impl PhysicalRect {
     pub fn is_valid(&self) -> bool {
         self.width > 0 && self.height > 0
+            && self.x.checked_add(self.width).is_some()
+            && self.y.checked_add(self.height).is_some()
+    }
+
+    // GDI and WGC may allocate the unscaled input before resizing. Allow an
+    // 8K desktop, but reject implausible dimensions before native allocation.
+    pub fn is_capturable(&self) -> bool {
+        self.is_valid() && self.width <= 16384 && self.height <= 16384
+            && i64::from(self.width) * i64::from(self.height) <= 7680 * 4320
     }
 
     pub fn contains_point(&self, px: i32, py: i32) -> bool {
@@ -35,15 +78,25 @@ impl PhysicalRect {
     }
 }
 
-pub fn fit_capture_dimensions(width: u32, height: u32, max_width: u32) -> (u32, u32) {
-    let w = width.max(2);
-    let h = height.max(2);
-    if max_width == 0 || w <= max_width {
-        return (w - (w % 2), h - (h % 2));
-    }
-    let ratio = max_width as f64 / w as f64;
-    let out_h = ((h as f64) * ratio).round().max(2.0) as u32;
-    (max_width - (max_width % 2), out_h - (out_h % 2))
+pub fn capture_dpi_scale(rect: PhysicalRect) -> f64 {
+    #[cfg(windows)]
+    let monitors = win::list_monitors();
+    #[cfg(not(windows))]
+    let monitors = Vec::new();
+    monitor_scale(rect, &monitors)
+}
+
+fn monitor_scale(rect: PhysicalRect, monitors: &[MonitorInfo]) -> f64 {
+    let overlap = |a: i32, w: i32, b: i32, v: i32| {
+        let end = (i64::from(a) + i64::from(w)).min(i64::from(b) + i64::from(v));
+        (end - i64::from(a.max(b))).max(0)
+    };
+    monitors.iter().filter_map(|m| {
+        let area = overlap(rect.x, rect.width, m.x, m.width)
+            * overlap(rect.y, rect.height, m.y, m.height);
+        (area > 0 && m.scale_factor.is_finite() && m.scale_factor > 0.0)
+            .then_some((area, m.scale_factor))
+    }).max_by_key(|(area, _)| *area).map_or(1.0, |(_, scale)| scale)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,10 +444,10 @@ mod win {
             if GetWindowRect(hwnd, &mut wr).is_err() {
                 return Err("GetWindowRect failed".to_string());
             }
-            let w = wr.right - wr.left;
-            let h = wr.bottom - wr.top;
-            if w <= 0 || h <= 0 {
-                return Err("Window has zero dimensions".to_string());
+            let w = wr.right.saturating_sub(wr.left);
+            let h = wr.bottom.saturating_sub(wr.top);
+            if !(PhysicalRect { x: wr.left, y: wr.top, width: w, height: h }).is_capturable() {
+                return Err("Invalid window dimensions".to_string());
             }
             let screen_dc = GetDC(None);
             if screen_dc.is_invalid() {
@@ -452,8 +505,8 @@ mod win {
     }
 
     pub fn capture_rect_rgba(rect: PhysicalRect) -> Result<(Vec<u8>, u32, u32), String> {
-        if !rect.is_valid() {
-            return Err("Capture rectangle must have positive width and height".to_string());
+        if !rect.is_capturable() {
+            return Err("Invalid capture rectangle dimensions".to_string());
         }
         let w = rect.width;
         let h = rect.height;
@@ -633,6 +686,9 @@ pub fn capture_window_or_rect_rgba_exact(
     } else {
         win::capture_rect_rgba(rect)?
     };
+    if (sw, sh) == (dst_w, dst_h) {
+        return Ok(rgba);
+    }
     Ok(scale_rgba_nearest_or_crop(&rgba, sw, sh, dst_w, dst_h))
 }
 
@@ -644,4 +700,48 @@ pub fn capture_window_or_rect_rgba_exact(
     _dst_h: u32,
 ) -> Result<Vec<u8>, String> {
     Err("Screen capture is only supported on Windows".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(width: i32, height: i32) -> PhysicalRect {
+        PhysicalRect { x: -3840, y: -80, width, height }
+    }
+
+    #[test]
+    fn resolution_preserves_native_grids_and_bounds_allocations() {
+        let native = |w, h| CaptureResolution::Native.dimensions(rect(w, h)).unwrap();
+        assert_eq!(CaptureResolution::default().dimensions(rect(3840, 2160)).unwrap(), (1920, 1080));
+        assert_eq!(native(3840, 2160), (3840, 2160));
+        assert_eq!(native(2160, 3840), (2160, 3840));
+        assert_eq!(native(5120, 1440), (5120, 1440));
+        assert_eq!(native(7680, 4320), (3840, 2160));
+        assert_eq!(native(801, 503), (800, 502));
+        for (w, h) in [(4096, 2160), (16384, 48), (101, 16384), (5120, 2880), (1, 1)] {
+            let (x, y) = native(w, h);
+            assert!((2..=8192).contains(&x) && (2..=8192).contains(&y));
+            assert_eq!((x | y) % 2, 0);
+            assert!(u64::from(x) * u64::from(y) <= MAX_OUTPUT_PIXELS);
+        }
+        for r in [rect(0, 4), rect(16384, 16384), rect(i32::MAX, 2),
+                  PhysicalRect { x: i32::MAX, ..rect(2, 2) }] {
+            assert!(CaptureResolution::Native.dimensions(r).is_err());
+        }
+        assert!(serde_json::from_str::<CaptureResolution>("\"4k\"").is_err());
+    }
+
+    #[test]
+    fn mixed_dpi_uses_largest_intersection_without_rescaling_input() {
+        let display = |x, scale_factor| MonitorInfo {
+            id: String::new(), name: String::new(), is_primary: x == 0,
+            x, y: -80, width: 3840, height: 2160, scale_factor,
+        };
+        let monitors = [display(0, 1.0), display(-3840, 1.5)];
+        let area = PhysicalRect { x: -600, ..rect(800, 500) };
+        assert_eq!(monitor_scale(area, &monitors), 1.5);
+        assert_eq!(area.normalize_point(-200, 170), (0.5, 0.5));
+        assert_eq!(monitor_scale(area, &[]), 1.0);
+    }
 }

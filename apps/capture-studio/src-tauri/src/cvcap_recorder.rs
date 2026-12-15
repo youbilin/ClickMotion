@@ -1,7 +1,6 @@
 use crate::audio_capture::{AudioSourceKind, WasapiAudioRecorder};
 use crate::capture::{
-    capture_window_or_rect_rgba_exact, fit_capture_dimensions, PhysicalRect,
-    DEFAULT_MAX_CAPTURE_WIDTH,
+    capture_dpi_scale, capture_window_or_rect_rgba_exact, PhysicalRect,
 };
 #[cfg(windows)]
 use crate::capture_capabilities::{preferred_strategy, DirtyRegionStrategy};
@@ -9,6 +8,7 @@ use crate::capture_capabilities::{preferred_strategy, DirtyRegionStrategy};
 use crate::dxgi_capture::DxgiSession;
 use crate::input_hook::{now_millis, poll_cursor_snapshot, MouseButtonKind, RawInputEvent};
 use crate::session::CaptureTarget;
+use crate::recording_clock::RecordingClock;
 use crate::uia::{
     detect_local_contour_rect, normalize_uia_control_rect, query_element_at_point,
 };
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const WGC_VIDEO_FPS: u32 = 60;
 pub const GDI_VIDEO_FPS: u32 = 30;
@@ -125,7 +125,7 @@ fn choose_display_source<T>(
 }
 
 pub enum CaptureWorkerMsg {
-    Input(RawInputEvent),
+    Input(Duration, RawInputEvent),
     Retake,
     Stop,
 }
@@ -226,9 +226,10 @@ pub fn run_cvcap_capture_worker<F>(
     slug: String,
     shot_id: Option<String>,
     target: CaptureTarget,
+    (out_w, out_h): (u32, u32),
     capture_mic: bool,
     capture_system_audio: bool,
-    paused: Arc<AtomicBool>,
+    clock: Arc<RecordingClock>,
     seconds_atomic: Arc<AtomicUsize>,
     rx: Receiver<CaptureWorkerMsg>,
     mut on_tick: F,
@@ -237,14 +238,7 @@ where
     F: FnMut(usize),
 {
     let initial_rect = target.initial_rect();
-    if !initial_rect.is_valid() {
-        return Err("Selected capture target has invalid dimensions.".to_string());
-    }
-    let (out_w, out_h) = fit_capture_dimensions(
-        initial_rect.width as u32,
-        initial_rect.height as u32,
-        DEFAULT_MAX_CAPTURE_WIDTH,
-    );
+    let dpi_scale = capture_dpi_scale(initial_rect);
 
     let (package_id, package_dir) = create_cvcap_package_dir(&output_root, &slug)?;
     let (app_name, window_title) = match &target {
@@ -274,7 +268,7 @@ where
             os: std::env::consts::OS.to_string(),
             width: out_w,
             height: out_h,
-            dpi_scale: 1.0,
+            dpi_scale,
             nominal_fps: target_fps,
             encoding: TileEncoding::Zpng,
             tile_size: DEFAULT_TILE_SIZE,
@@ -286,7 +280,7 @@ where
         WasapiAudioRecorder::start(
             package_dir.join("audio/mic.wav"),
             AudioSourceKind::Microphone,
-            Arc::clone(&paused),
+            Arc::clone(&clock.paused),
         )
         .ok()
     } else {
@@ -296,7 +290,7 @@ where
         WasapiAudioRecorder::start(
             package_dir.join("audio/system.wav"),
             AudioSourceKind::SystemLoopback,
-            Arc::clone(&paused),
+            Arc::clone(&clock.paused),
         )
         .ok()
     } else {
@@ -306,16 +300,16 @@ where
     // Dedicated 120Hz cursor sampling thread writing crisp decoupled cursor trajectory.
     let cursor_stop = Arc::new(AtomicBool::new(false));
     let cursor_stop_clone = Arc::clone(&cursor_stop);
-    let cursor_paused = Arc::clone(&paused);
+    let cursor_clock = Arc::clone(&clock);
     let cursor_target = target.clone();
     let (cursor_tx, cursor_rx) = crossbeam_channel::unbounded::<CursorSample>();
-    let rec_start = Instant::now();
+    clock.start();
     let cursor_thread = thread::Builder::new()
         .name("clickcapture-cursor-120hz".to_string())
         .spawn(move || {
             let mut last_sample: Option<(f64, f64, bool, &str, bool)> = None;
             while !cursor_stop_clone.load(Ordering::Relaxed) {
-                if !cursor_paused.load(Ordering::Relaxed) {
+                if let Some(at) = cursor_clock.active_time() {
                     let snap = poll_cursor_snapshot();
                     let rect = cursor_target.live_rect();
                     let visible = rect.contains_point(snap.x, snap.y);
@@ -337,7 +331,7 @@ where
                     if changed {
                         last_sample = Some((nx, ny, visible, snap.shape, snap.down));
                         let _ = cursor_tx.send(CursorSample {
-                            t: rec_start.elapsed().as_millis() as u64,
+                            t: at.as_millis() as u64,
                             nx,
                             ny,
                             visible,
@@ -351,9 +345,10 @@ where
         })
         .ok();
 
-    let frame_interval = Duration::from_micros((1_000_000 / target_fps as u64).max(15_000));
+    let frame_interval = Duration::from_secs(1) / target_fps;
     let mut frame_count = 0usize;
-    let mut active_elapsed_ms = 0u64;
+    let mut next_frame = Duration::ZERO;
+    let mut pending = None;
     let mut last_reported_sec = 0usize;
     let mut last_frame = Vec::new();
     let mut last_click_at: Option<(u64, i32, i32)> = None;
@@ -362,11 +357,12 @@ where
     let mut write_error = None;
 
     while !stopped {
-        let loop_start = Instant::now();
         while let Ok(sample) = cursor_rx.try_recv() {
             writer.push_cursor(sample);
         }
-        while let Ok(msg) = rx.try_recv() {
+        // recv_timeout may wake for an input message. Preserve it and service
+        // the queue without advancing the frame schedule for every input.
+        for msg in pending.take().into_iter().chain(rx.try_iter()).take(512) {
             match msg {
                 CaptureWorkerMsg::Stop => {
                     stopped = true;
@@ -377,10 +373,8 @@ where
                     stopped = true;
                     break;
                 }
-                CaptureWorkerMsg::Input(ev) => {
-                    if paused.load(Ordering::Relaxed) {
-                        continue;
-                    }
+                CaptureWorkerMsg::Input(at, ev) => {
+                    let active_elapsed_ms = at.as_millis() as u64;
                     let rect = target.live_rect();
                     let frame_ref = (!last_frame.is_empty())
                         .then_some((last_frame.as_slice(), out_w, out_h));
@@ -487,21 +481,28 @@ where
         if stopped {
             break;
         }
-        if paused.load(Ordering::Relaxed) {
-            match rx.recv_timeout(Duration::from_millis(60)) {
-                Ok(CaptureWorkerMsg::Stop) => break,
-                Ok(CaptureWorkerMsg::Retake) => {
-                    retake_requested = true;
-                    break;
-                }
-                _ => continue,
+        let now = clock.active_time();
+        let wait = now.map_or(frame_interval, |t| next_frame.saturating_sub(t));
+        if !wait.is_zero() {
+            match rx.recv_timeout(wait) {
+                Ok(msg) => pending = Some(msg),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             }
+            continue;
         }
-
+        let at = now.unwrap();
+        // Keep a stable cadence, dropping missed slots after an expensive
+        // keyframe instead of emitting a burst of backdated frames.
+        next_frame = next_frame_deadline(at, frame_interval);
+        let Ok(timestamp) = u32::try_from(at.as_millis()) else {
+            write_error = Some("Recording exceeds the CVF timestamp range".into());
+            break;
+        };
         if let Ok(dirty_regions) = video.next_frame(&target, (out_w, out_h), &mut last_frame) {
             used_regions |= dirty_regions.is_some();
             if let Err(error) = writer.write_frame_rgba_with_dirty_regions(
-                active_elapsed_ms as u32,
+                if frame_count == 0 { 0 } else { timestamp },
                 &last_frame,
                 dirty_regions.as_deref(),
             ) {
@@ -510,8 +511,7 @@ where
                 break;
             }
             frame_count += 1;
-            active_elapsed_ms = (frame_count as u64 * 1000) / target_fps as u64;
-            let sec = (active_elapsed_ms / 1000) as usize;
+            let sec = at.as_secs() as usize;
             if sec != last_reported_sec {
                 last_reported_sec = sec;
                 seconds_atomic.store(sec, Ordering::SeqCst);
@@ -519,19 +519,10 @@ where
             }
         }
 
-        let spent = loop_start.elapsed();
-        if spent < frame_interval {
-            match rx.recv_timeout(frame_interval - spent) {
-                Ok(CaptureWorkerMsg::Stop) => break,
-                Ok(CaptureWorkerMsg::Retake) => {
-                    retake_requested = true;
-                    break;
-                }
-                _ => {}
-            }
-        }
     }
 
+    clock.set_paused(true);
+    let duration_ms = (clock.elapsed().as_millis() as u64).max(200);
     cursor_stop.store(true, Ordering::SeqCst);
     if let Some(handle) = cursor_thread {
         let _ = handle.join();
@@ -571,7 +562,6 @@ where
         writer.set_system_audio_rel(Some("audio/system.wav".to_string()));
     }
 
-    let duration_ms = ((frame_count as u64) * 1000 / target_fps as u64).max(200);
     writer.finish(Some(duration_ms), true)?;
 
     Ok(Some(CvcapFinishResult {
@@ -586,10 +576,40 @@ where
     }))
 }
 
+fn next_frame_deadline(now: Duration, interval: Duration) -> Duration {
+    let slot = now.as_nanos() / interval.as_nanos();
+    Duration::from_nanos(((slot + 1) * interval.as_nanos()) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cvcap::{CvcapReader, EventTarget, NormRect};
+
+    #[test]
+    fn missed_slots_do_not_shorten_a_4k_recording() {
+        let interval = Duration::from_secs(1) / WGC_VIDEO_FPS;
+        let after_stall = Duration::from_millis(93);
+        let next = next_frame_deadline(after_stall, interval);
+        assert!(next > after_stall && next <= Duration::from_millis(100));
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = CvcapWriter::create(dir.path(), CvcapWriterConfig {
+            width: 3840, height: 2160, nominal_fps: WGC_VIDEO_FPS,
+            encoding: TileEncoding::Zpng, ..Default::default()
+        }).unwrap();
+        let mut rgba = vec![255; 3840 * 2160 * 4];
+        writer.write_frame_rgba(0, &rgba).unwrap();
+        *rgba.last_mut().unwrap() = 71;
+        let damage = [DirtyRect { x: 3839, y: 2159, width: 1, height: 1 }];
+        writer.write_frame_rgba_with_dirty_regions(after_stall.as_millis() as u32, &rgba, Some(&damage)).unwrap();
+        writer.write_frame_rgba_with_dirty_regions(160, &rgba, Some(&[])).unwrap();
+        writer.finish(Some(210), false).unwrap();
+        let mut reader = CvcapReader::open(dir.path(), 2).unwrap();
+        assert_eq!(reader.entries()[1].t_ms, 93);
+        assert_eq!(reader.entries()[2].length, 0);
+        assert_eq!(reader.get_frame_at(200).unwrap(), rgba);
+        assert_eq!(reader.get_frame_at(92).unwrap().last(), Some(&255));
+    }
 
     #[test]
     fn display_fallback_depends_on_actual_session_start_and_report_only() {

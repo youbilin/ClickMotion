@@ -12,6 +12,7 @@ mod gpu;
 pub mod input_hook;
 pub mod overlay;
 pub mod protocol;
+mod recording_clock;
 pub mod session;
 pub mod shotlist;
 pub mod teleprompter;
@@ -117,8 +118,10 @@ fn capture_open_workspace_folder(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-fn capture_list_targets() -> Value {
-    json!({ "ok": true, "targets": list_capture_targets() })
+fn capture_list_targets(state: State<'_, AppState>) -> Value {
+    let pending = state.recording.pending_options_snapshot();
+    json!({ "ok": true, "targets": list_capture_targets(),
+        "mic": pending.mic, "systemAudio": pending.system_audio })
 }
 
 #[tauri::command]
@@ -128,11 +131,13 @@ fn capture_open_selector(
     mode: Option<String>,
     mic: Option<bool>,
     system_audio: Option<bool>,
+    resolution: Option<capture::CaptureResolution>,
     shot_id: Option<String>,
 ) -> Value {
     state.recording.set_pending_options(PendingCaptureOptions {
         mic: mic.unwrap_or(false),
         system_audio: system_audio.unwrap_or(true),
+        resolution: resolution.unwrap_or_default(),
         shot_id,
         output_dir: None,
     });
@@ -166,6 +171,7 @@ fn capture_confirm_target(
     let mut opts = PendingCaptureOptions {
         mic: mic.unwrap_or(pending.mic),
         system_audio: system_audio.unwrap_or(pending.system_audio),
+        resolution: pending.resolution,
         shot_id: pending.shot_id,
         output_dir: pending.output_dir,
     };
@@ -191,11 +197,13 @@ fn capture_start(
     target: CaptureTarget,
     mic: Option<bool>,
     system_audio: Option<bool>,
+    resolution: Option<capture::CaptureResolution>,
     shot_id: Option<String>,
 ) -> Value {
     let opts = PendingCaptureOptions {
         mic: mic.unwrap_or(false),
         system_audio: system_audio.unwrap_or(true),
+        resolution: resolution.unwrap_or_default(),
         shot_id,
         output_dir: None,
     };

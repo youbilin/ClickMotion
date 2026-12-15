@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import type { LoadedShotlist, OpenedPackage } from '../types';
+import { ResolutionSelector } from './ResolutionSelector';
+import type { CaptureResolution, LoadedShotlist, OpenedPackage } from '../types';
 import {
   approveShot,
   openSelectorForRecording,
@@ -30,6 +31,7 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
   const [activeIdx, setActiveIdx] = useState(firstPending);
   const [mic, setMic] = useState(Boolean(shotlist.shots[firstPending]?.teleprompter));
   const [systemAudio, setSystemAudio] = useState(true);
+  const [resolution, setResolution] = useState<CaptureResolution>('standard');
   const [notice, setNotice] = useState('');
 
   const currentShot = shotlist.shots[activeIdx] || shotlist.shots[0];
@@ -56,6 +58,7 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
     try {
       await openSelectorForRecording({
         mode: currentShot.captureMode,
+        resolution,
         mic,
         systemAudio,
         shotId: currentShot.shotId,
@@ -144,6 +147,7 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
                 <h2 style={{ margin: 0, fontSize: 18 }}>{currentShot.title}</h2>
               </div>
               <div className="device-pills">
+                <ResolutionSelector value={resolution} onChange={setResolution} />
                 <button
                   type="button"
                   className={`pill-toggle ${mic ? 'is-on' : ''}`}

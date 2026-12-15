@@ -17,6 +17,13 @@
 - 回环测试覆盖 RGB 通道边界值 `0, 1, 127, 128, 254, 255`，Node 与 Rust 均逐字节比对。浏览器 buffer reader 会对 FFV1 明确返回未实现错误，避免把 MKV 误当 CVF 流读取。
 - `tests/v3-cvcap-codecs.test.mjs` 在常规 CI 中对 4 帧 13×7 的边界色样本执行 `framemd5`。原始 RGBA 和 MKV 均以 RGBA 格式逐帧输出哈希，保持输入帧序，并与 Node 直接计算的字节数、MD5 和帧数核对。本地 4 帧全部一致。该测试只验证样本的无损回环，未测量随机寻帧耗时。
 
+## Windows 录制分辨率和时钟
+
+- 首页和采录单共用「录制分辨率」。默认「标准」沿用宽度 1920 上限。选择「原尺寸」可保留 3840×2160、2160×3840 或 5120×1440 的物理像素。两档均限制在 8,294,400 像素和单边 8192 以内，超出时按比例缩小，宽高保持偶数且至少为 2。源表面上限为 7680×4320 的像素数和单边 16384。大窗口调整尺寸时沿用开录时的输出尺寸。
+- `capture_open_selector` 和 `capture_start` 的可选 `resolution` 接受 `standard` 或 `native`。确认和重录保留当前选择，托盘新录制恢复默认。选择器从待录制配置初始化音频开关。按与目标重叠面积最大的显示器记录 `dpiScale`，不重复缩放物理坐标。WGC 无法完整容纳跨屏框选时回退 GDI。
+- 录制帧、输入转发、光标和时长使用同一单调时钟，暂停期间冻结。硬件路径目标 60 fps，GDI 启动时为 30 fps。编码超时时跳过错过的采样点，后续帧保留实际时间，首帧对齐 0，包时长仍至少 200 ms。等待下一帧期间收到的输入保留到下一次处理。音频继续使用 WASAPI 采样时钟，共用暂停信号。
+- Chromium 生产构建用模拟桌面接口检查首页及采录单发出的录制参数。Rust 在 3840×2160 ZPNG 合成包中验证 93 ms 变化帧、末端像素、160 ms 静止帧与逆向寻帧，另测暂停及恢复、多屏负坐标和混合 DPI。当前主机报告的活动显示模式为 2560×1440，真实 4K60 录制、硬件音画同步和 WebView2 播放仍需单独验证。
+
 ## Windows 采集与脏瓦片更新
 
 - ClickCapture 使用 `RtlGetVersion` 精确读取 Windows build。只有 `BuildNumber >= 26100` 且 WGC 成功启用 `ReportOnly` 时才消费 `Direct3D11CaptureFrame.DirtyRegions`，确保编码器拿到完整帧。
@@ -74,7 +81,7 @@
 - `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 7 项 Rust 测试通过，新增跨尺寸复用、透明通道及旧版 Paeth 和 Up 行解码验证。
-- ClickCapture Rust 测试共 37 项通过，3 项按需测试跳过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
+- ClickCapture Rust 测试共 41 项通过，3 项按需测试跳过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
 - DXGI 合成测试覆盖多个重叠的移动矩形、源区露出、目标区重绘、非整数缩放、末端像素、无效元数据、SKIP 与 ZPNG 包乱序回读。测试将增量 RGBA 和解码结果分别与完整画面采样逐字节比对。Windows D3D11 WARP 使用 37×13 合成纹理验证行间距、重复映射和最后一个像素的局部更新。后端选择测试覆盖 WGC 能力不足和 DXGI 启动失败。
 - `npm run check`：通过。
 - 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 72 项通过。

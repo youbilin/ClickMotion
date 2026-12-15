@@ -51,6 +51,46 @@ async function previewFixture(t) {
   return { pkg, first, delta, last, redacted: hash() };
 }
 
+test('Home and shotlist pass the selected recording resolution to the desktop selector', async (t) => {
+  const ui = createRequire(new URL('../apps/capture-studio/ui/package.json', import.meta.url));
+  const { preview } = await import(pathToFileURL(ui.resolve('vite')));
+  const host = await preview({ root: 'apps/capture-studio/ui', preview: { port: 0 } });
+  t.after(() => host.close());
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(() => {
+    window.requests = [];
+    window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+      if (cmd === 'capture_open_selector') window.requests.push(args);
+      if (cmd === 'capture_pick_shotlist_file') {
+        const shot = { shotId: 's1', title: 'Test', captureMode: 'region', steps: [], status: 'pending' };
+        return { ok: true, loaded: { shotlist: { projectTitle: 'Test', shots: [shot] } } };
+      }
+      return { ok: true };
+    } } };
+  });
+  await page.goto(host.resolvedUrls.local[0]);
+  const click = (name) => page.getByRole('button', { name }).click();
+  const native = () => page.getByRole('combobox', { name: '录制分辨率' }).evaluate((el) => {
+    el.value = 'native';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('开始录制');
+  await click('全屏');
+  await native();
+  await click('开始录制');
+  await click('接单 shotlist.json');
+  await native();
+  await click('开始本镜');
+  assert.deepEqual(await page.evaluate(() => window.requests), [
+    { mode: 'window', resolution: 'standard', mic: false, systemAudio: true, shotId: null },
+    { mode: 'display', resolution: 'native', mic: false, systemAudio: true, shotId: null },
+    { mode: 'region', resolution: 'native', mic: false, systemAudio: true, shotId: 's1' },
+  ]);
+});
+
 test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and falls back safely', async (t) => {
   const fixture = await previewFixture(t);
   const ui = createRequire(new URL('../apps/capture-studio/ui/package.json', import.meta.url));

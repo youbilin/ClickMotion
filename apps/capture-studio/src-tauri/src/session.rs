@@ -1,7 +1,8 @@
-use crate::capture::{get_window_rect_live, PhysicalRect};
+use crate::capture::{get_window_rect_live, CaptureResolution, PhysicalRect};
 use crate::cvcap_recorder::{run_cvcap_capture_worker, CaptureWorkerMsg};
 use crate::input_hook::InputHookHandle;
 use crate::overlay::{close_hud_window, open_hud_window};
+use crate::recording_clock::RecordingClock;
 use crate::teleprompter::close_teleprompter_window;
 use crate::tray::show_main_window;
 use crate::AppState;
@@ -95,6 +96,7 @@ pub struct RecordingSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct PendingCaptureOptions {
+    pub resolution: CaptureResolution,
     pub mic: bool,
     pub system_audio: bool,
     pub shot_id: Option<String>,
@@ -104,7 +106,7 @@ pub struct PendingCaptureOptions {
 struct ActiveSession {
     target: CaptureTarget,
     options: PendingCaptureOptions,
-    paused: Arc<AtomicBool>,
+    clock: Arc<RecordingClock>,
     seconds: Arc<AtomicUsize>,
     worker_tx: Sender<CaptureWorkerMsg>,
     hook: Option<InputHookHandle>,
@@ -152,7 +154,7 @@ impl RecordingController {
     pub fn snapshot(&self) -> RecordingSnapshot {
         if let Ok(guard) = self.active.lock() {
             if let Some(sess) = guard.as_ref() {
-                let paused = sess.paused.load(Ordering::Relaxed);
+                let paused = sess.clock.paused.load(Ordering::Relaxed);
                 return RecordingSnapshot {
                     status: if paused {
                         RecordingStatus::Paused
@@ -191,6 +193,7 @@ impl RecordingController {
                 .map(|g| g.clone())
                 .unwrap_or_default()
         });
+        let dimensions = opts.resolution.dimensions(target.initial_rect())?;
         let ws_root = app
             .state::<AppState>()
             .workspace
@@ -206,31 +209,33 @@ impl RecordingController {
             .unwrap_or_else(|_| vec!["Alt+Shift+R".to_string()]);
         opts.output_dir = Some(output_root.clone());
 
-        let paused = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(RecordingClock::default());
         let seconds = Arc::new(AtomicUsize::new(0));
         let (worker_tx, worker_rx) = bounded::<CaptureWorkerMsg>(512);
         let (hook_tx, hook_rx) = bounded(512);
 
         let tx_forward = worker_tx.clone();
+        let input_clock = Arc::clone(&clock);
         thread::Builder::new()
             .name("clickcapture-input-forward".to_string())
             .spawn(move || {
                 while let Ok(ev) = hook_rx.recv() {
-                    if tx_forward.send(CaptureWorkerMsg::Input(ev)).is_err() {
+                    let Some(at) = input_clock.active_time() else { continue };
+                    if tx_forward.send(CaptureWorkerMsg::Input(at, ev)).is_err() {
                         break;
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
 
-        let hook = InputHookHandle::start(hook_tx, Arc::clone(&paused), ignored_shortcut)?;
+        let hook = InputHookHandle::start(hook_tx, Arc::clone(&clock.paused), ignored_shortcut)?;
         let slug = opts
             .shot_id
             .clone()
             .unwrap_or_else(|| target.slug());
         let app_tick = app.clone();
         let target_clone = target.clone();
-        let paused_clone = Arc::clone(&paused);
+        let worker_clock = Arc::clone(&clock);
         let secs_clone = Arc::clone(&seconds);
         let shot_id_clone = opts.shot_id.clone();
 
@@ -242,9 +247,10 @@ impl RecordingController {
                     slug,
                     shot_id_clone,
                     target_clone,
+                    dimensions,
                     opts.mic,
                     opts.system_audio,
-                    paused_clone,
+                    worker_clock,
                     secs_clone,
                     worker_rx,
                     move |sec| {
@@ -261,13 +267,8 @@ impl RecordingController {
             }
             *guard = Some(ActiveSession {
                 target: target.clone(),
-                options: PendingCaptureOptions {
-                    mic: opts.mic,
-                    system_audio: opts.system_audio,
-                    shot_id: opts.shot_id.clone(),
-                    output_dir: opts.output_dir.clone(),
-                },
-                paused,
+                options: opts,
+                clock,
                 seconds,
                 worker_tx,
                 hook: Some(hook),
@@ -285,7 +286,7 @@ impl RecordingController {
     pub fn pause(&self, app: &AppHandle) -> Result<RecordingSnapshot, String> {
         if let Ok(guard) = self.active.lock() {
             if let Some(sess) = guard.as_ref() {
-                sess.paused.store(true, Ordering::SeqCst);
+                sess.clock.set_paused(true);
             }
         }
         let snap = self.snapshot();
@@ -296,7 +297,7 @@ impl RecordingController {
     pub fn resume(&self, app: &AppHandle) -> Result<RecordingSnapshot, String> {
         if let Ok(guard) = self.active.lock() {
             if let Some(sess) = guard.as_ref() {
-                sess.paused.store(false, Ordering::SeqCst);
+                sess.clock.set_paused(false);
             }
         }
         let snap = self.snapshot();
@@ -309,6 +310,7 @@ impl RecordingController {
             let mut guard = self.active.lock().map_err(|e| e.to_string())?;
             guard.take().ok_or_else(|| "No active recording to retake".to_string())?
         };
+        old.clock.set_paused(true);
         if let Some(h) = old.hook.take() {
             h.stop();
         }
@@ -328,6 +330,7 @@ impl RecordingController {
                 None => return Ok(None),
             }
         };
+        sess.clock.set_paused(true);
         if let Some(h) = sess.hook.take() {
             h.stop();
         }

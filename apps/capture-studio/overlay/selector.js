@@ -446,7 +446,11 @@ async function boot() {
   if (cfgRes?.ok && (cfgRes.config?.lang === 'en' || cfgRes.config?.lang === 'zh')) {
     lang = cfgRes.config.lang;
   }
-  if (targetsRes?.ok && targetsRes.targets) targets = targetsRes.targets;
+  if (targetsRes?.ok && targetsRes.targets) {
+    targets = targetsRes.targets;
+    mic = targetsRes.mic ?? mic;
+    systemAudio = targetsRes.systemAudio ?? systemAudio;
+  }
   applyLocale();
   positionToolbarOnPrimaryMonitor();
   setMode(mode);

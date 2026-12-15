@@ -133,8 +133,19 @@ mod win_impl {
             let item_size = item
                 .Size()
                 .map_err(|e| format!("WGC item size failed: {e}"))?;
-            if item_size.Width <= 0 || item_size.Height <= 0 {
-                return Err("WGC capture item reported zero size.".to_string());
+            let bounds = PhysicalRect {
+                x: crop_origin.0, y: crop_origin.1,
+                width: item_size.Width, height: item_size.Height,
+            };
+            if !bounds.is_capturable() {
+                return Err("Invalid WGC surface dimensions".to_string());
+            }
+            if let Some(r) = crop_rect {
+                if !r.is_capturable() || !bounds.contains_point(r.x, r.y)
+                    || !bounds.contains_point(r.x + r.width - 1, r.y + r.height - 1)
+                {
+                    return Err("WGC region extends beyond a single display".into());
+                }
             }
 
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(

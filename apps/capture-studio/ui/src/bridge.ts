@@ -22,6 +22,7 @@ import type {
   SpeechModel,
   Transcript,
   CaptureScope,
+  CaptureResolution,
   CvcapManifest,
   CvcapReaderHandle,
   EditRecipe,
@@ -68,6 +69,7 @@ export async function listRecentCaptures(): Promise<RecentCaptureItem[]> {
 
 export async function openSelectorForRecording(opts: {
   mode: CaptureScope;
+  resolution: CaptureResolution;
   mic: boolean;
   systemAudio: boolean;
   shotId?: string | null;
@@ -77,6 +79,7 @@ export async function openSelectorForRecording(opts: {
   }
   return tauriInvoke('capture_open_selector', {
     mode: opts.mode,
+    resolution: opts.resolution,
     mic: opts.mic,
     systemAudio: opts.systemAudio,
     shotId: opts.shotId || null,

@@ -2,7 +2,7 @@ struct Params {
   rect: vec4f,   // destination origin and size in output pixels
   crop: vec4f,   // normalized source origin and size
   style: vec4f,  // corner radius, shadow strength, ripple scale and progress
-  cursor: vec4f, // click center in output pixels
+  cursor: vec4f, // click center in output pixels, straight-alpha readback flag
 }
 @group(0) @binding(0) var screen: texture_2d<f32>;
 @group(0) @binding(1) var linearSampler: sampler;
@@ -40,5 +40,10 @@ fn roundedDistance(point: vec2f, halfSize: vec2f, radius: f32) -> f32 {
     let line = 1.0 - smoothstep(-0.5, 0.5, ring - 1.25 * p.style.z);
     color = mix(color, vec3f(59, 130, 246) / 255.0, line * (1.0 - progress) * 0.8);
   }
-  return vec4f(color * mask, mask + (1.0 - mask) * shadow);
+  let alpha = mask + (1.0 - mask) * shadow;
+  let premultiplied = color * mask;
+  if (p.cursor.z > 0.0 && alpha > 0.0) {
+    return vec4f(premultiplied / alpha, alpha);
+  }
+  return vec4f(premultiplied, alpha);
 }

@@ -82,6 +82,12 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
     window.writes = [];
     window.presented = 0;
     window.disposed = 0;
+    window.readbacks = 0;
+    const copy = GPUCommandEncoder.prototype.copyTextureToBuffer;
+    GPUCommandEncoder.prototype.copyTextureToBuffer = function (...args) {
+      window.readbacks++;
+      return copy.apply(this, args);
+    };
     const requestDevice = GPUAdapter.prototype.requestDevice;
     GPUAdapter.prototype.requestDevice = async function (...args) {
       const device = await requestDevice.apply(this, args);
@@ -102,6 +108,7 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
     };
     const drawImage = CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+      if (window.blankProbe && this.canvas.width === 1) return;
       const result = drawImage.apply(this, args);
       if (this.canvas.classList.contains('stage-canvas')) window.presented++;
       return result;
@@ -122,12 +129,14 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
       const bytes = ctx.getImageData(0, 0, 1280, 720).data;
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       return { hash: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join(''),
-        writes: window.writes.splice(0), lost: ctx.isContextLost(), pixel: [...bytes.slice(0, 4)] };
+        writes: window.writes.splice(0), lost: ctx.isContextLost(), pixel: [...bytes.slice(0, 4)],
+        readbacks: window.readbacks };
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(result.writes, writes, 'GPU uploads at ' + time);
     assert.equal(result.lost, false);
-    assert.equal(result.hash, expected, 'canvas pixels at ' + time + 'ms, first pixel ' + result.pixel);
+    assert.equal(result.hash, expected,
+      'canvas pixels at ' + time + 'ms, first pixel ' + result.pixel + ', readbacks ' + result.readbacks);
   };
   const bytes = 3840 * 2160 * 4;
   const full = [[[0, 0], [3840, 2160], 0, bytes, true, bytes]];
@@ -150,10 +159,16 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
   await page.getByRole('button', { name: '←' }).click();
 
   // A new workbench must start with a clean texture and release it on close.
-  await page.evaluate(() => { window.failUpload = false; window.presented = 0; });
+  await page.evaluate(() => {
+    window.failUpload = false;
+    window.presented = window.readbacks = 0;
+    window.blankProbe = true;
+  });
   count = 0;
   await page.locator('input[webkitdirectory]').setInputFiles(fixture.pkg);
   await check(0, fixture.first, full);
+  await check(350, fixture.last, full);
+  assert.equal(await page.evaluate(() => window.readbacks), 2);
   await page.getByRole('button', { name: '←' }).click();
   await page.waitForFunction(() => window.disposed === 3);
   assert.deepEqual(errors, []);

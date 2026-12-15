@@ -5,14 +5,47 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Submit the verified installer to SignPath
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install MinGW cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-win32 nasm pkg-config zstd
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-win32
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-win32
+      - name: Build shared media tools from verified sources
+        run: bash scripts/build-capture-media.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clickcapture-media-source
+          path: .tmp/capture-media/source/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clickcapture-media-win64
+          path: .tmp/capture-media/bin/
+          if-no-files-found: error
+
   build-clickcapture-windows:
+    needs: media
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -22,6 +55,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/capture-studio/src-tauri
+      - uses: actions/download-artifact@v8
+        with:
+          name: clickcapture-media-win64
+          path: apps/capture-studio/src-tauri/resources/bin
+      - name: Verify shared libraries and software encoding
+        run: |
+          node scripts/verify-capture-media.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = (Resolve-Path apps/capture-studio/src-tauri/resources/bin).Path
+          $bin >> $env:GITHUB_PATH
+          "CLICKVIDEO_FFMPEG_PATH=$bin/ffmpeg.exe" >> $env:GITHUB_ENV
+          "CLICKCAPTURE_ENCODER=libopenh264" >> $env:GITHUB_ENV
       - name: Install UI dependencies & build frontend
         run: |
           npm ci --prefix apps/capture-studio/ui
@@ -33,11 +78,54 @@ jobs:
           "SHERPA_ONNX_LIB_DIR=$lib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run ClickCapture Rust tests
         run: node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
-      - name: Build ClickCapture NSIS installer
+      - name: Build ClickCapture and compare NSIS sizes with and without media
         working-directory: apps/capture-studio
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
-      - name: Upload NSIS installer artifact
+        run: |
+          npx --yes @tauri-apps/cli@2.13.1 build --no-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = "src-tauri/target/release"
+          foreach ($dll in 'sherpa-onnx-c-api.dll','onnxruntime.dll','onnxruntime_providers_shared.dll') {
+            Copy-Item -LiteralPath "$env:SHERPA_ONNX_LIB_DIR/$dll" -Destination $release -Force
+          }
+          npx --yes @tauri-apps/cli@2.13.1 bundle --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $base = (Get-Item "$release/bundle/nsis/*.exe").Length
+          npx --yes @tauri-apps/cli@2.13.1 bundle --bundles nsis --config src-tauri/tauri.release.conf.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $size = (Get-Item "$release/bundle/nsis/*.exe").Length
+          Write-Host "NSIS bytes without media $base, with media $size, delta $($size - $base)"
+          if ($size -le $base -or ($size - $base) -ge 15000000) { throw "Unexpected NSIS media size" }
+      - name: Install, export without system FFmpeg and uninstall
+        timeout-minutes: 6
+        run: ./scripts/test-capture-installer.ps1
+      - name: Upload unsigned installer for verification or signing
+        id: unsigned
         uses: actions/upload-artifact@v7
         with:
-          name: clickcapture-windows-nsis
+          name: clickcapture-windows-nsis-unsigned
           path: apps/capture-studio/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+      - name: Request SignPath signature
+        if: github.event_name == 'push' || inputs.sign
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Require valid Authenticode signature and timestamp
+        if: github.event_name == 'push' || inputs.sign
+        run: |
+          $installer = @(Get-ChildItem signed -File -Filter *.exe)
+          if ($installer.Count -ne 1) { throw "Expected one signed installer" }
+          $sig = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Signature verification failed" }
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' || inputs.sign
+        with:
+          name: clickcapture-windows-nsis-signed
+          path: signed/*.exe
+          if-no-files-found: error

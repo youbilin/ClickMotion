@@ -1,4 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
+mod ffv1;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod format;
 pub mod qoi;
 #[cfg(not(target_arch = "wasm32"))]

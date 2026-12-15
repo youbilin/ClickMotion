@@ -24,13 +24,13 @@ function toUint8Array(input) {
   throw new Error('Expected Uint8Array or ArrayBuffer');
 }
 
-function browserManifest(rawManifest) {
+function browserManifest(rawManifest, readNativeFrame) {
   const manifest = typeof rawManifest === 'string' ? JSON.parse(rawManifest) : rawManifest;
   const mCheck = validateManifest(manifest);
   if (!mCheck.ok) {
     throw new Error(`Invalid .cvcap manifest: ${mCheck.errors.join('; ')}`);
   }
-  if (manifest.video.encoding === 'mkv-ffv1') {
+  if (manifest.video.encoding === 'mkv-ffv1' && !readNativeFrame) {
     throw new Error('mkv-ffv1 packages require the Node/Rust FFmpeg reader and are not available in the browser buffer reader yet.');
   }
   return manifest;
@@ -56,10 +56,11 @@ function createBrowserReader(manifest, stream, {
   cacheFrames,
   decodeInWorker = true,
   workerFactory,
+  readNativeFrame,
 }) {
   const idxBytes = toUint8Array(framesIdx);
-  const header = decodeCvfHeader(stream.header);
-  const codec = codecIdFromEncoding(header.encoding);
+  const native = manifest.video.encoding === 'mkv-ffv1';
+  const codec = native ? null : codecIdFromEncoding(decodeCvfHeader(stream.header).encoding);
 
   const cursorSamples = parseJsonLines(typeof cursorJsonl === 'string' ? cursorJsonl : new TextDecoder().decode(cursorJsonl))
     .sort((a, b) => a.t - b.t);
@@ -92,10 +93,20 @@ function createBrowserReader(manifest, stream, {
     decoder ??= new CvcapFrameDecoder({ ...decoderOptions, entries: decodeIndexRecords(idxBytes) });
     return decoder;
   };
-  if (!tryWorker) getMainThreadDecoder();
+  if (!tryWorker && !native) getMainThreadDecoder();
 
   async function readFrame(timeMs, baseFrameIndex) {
     if (closed) throw new Error('CvcapReader is closed.');
+    if (native) {
+      const { width, height } = manifest.video;
+      const tMs = Math.max(0, Math.round(Number(timeMs) || 0));
+      const data = toUint8Array(await readNativeFrame(tMs));
+      if (closed || data.byteLength !== frameBytes) throw new Error('Invalid native FFV1 response');
+      return {
+        width, height, data, tMs, requestedMs: timeMs, frameIndex: tMs,
+        regions: [{ x: 0, y: 0, w: width, h: height, offset: 0 }], release() {},
+      };
+    }
     if (tryWorker) {
       tryWorker = false;
       try {
@@ -195,12 +206,13 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
 
   const res = await fetchImpl(`${root}/manifest.json`);
   if (!res.ok) throw new Error(`Failed to fetch manifest.json: ${res.status}`);
-  const manifest = browserManifest(await res.json());
+  const manifest = browserManifest(await res.json(), options.readNativeFrame);
   const streamUrl = `${root}/${manifest.tracks.screenStream}`;
   const endpoint = options.webSocket !== false && res.headers?.get('X-CVCap-WebSocket') === '1'
     && socketEndpoint(root, manifest.tracks);
 
   async function openVideo() {
+    if (manifest.video.encoding === 'mkv-ffv1') return { stream: {} };
     if (endpoint && (options.webSocketFactory || typeof WebSocket === 'function')) {
       try {
         return await socketSource(endpoint, streamUrl, fetchImpl, options.webSocketFactory);
@@ -241,6 +253,7 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
       cacheFrames: options.cacheFrames,
       decodeInWorker: options.decodeInWorker,
       workerFactory: options.workerFactory,
+      readNativeFrame: options.readNativeFrame,
       onSaveEdit: options.onSaveEdit || (async (recipe) => {
         if (options.persistViaPut) {
           await fetchImpl(`${root}/${manifest.tracks.edit || 'edit.json'}`, {

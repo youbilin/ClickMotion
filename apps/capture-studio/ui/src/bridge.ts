@@ -103,13 +103,19 @@ export async function showShotGuideOverlay(payload: {
   await tauriInvoke('capture_teleprompter_show', { payload });
 }
 
+function openDesktopReader(res: { baseUrl: string; packageDir: string }): Promise<CvcapReaderHandle> {
+  return openCvcapFromBaseUrl(res.baseUrl, {
+    readNativeFrame: (ms: number) => tauriInvoke('capture_read_ffv1_frame', { packageDir: res.packageDir, ms }),
+  });
+}
+
 export async function openPackageByDir(packageDir: string, baseUrl?: string): Promise<OpenedPackage> {
   if (isTauriRuntime()) {
     const res = baseUrl
       ? { ok: true, baseUrl, packageDir, packageId: packageDir.split(/[\\/]/).pop() || 'cap' }
       : await tauriInvoke('capture_open_package', { packageDir });
     if (!res?.ok) throw new Error(res?.message || 'Failed to open .cvcap package');
-    const reader = (await openCvcapFromBaseUrl(res.baseUrl)) as unknown as CvcapReaderHandle;
+    const reader = await openDesktopReader(res);
     return {
       packageId: res.packageId,
       packageDir: res.packageDir,
@@ -125,7 +131,7 @@ export async function pickCvcapFolder(): Promise<OpenedPackage | null> {
     const res = await tauriInvoke('capture_pick_cvcap_dir');
     if (res?.cancelled) return null;
     if (!res?.ok) throw new Error(res?.message || 'Failed to open .cvcap');
-    const reader = (await openCvcapFromBaseUrl(res.baseUrl)) as unknown as CvcapReaderHandle;
+    const reader = await openDesktopReader(res);
     return {
       packageId: res.packageId,
       packageDir: res.packageDir,

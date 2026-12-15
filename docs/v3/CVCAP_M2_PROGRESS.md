@@ -18,6 +18,11 @@
 
 ## 已交付：FFV1 高动态兜底
 
+- Windows 默认 `CLICKCAPTURE_RECORD_CODEC=auto`，静止和局部更新走 ZPNG。以逐像素确认的脏瓦片数量为准，连续 8 帧严格超过 85% 时从第 8 帧开始写 MKV。低于或等于阈值重置计数。返回 CVF 的第一张变化画面强制独立关键帧，静止帧继续零负载 SKIP。也可指定 `ffv1`、`zpng`、`lz4`。
+- 录制器在后台用 64×64 边界色和透明度样本做完整编码、解码和字节比较。先试 `ffv1_vulkan`，再试 16 片 CPU FFV1 v3，GOP 1，片级 CRC。随包版本在本机使用 CPU BGRA。两者均不可用时自动模式保留瓦片，强制模式报错。已经开始写 MKV 后若写入或收尾失败，停止并报告，避免发布不完整清单。
+- 混合包写 `video.encoding=mkv-ffv1`，同时保留 `tracks.screenMkv`、`screenStream` 和 `framesIndex`。在这种包内，索引中长度为 0 的 KEYFRAME 用 offset 保存从 0 连续递增的 MKV 图像序号。常规 KEYFRAME 和 DELTA 仍定位 CVF，瓦片编码取自 CVF v1 头。跳转始终以原始采样时间查索引，MKV 的名义帧率仅用于定位画面。旧的无索引纯 MKV 包保持可读。
+- Rust 复用连续解码进程和帧缓存。工作台通过原生解码与预览读取，ClickMotion 舞台用本地 Node 读取。独立浏览器文件导入仍需要原生解码服务。两种策略的 24 帧合成工程已覆盖正反向寻帧、长间隔、跨编码切换、透明度、工作台共用的浏览器接口与舞台传输。尚无实体 Vulkan FFV1 编码结果。
+
 - Node `CvcapWriter` 可把 RGBA 帧流式写入 `screen/screen.mkv`，使用 FFV1 v3、GOP 1、16 slices、slice CRC 和 RGBA 像素路径。`manifest.video.encoding` 为 `mkv-ffv1`，轨道使用可选的 `screenMkv` 字段。
 - Node `CvcapReader` 与 Rust `CvcapReader` 对 FFV1 暴露相同的 `getFrameAt` 语义，并通过 `CLICKVIDEO_FFMPEG_PATH` 选择随包 FFmpeg。Rust CLI `verify` 已覆盖 MKV 包的首尾帧。
 - 回环测试覆盖 RGB 通道边界值 `0, 1, 127, 128, 254, 255`，Node 与 Rust 均逐字节比对。浏览器 buffer reader 会对 FFV1 明确返回未实现错误，避免把 MKV 误当 CVF 流读取。

@@ -87,7 +87,14 @@ export async function mount(container, spec, ctx = {}) {
   let events = [];
 
   if (props.cvcapUrl) {
-    reader = await openCvcapFromBaseUrl(props.cvcapUrl, { cacheFrames: 4 });
+    reader = await openCvcapFromBaseUrl(props.cvcapUrl, {
+      cacheFrames: 4,
+      async readNativeFrame(ms) {
+        const response = await fetch(`${props.cvcapUrl}/frame.rgba?ms=${ms}`);
+        if (!response.ok) throw new Error(`Failed to read FFV1 frame at ${ms} ms`);
+        return response.arrayBuffer();
+      },
+    });
     events = await reader.getEvents();
   } else if (props.imageUrl) {
     staticImg = await new Promise((resolve, reject) => {

@@ -61,7 +61,8 @@ export class CvcapFrameDecoder {
    * @param {number} [opts.cacheFrames=64]
    * @param {Function} [opts.wasmDecode] Synchronous tile decoder owned by the worker.
    */
-  constructor({ width, height, tileSize = DEFAULT_TILE_SIZE, codec, entries, readChunkBytes, cacheFrames = 64, wasmDecode }) {
+  constructor({ width, height, tileSize = DEFAULT_TILE_SIZE, codec, entries, readChunkBytes, cacheFrames = 64, wasmDecode, readMkv }) {
+    this.readMkv = readMkv;
     this.width = width;
     this.height = height;
     this.tileSize = tileSize || DEFAULT_TILE_SIZE;
@@ -201,6 +202,11 @@ export class CvcapFrameDecoder {
 
   async _restoreFrame(renderIdx) {
     const entry = this.entries[renderIdx];
+    if (this.readMkv && entry.kind === FRAME_KEYFRAME && entry.length === 0) {
+      const frame = await this.readMkv(entry.offset);
+      this.cache.set(renderIdx, frame);
+      return frame;
+    }
     const kfIdx = entry.kind === FRAME_KEYFRAME ? renderIdx : entry.keyframeIndex;
 
     // Look backward within [kfIdx .. renderIdx] for the nearest cached frame to minimize replay work.

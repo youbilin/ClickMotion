@@ -73,6 +73,7 @@ pub struct CvcapWriter {
     camera_rel: Option<String>,
     edit_recipe: EditRecipe,
     finished: bool,
+    ffv1: Option<crate::ffv1::Track>,
 }
 
 struct DirtyTile {
@@ -144,7 +145,17 @@ impl CvcapWriter {
             camera_rel: None,
             edit_recipe: EditRecipe::default(),
             finished: false,
+            ffv1: None,
         })
+    }
+
+    /// Configure before the first sample. Forced mode also stores the first frame in MKV.
+    pub fn enable_ffv1(&mut self, binary: PathBuf, force: bool) -> Result<(), String> {
+        if self.frame_count != 0 || self.config.nominal_fps == 0 {
+            return Err("FFV1 requires a new writer and nonzero frame rate".into());
+        }
+        self.ffv1 = Some(crate::ffv1::Track::new(binary, force));
+        Ok(())
     }
 
     pub fn package_dir(&self) -> &Path {
@@ -213,7 +224,24 @@ impl CvcapWriter {
         };
 
         let frame_idx = self.frame_count as u32;
-        let (kind, offset, length) = if self.prev_rgba.is_some() && dirty_tiles.is_empty() {
+        let skip = self.prev_rgba.is_some() && dirty_tiles.is_empty();
+        let mut mkv = None;
+        if let Some(track) = self.ffv1.as_mut() {
+            if track.choose(dirty_tiles.len(), total_tiles) && !skip {
+                mkv = track.write(&self.package_dir, self.config.width, self.config.height,
+                                  self.config.nominal_fps, curr)?;
+            }
+        }
+        let (kind, offset, length) = if let Some(index) = mkv {
+            // The first changed tile frame after an MKV run must stand alone.
+            self.last_keyframe_ms = None;
+            self.last_keyframe_idx = frame_idx;
+            match &mut self.prev_rgba {
+                Some(prev) => prev.copy_from_slice(curr),
+                None => self.prev_rgba = Some(curr.to_vec()),
+            }
+            (FrameKind::Keyframe, index, 0)
+        } else if skip {
             (FrameKind::Skip, 0u64, 0u32)
         } else {
             let max_delta = (total_tiles as f64 * DELTA_TILE_RATIO_LIMIT).floor() as usize;
@@ -366,6 +394,7 @@ impl CvcapWriter {
 
     pub fn finish(mut self, duration_ms: Option<u64>, auto_zoom: bool) -> Result<CvcapManifest, String> {
         self.finished = true;
+        let mkv = self.ffv1.take().map(crate::ffv1::Track::finish).transpose()?.unwrap_or(false);
         self.cvf_writer
             .flush()
             .map_err(|e| format!("Flush screen.cvf failed: {e}"))?;
@@ -441,7 +470,7 @@ impl CvcapWriter {
                 dpi_scale: self.config.dpi_scale,
                 nominal_fps: self.config.nominal_fps,
                 duration_ms: total_duration,
-                encoding: self.config.encoding.as_str().to_string(),
+                encoding: if mkv { "mkv-ffv1" } else { self.config.encoding.as_str() }.to_string(),
                 tile_size: self.config.tile_size,
                 keyframe_interval_ms: self.config.keyframe_interval_ms,
                 frame_count: self.frame_count,
@@ -450,7 +479,7 @@ impl CvcapWriter {
             tracks: ManifestTracks {
                 frames_index: Some("screen/frames.idx".to_string()),
                 screen_stream: Some("screen/screen.cvf".to_string()),
-                screen_mkv: None,
+                screen_mkv: mkv.then(|| "screen/screen.mkv".to_string()),
                 cursor: Some("cursor.jsonl".to_string()),
                 events: Some("events.jsonl".to_string()),
                 mic_audio: self.mic_audio_rel.clone().or_else(|| {

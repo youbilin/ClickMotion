@@ -281,6 +281,7 @@ where
         WGC_VIDEO_FPS
     };
 
+    let codec = std::env::var("CLICKCAPTURE_RECORD_CODEC").unwrap_or_default().to_lowercase();
     let mut writer = CvcapWriter::create(
         &package_dir,
         CvcapWriterConfig {
@@ -295,12 +296,19 @@ where
             height: out_h,
             dpi_scale,
             nominal_fps: target_fps,
-            encoding: TileEncoding::Zpng,
+            encoding: if codec == "lz4" { TileEncoding::Lz4 } else { TileEncoding::Zpng },
             tile_size: DEFAULT_TILE_SIZE,
             keyframe_interval_ms: DEFAULT_KEYFRAME_INTERVAL_MS,
         },
     )?;
 
+    if matches!(codec.as_str(), "" | "auto" | "ffv1") {
+        if let Some(path) = crate::export::resolve_ffmpeg_binary() {
+            writer.enable_ffv1(path, codec == "ffv1")?;
+        } else if codec == "ffv1" {
+            return Err("FFV1 unavailable without FFmpeg".into());
+        }
+    }
     let camera_requested = camera.is_some();
     let camera = camera.and_then(|request| request.prepare(&package_dir, &clock));
     let mic_rec = if capture_mic {

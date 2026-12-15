@@ -102,6 +102,18 @@ pub async fn capture_preview_frame(
 }
 
 #[tauri::command]
+pub async fn capture_read_ffv1_frame(package_dir: PathBuf, ms: u32) -> Result<Response, String> {
+    // Canvas fallback and still-frame consumers. The live GPU preview owns a persistent reader.
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut reader = CvcapReader::open(&package_dir, 4)?;
+        if reader.manifest.video.encoding != "mkv-ffv1" {
+            return Err("Expected an FFV1 package".into());
+        }
+        reader.get_frame_at(ms).map(Response::new)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn capture_close_preview(
     state: tauri::State<'_, Preview>,
     package_dir: PathBuf,

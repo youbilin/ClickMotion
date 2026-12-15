@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { openCvcap } from '../../../../packages/cvcap/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const MOTION_ENGINE_ROOT = path.resolve(__dirname, '../..');
@@ -109,7 +110,8 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
     Object.entries(assetMounts).map(([id, file]) => [String(id), path.resolve(String(file))]),
   );
 
-  const server = http.createServer((req, res) => {
+  const readers = new Map();
+  const server = http.createServer(async (req, res) => {
     try {
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = decodeURIComponent(urlObj.pathname);
@@ -133,6 +135,14 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
           const id = rest.slice(0, slash);
           const rel = rest.slice(slash + 1);
           const dir = cvcapMap.get(id);
+          if (dir && rel === 'frame.rgba' && req.method === 'GET') {
+            const ms = Number(urlObj.searchParams.get('ms'));
+            if (!Number.isSafeInteger(ms) || ms < 0) return res.writeHead(400).end();
+            if (!readers.has(id)) readers.set(id, openCvcap(dir, { cacheFrames: 4 }));
+            const reader = await readers.get(id);
+            const { data } = await reader.getFrameAt(ms);
+            return res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' }).end(data);
+          }
           if (dir) return sendFile(req, res, safeResolveUnder(dir, rel));
         }
       }
@@ -167,6 +177,9 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
   return {
     baseUrl,
     stageUrl: `${baseUrl}/stage.html`,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    async close() {
+      await new Promise((resolve) => server.close(() => resolve()));
+      await Promise.allSettled([...readers.values()].map(async (reader) => (await reader).close()));
+    },
   };
 }

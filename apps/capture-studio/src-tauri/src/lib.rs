@@ -873,6 +873,7 @@ pub fn run() {
             asr::capture_transcribe_audio,
             asr::capture_auto_trim_silences,
             gpu::preview::capture_preview_frame,
+            gpu::preview::capture_read_ffv1_frame,
             gpu::preview::capture_close_preview,
             capture_recluster_zooms,
             capture_export_mp4,

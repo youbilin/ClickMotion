@@ -62,10 +62,12 @@ export async function validateCvcap(packageDir) {
   errors.push(...mCheck.errors);
   if (!mCheck.ok) return { ok: false, errors };
 
-  if (manifest.video.encoding === 'mkv-ffv1') {
+  const mkv = manifest.video.encoding === 'mkv-ffv1';
+  if (mkv) {
     const mkvPath = resolveInsidePackage(dir, manifest.tracks?.screenMkv || manifest.tracks?.screenStream || 'screen/screen.mkv');
     if (!mkvPath || !existsSync(mkvPath)) errors.push('Missing mkv-ffv1 screen stream file');
-  } else {
+  }
+  if (!mkv || manifest.tracks.framesIndex) {
     const idxPath = resolveInsidePackage(dir, manifest.tracks.framesIndex);
     const cvfPath = resolveInsidePackage(dir, manifest.tracks.screenStream);
     if (!idxPath || !existsSync(idxPath)) {
@@ -85,7 +87,7 @@ export async function validateCvcap(packageDir) {
           if (header.width !== manifest.video.width || header.height !== manifest.video.height) {
             errors.push(`screen.cvf dimensions (${header.width}x${header.height}) != manifest (${manifest.video.width}x${manifest.video.height})`);
           }
-          if (header.encoding !== manifest.video.encoding) {
+          if (!mkv && header.encoding !== manifest.video.encoding) {
             errors.push(`screen.cvf encoding "${header.encoding}" != manifest "${manifest.video.encoding}"`);
           }
         } finally {
@@ -97,6 +99,7 @@ export async function validateCvcap(packageDir) {
           errors.push(`frames.idx entry count (${entries.length}) != manifest.video.frameCount (${manifest.video.frameCount})`);
         }
         let prevT = -1;
+        let picture = 0;
         for (let i = 0; i < entries.length; i += 1) {
           const e = entries[i];
           if (e.tMs < prevT) {
@@ -108,11 +111,17 @@ export async function validateCvcap(packageDir) {
             errors.push(`frames.idx entry ${i} points to invalid keyframeIndex ${e.keyframeIndex}`);
             break;
           }
+          if (mkv && e.kind === FRAME_KEYFRAME && !e.length) {
+            if (e.offset !== picture++ || e.keyframeIndex !== i) errors.push(`Invalid MKV frame at ${i}`);
+            continue;
+          }
+          if (e.length && !entries[e.keyframeIndex].length) errors.push(`Missing CVF anchor at ${i}`);
           if (e.offset + e.length > cvfStats.size) {
             errors.push(`frames.idx entry ${i} exceeds screen.cvf size (${e.offset + e.length} > ${cvfStats.size})`);
             break;
           }
         }
+        if (mkv && !picture) errors.push('Missing indexed MKV pictures');
       } catch (err) {
         errors.push(`Stream validation failed: ${err.message}`);
       }
@@ -209,7 +218,11 @@ export async function openCvcap(packageDir, options = {}) {
   const isFfv1 = manifest.video.encoding === 'mkv-ffv1';
   const mkvPath = isFfv1 ? resolveInsidePackage(dir, manifest.tracks.screenMkv || manifest.tracks.screenStream || 'screen/screen.mkv') : null;
 
-  if (!isFfv1) {
+  const { width, height, nominalFps, frameCount } = manifest.video;
+  const readMkv = (index) => decodeFfv1Frame({
+    mkvPath, timeMs: Math.round(index * 1000 / nominalFps), width, height,
+  });
+  if (!isFfv1 || manifest.tracks.framesIndex) {
     const idxPath = resolveInsidePackage(dir, manifest.tracks.framesIndex);
     const cvfPath = resolveInsidePackage(dir, manifest.tracks.screenStream);
     const entries = decodeIndexRecords(readFileSync(idxPath));
@@ -226,7 +239,8 @@ export async function openCvcap(packageDir, options = {}) {
       tileSize: manifest.video.tileSize || DEFAULT_TILE_SIZE,
       codec,
       entries,
-      cacheFrames: options.cacheFrames ?? 64,
+      readMkv: isFfv1 ? readMkv : null,
+      cacheFrames: options.cacheFrames ?? Math.min(64, Math.floor(256 * 1024 * 1024 / (width * height * 4))),
       readChunkBytes: async (offset, length) => {
         const out = new Uint8Array(length);
         let filled = 0;
@@ -247,12 +261,13 @@ export async function openCvcap(packageDir, options = {}) {
     durationMs: manifest.video.durationMs,
 
     async getFrameAt(timeMs) {
-      if (isFfv1) {
-        const data = await decodeFfv1Frame({ mkvPath, timeMs, width: manifest.video.width, height: manifest.video.height });
+      if (!decoder) {
+        const frameIndex = Math.min(frameCount - 1, Math.floor((Math.max(0, Number(timeMs) || 0) * nominalFps + 500) / 1000));
+        const data = await readMkv(frameIndex);
         return {
           tMs: Math.round(Number(timeMs) || 0),
           requestedMs: Math.max(0, Number(timeMs) || 0),
-          frameIndex: Math.floor((Math.max(0, Number(timeMs) || 0) * manifest.video.nominalFps) / 1000),
+          frameIndex,
           width: manifest.video.width,
           height: manifest.video.height,
           data,

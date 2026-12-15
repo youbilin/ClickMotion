@@ -11,7 +11,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Weak};
 #[cfg(feature = "seek-profile")]
 use std::time::Duration;
@@ -122,6 +121,7 @@ pub struct CvcapReader {
     cvf_file: Option<File>,
     encoding: Option<TileEncoding>,
     mkv_path: Option<PathBuf>,
+    ffv1: crate::ffv1::Decoder,
     entries: Vec<IndexRecord>,
     cursor_samples: Vec<CursorSample>,
     events: Vec<EventRecord>,
@@ -138,13 +138,15 @@ impl CvcapReader {
             serde_json::from_str(&manifest_raw).map_err(|e| format!("Invalid manifest.json: {e}"))?;
 
         let is_ffv1 = manifest.video.encoding == "mkv-ffv1";
-        let (entries, cvf_file, encoding, mkv_path) = if is_ffv1 {
+        let mkv_path = if is_ffv1 {
             let rel = manifest.tracks.screen_mkv.as_deref()
-                .or(manifest.tracks.screen_stream.as_deref())
-                .unwrap_or("screen/screen.mkv");
+                .or(manifest.tracks.screen_stream.as_deref()).unwrap_or("screen/screen.mkv");
             let path = package_dir.join(rel);
             if !path.is_file() { return Err(format!("Missing mkv-ffv1 screen stream: {}", path.display())); }
-            (Vec::new(), None, None, Some(path))
+            Some(path)
+        } else { None };
+        let (entries, cvf_file, encoding) = if is_ffv1 && manifest.tracks.frames_index.is_none() {
+            (Vec::new(), None, None)
         } else {
             let idx_rel = manifest.tracks.frames_index.as_deref().unwrap_or("screen/frames.idx");
             let cvf_rel = manifest.tracks.screen_stream.as_deref().unwrap_or("screen/screen.cvf");
@@ -157,7 +159,24 @@ impl CvcapReader {
             cvf_file.read_exact(&mut hdr_buf).map_err(|e| format!("Read screen.cvf header failed: {e}"))?;
             let header = CvfHeader::decode(&hdr_buf)?;
             let encoding = TileEncoding::from_codec_id(header.codec)?;
-            (entries, Some(cvf_file), Some(encoding), None)
+            if is_ffv1 {
+                let mut next = 0;
+                for (i, e) in entries.iter().enumerate() {
+                    if e.kind == FrameKind::Keyframe && e.length == 0 {
+                        if e.offset != next || e.keyframe_index as usize != i {
+                            return Err(format!("Invalid MKV picture index at frame {i}"));
+                        }
+                        next += 1;
+                    } else if e.kind == FrameKind::DeltaTiles
+                        && entries.get(e.keyframe_index as usize).is_none_or(|k| k.length == 0) {
+                        return Err(format!("Tile frame {i} cannot reference MKV"));
+                    }
+                }
+                if next == 0 || entries.len() != manifest.video.frame_count {
+                    return Err("Incomplete indexed FFV1 track".into());
+                }
+            }
+            (entries, Some(cvf_file), Some(encoding))
         };
 
         let mut cursor_samples = if let Some(ref rel) = manifest.tracks.cursor {
@@ -180,6 +199,7 @@ impl CvcapReader {
             cvf_file,
             encoding,
             mkv_path,
+            ffv1: Default::default(),
             entries,
             cursor_samples,
             events,
@@ -278,8 +298,11 @@ impl CvcapReader {
         {
             self.seek_profile = SeekProfile::default();
         }
-        if self.manifest.video.encoding == "mkv-ffv1" {
-            return self.decode_ffv1_frame(time_ms).map(|rgba| Arc::new(rgba).into());
+        if self.mkv_path.is_some() && self.entries.is_empty() {
+            let v = &self.manifest.video;
+            let index = ((time_ms as u64 * v.nominal_fps as u64 + 500) / 1000)
+                .min(v.frame_count.saturating_sub(1) as u64);
+            return self.decode_ffv1_frame(index as usize, index);
         }
         if self.entries.is_empty() {
             return Err("frames.idx is empty".to_string());
@@ -296,6 +319,9 @@ impl CvcapReader {
         }
 
         let entry = self.entries[render_idx];
+        if self.mkv_path.is_some() && entry.kind == FrameKind::Keyframe && entry.length == 0 {
+            return self.decode_ffv1_frame(render_idx, entry.offset);
+        }
         let kf_idx = if entry.kind == FrameKind::Keyframe {
             render_idx
         } else {
@@ -506,28 +532,13 @@ impl CvcapReader {
         }
     }
 
-    fn decode_ffv1_frame(&self, time_ms: u32) -> Result<Vec<u8>, String> {
-        let path = self.mkv_path.as_ref().ok_or_else(|| "FFV1 stream path is unavailable".to_string())?;
-        let ffmpeg = std::env::var("CLICKVIDEO_FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".to_string());
-        let sec = format!("{:.6}", time_ms as f64 / 1000.0);
-        let output = Command::new(ffmpeg)
-            .args([
-                "-v", "error", "-ss", &sec, "-i", path.to_string_lossy().as_ref(),
-                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
-            ])
-            .output()
-            .map_err(|e| format!("Launch FFV1 decoder failed: {e}"))?;
-        if !output.status.success() {
-            return Err(format!("FFV1 seek failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
-        }
-        let expected = (self.manifest.video.width as usize)
-            .checked_mul(self.manifest.video.height as usize)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| "FFV1 frame dimensions overflow".to_string())?;
-        if output.stdout.len() < expected {
-            return Err(format!("Incomplete FFV1 frame buffer: {} < {expected}", output.stdout.len()));
-        }
-        Ok(output.stdout[..expected].to_vec())
+    fn decode_ffv1_frame(&mut self, key: usize, picture: u64) -> Result<FrameUpdate, String> {
+        if let Some(hit) = self.cache.get(key) { return Ok(hit.into()); }
+        let v = &self.manifest.video;
+        let path = self.mkv_path.as_deref().ok_or("Missing FFV1 stream")?;
+        let frame = Arc::new(self.ffv1.read(path, picture, v.nominal_fps, v.width, v.height)?);
+        self.cache.insert(key, Arc::clone(&frame));
+        Ok(frame.into())
     }
 }
 

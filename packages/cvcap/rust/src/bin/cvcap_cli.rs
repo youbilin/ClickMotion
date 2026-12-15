@@ -15,6 +15,32 @@ fn main() {
     let dir = PathBuf::from(&args[2]);
 
     match cmd {
+        "generate-motion" => {
+            let mut writer = CvcapWriter::create(&dir, CvcapWriterConfig {
+                id: "motion".into(), width: 128, height: 128, tile_size: 32,
+                nominal_fps: 60, encoding: TileEncoding::Zpng, ..Default::default()
+            }).unwrap();
+            let binary = env::var_os("CLICKVIDEO_FFMPEG_PATH").unwrap_or_else(|| "ffmpeg".into());
+            let force = args.get(3).is_some_and(|s|s=="ffv1");
+            writer.enable_ffv1(binary.into(), force).unwrap();
+            let mut frames = Vec::new();
+            for i in 0..24u32 {
+                let v = if i == 12 || i == 13 {11} else {i} as u8;
+                let mut rgba = [v, 255-v, 128, v+1].repeat(128*128);
+                if i == 13 {rgba[0] = 99;}
+                let t = i*31 + if i >= 11 {200} else {0};
+                writer.write_frame_rgba(t, &rgba).unwrap();
+                frames.push((t, rgba));
+            }
+            let m = writer.finish(Some(950),false).unwrap();
+            assert_eq!(m.video.encoding,"mkv-ffv1");
+            let mut reader = CvcapReader::open(&dir,4).unwrap();
+            for (i,(t,rgba)) in frames.iter().enumerate().chain(frames.iter().enumerate().rev()) {
+                let e = reader.entries()[i];
+                assert_eq!(e.length == 0,force || (8..=12).contains(&i) || i>=21);
+                assert_eq!(&reader.get_frame_at(*t+15).unwrap(),rgba,"frame {i}");
+            }
+        }
         "generate" => {
             let enc_name = args.get(3).map(String::as_str).unwrap_or("cvf-tile-webp");
             let encoding = TileEncoding::from_str(enc_name).expect("valid encoding");
@@ -107,7 +133,7 @@ fn main() {
             let mut reader = CvcapReader::open(&dir, 16).expect("open cvcap");
             let count = reader.manifest.video.frame_count;
             assert!(count > 0, "empty frame_count");
-            if reader.manifest.video.encoding == "mkv-ffv1" {
+            if reader.manifest.video.encoding == "mkv-ffv1" && reader.entries().is_empty() {
                 let first = reader.get_frame_at(0).expect("decode first FFV1 frame");
                 let last_t = (((count.saturating_sub(1)) as u64 * 1000)
                     / reader.manifest.video.nominal_fps.max(1) as u64) as u32;

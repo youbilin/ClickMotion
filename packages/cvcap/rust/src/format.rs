@@ -196,6 +196,7 @@ pub struct ManifestVideo {
 pub struct ManifestTracks {
     pub frames_index: Option<String>,
     pub screen_stream: Option<String>,
+    pub screen_mkv: Option<String>,
     pub cursor: Option<String>,
     pub events: Option<String>,
     pub mic_audio: Option<String>,

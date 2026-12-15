@@ -226,6 +226,9 @@ export function validateManifest(manifest) {
     if (typeof manifest.tracks.screenStream !== 'string' || !manifest.tracks.screenStream) {
       errors.push('manifest.tracks.screenStream is required');
     }
+  } else if (!((typeof manifest.tracks.screenMkv === 'string' && manifest.tracks.screenMkv)
+    || (typeof manifest.tracks.screenStream === 'string' && manifest.tracks.screenStream))) {
+    errors.push('manifest.tracks.screenMkv or screenStream is required for mkv-ffv1');
   }
 
   return { ok: errors.length === 0, errors };

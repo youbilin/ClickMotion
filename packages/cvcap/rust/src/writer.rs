@@ -372,6 +372,7 @@ impl CvcapWriter {
             tracks: ManifestTracks {
                 frames_index: Some("screen/frames.idx".to_string()),
                 screen_stream: Some("screen/screen.cvf".to_string()),
+                screen_mkv: None,
                 cursor: Some("cursor.jsonl".to_string()),
                 events: Some("events.jsonl".to_string()),
                 mic_audio: self.mic_audio_rel.clone().or_else(|| {

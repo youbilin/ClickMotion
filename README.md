@@ -4,7 +4,7 @@ Two decoupled products connected by one open lossless desktop capture protocol (
 
 1. **ClickCapture (`apps/capture-studio`)** — High-craft lossless desktop screen recorder built with Rust + Tauri v2 + Windows Graphics Capture (`WGC`) + React/Canvas2D. Captures crisp 4:4:4 RGBA screen tiles **with zero OS cursor burned into pixels**, records 120Hz `cursor.jsonl` + UIA control `bbox` / password auto-redaction (`events.jsonl`), mixes dual-track WASAPI audio (`mic.wav` + `system.wav`), supports guided Shotlist mode (`--shotlist` / `cvcap://shoot?list=...`), and exports MP4, GIF, or `.cvcap` packages.
 2. **ClickMotion (`apps/motion-engine`)** — AI-native depth-first technical video engine. Mines verifiable repository evidence into a 5-beat Argument Spine, composes continuous non-PPT stages from 7 visual primitives (including `2.2x+` macro `.cvcap` zoom & `2.5D` depth-tilt bridges), aligns word-level voice/captions within the `0.82H` bottom safe zone, renders a H.264/AAC `master.mp4` directly from headless Chromium + FFmpeg, and ships a lightweight `review.html` annotation player + a **6-tool MCP server**.
-3. **CVCap Protocol (`packages/cvcap`)** — Shared thin lossless tile-diff protocol SDK for Node.js, Browser/WebView2, and Rust (`FRAME_SKIP` writes 0 bytes on unchanged ticks; QOI & lossless WebP codecs).
+3. **CVCap Protocol (`packages/cvcap`)** — Shared lossless tile-diff protocol SDK for Node.js, Browser/WebView2, and Rust. It preserves V2 QOI/WebP packages and adds ZPNG, LZ4, and an FFV1 MKV fallback (`FRAME_SKIP` writes 0 bytes on unchanged ticks).
 
 > Legacy ClickVideo V1 (Chrome MV3 extension & Electron desktop workbench) is preserved verbatim on branch [`archive/v1`](../../tree/archive/v1).
 

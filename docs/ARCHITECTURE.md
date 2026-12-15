@@ -10,7 +10,7 @@ packages/cvcap  (zero dependency on apps/)
 
 ## 1. Shared Protocol (`packages/cvcap`)
 
-- **`screen/screen.cvf` + `screen/frames.idx`**: Chunked 256px/128px tile-diff stream supporting lossless QOI and lossless WebP (`VP8L`), with `FRAME_SKIP` (0 payload bytes written on static frames) and constant-stride 24-byte index records.
+- **`screen/screen.cvf` + `screen/frames.idx`**: Chunked 256px/128px tile-diff stream supporting lossless QOI, lossless WebP (`VP8L`), ZPNG, and LZ4, with `FRAME_SKIP` (0 payload bytes written on static frames) and constant-stride 24-byte index records. High-dynamic captures may use `screen/screen.mkv` with all-intra FFV1.
 - **`cursor.jsonl` + `events.jsonl`**: High-frequency vector pointer samples (`arrow`, `hand`, `ibeam`, `wait`, etc.) and UI Automation (`UIA`) click/focus control metadata including normalized `bbox` and password-field auto-redaction hints.
 - **`shotlist.json` (`clickvideo.shotlist/1`)**: Formal task handoff format from ClickMotion (`export_shotlist`) to ClickCapture (`--shotlist` / `cvcap://shoot?list=...`).
 

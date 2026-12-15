@@ -40,6 +40,9 @@ export function openCvcapFromBuffers({
   if (!mCheck.ok) {
     throw new Error(`Invalid .cvcap manifest: ${mCheck.errors.join('; ')}`);
   }
+  if (manifest.video.encoding === 'mkv-ffv1') {
+    throw new Error('mkv-ffv1 packages require the Node/Rust FFmpeg reader and are not available in the browser buffer reader yet.');
+  }
 
   const idxBytes = toUint8Array(framesIdx);
   const cvfBytes = toUint8Array(screenCvf);

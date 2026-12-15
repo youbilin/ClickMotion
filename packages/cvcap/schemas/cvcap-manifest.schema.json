@@ -27,7 +27,7 @@
         "dpiScale": { "type": "number", "exclusiveMinimum": 0 },
         "nominalFps": { "type": "number", "exclusiveMinimum": 0 },
         "durationMs": { "type": "integer", "minimum": 0 },
-        "encoding": { "enum": ["cvf-tile-webp", "cvf-tile-qoi", "mkv-ffv1"] },
+        "encoding": { "enum": ["cvf-tile-webp", "cvf-tile-qoi", "cvf-tile-zpng", "cvf-tile-lz4", "mkv-ffv1"] },
         "tileSize": { "type": "integer", "minimum": 16 },
         "keyframeIntervalMs": { "type": "integer", "minimum": 250 },
         "frameCount": { "type": "integer", "minimum": 0 }
@@ -39,6 +39,7 @@
       "properties": {
         "framesIndex": { "type": ["string", "null"] },
         "screenStream": { "type": ["string", "null"] },
+        "screenMkv": { "type": ["string", "null"] },
         "cursor": { "type": ["string", "null"] },
         "events": { "type": ["string", "null"] },
         "micAudio": { "type": ["string", "null"] },

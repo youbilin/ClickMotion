@@ -102,6 +102,16 @@ fn main() {
             let mut reader = CvcapReader::open(&dir, 16).expect("open cvcap");
             let count = reader.manifest.video.frame_count;
             assert!(count > 0, "empty frame_count");
+            if reader.manifest.video.encoding == "mkv-ffv1" {
+                let first = reader.get_frame_at(0).expect("decode first FFV1 frame");
+                let last_t = (((count.saturating_sub(1)) as u64 * 1000)
+                    / reader.manifest.video.nominal_fps.max(1) as u64) as u32;
+                let last = reader.get_frame_at(last_t).expect("decode last FFV1 frame");
+                assert_eq!(first.len(), (reader.manifest.video.width * reader.manifest.video.height * 4) as usize);
+                assert_eq!(last.len(), first.len());
+                println!("VERIFIED frames={count}");
+                return;
+            }
             let first_t = reader.entries()[0].t_ms;
             let last_t = reader.entries()[count - 1].t_ms;
             let f0 = reader.get_frame_at(first_t).expect("decode first");

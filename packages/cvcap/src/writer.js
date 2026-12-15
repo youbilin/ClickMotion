@@ -17,6 +17,7 @@ import { encodeQoi } from './codecs/qoi.js';
 import { encodeWebp } from './codecs/webp.js';
 import { encodeZpng } from './codecs/zpng.js';
 import { encodeLz4 } from './codecs/lz4.js';
+import { startFfv1Encoder } from './ffv1.js';
 import { clusterEventsToZooms } from './cursor.js';
 import { defaultEditRecipe, normalizeEditRecipe } from './schema.js';
 import {
@@ -59,7 +60,7 @@ export class CvcapWriter {
     this.dpiScale = Number(options.dpiScale) || 1;
     this.nominalFps = Math.max(1, Math.trunc(Number(options.nominalFps) || 60));
     this.encoding = options.encoding || 'cvf-tile-webp';
-    this.codec = codecIdFromEncoding(this.encoding);
+    this.codec = this.encoding === 'mkv-ffv1' ? null : codecIdFromEncoding(this.encoding);
     this.tileSize = Math.max(16, Math.trunc(Number(options.tileSize) || DEFAULT_TILE_SIZE));
     this.keyframeIntervalMs = Math.max(250, Math.trunc(Number(options.keyframeIntervalMs) || DEFAULT_KEYFRAME_INTERVAL_MS));
     this.editRecipe = normalizeEditRecipe(options.edit || defaultEditRecipe());
@@ -72,11 +73,20 @@ export class CvcapWriter {
     this.cursorPath = join(this.packageDir, 'cursor.jsonl');
     this.eventsPath = join(this.packageDir, 'events.jsonl');
 
-    this.cvfFd = openSync(this.cvfPath, 'w');
-    this.idxFd = openSync(this.idxPath, 'w');
-    const header = encodeCvfHeader({ codec: this.codec, width: this.width, height: this.height });
-    writeSync(this.cvfFd, header);
-    this.cvfOffset = header.length;
+    this.mkvPath = join(this.packageDir, 'screen', 'screen.mkv');
+    this.cvfFd = null;
+    this.idxFd = null;
+    this.ffv1 = null;
+    if (this.encoding === 'mkv-ffv1') {
+      this.ffv1 = startFfv1Encoder({ outputPath: this.mkvPath, width: this.width, height: this.height, nominalFps: this.nominalFps });
+      this.cvfOffset = 0;
+    } else {
+      this.cvfFd = openSync(this.cvfPath, 'w');
+      this.idxFd = openSync(this.idxPath, 'w');
+      const header = encodeCvfHeader({ codec: this.codec, width: this.width, height: this.height });
+      writeSync(this.cvfFd, header);
+      this.cvfOffset = header.length;
+    }
 
     this.prevRgba = null;
     this.frameCount = 0;
@@ -120,6 +130,14 @@ export class CvcapWriter {
       throw new Error(`Frame RGBA buffer too small: got ${rgba?.length || 0}, expected ${expectedLen}`);
     }
     const curr = rgba.length === expectedLen ? new Uint8Array(rgba) : new Uint8Array(rgba.subarray(0, expectedLen));
+
+    if (this.encoding === 'mkv-ffv1') {
+      await this.ffv1.writeFrame(curr, expectedLen);
+      const frameIdx = this.frameCount;
+      this.frameCount += 1;
+      if (t > this.lastTMs) this.lastTMs = t;
+      return { frameIndex: frameIdx, tMs: t, kind: FRAME_KEYFRAME, dirtyCount: 1, totalTiles: 1, bytesWritten: 0 };
+    }
 
     const { dirtyTiles, totalTiles } = computeDirtyTiles(this.prevRgba, curr, this.width, this.height, this.tileSize);
     const frameIdx = this.frameCount;
@@ -220,8 +238,12 @@ export class CvcapWriter {
   async finish({ durationMs, autoZoom = true } = {}) {
     if (this.closed) return null;
     this.closed = true;
-    closeSync(this.cvfFd);
-    closeSync(this.idxFd);
+    if (this.encoding === 'mkv-ffv1') {
+      await this.ffv1.finish();
+    } else {
+      closeSync(this.cvfFd);
+      closeSync(this.idxFd);
+    }
 
     const frameStepMs = Math.round(1000 / this.nominalFps);
     const totalDurationMs = Math.max(0, Math.round(Number(durationMs) || (this.lastTMs + (this.frameCount > 0 ? frameStepMs : 0))));
@@ -276,8 +298,9 @@ export class CvcapWriter {
         frameCount: this.frameCount,
       },
       tracks: {
-        framesIndex: 'screen/frames.idx',
-        screenStream: 'screen/screen.cvf',
+        framesIndex: this.encoding === 'mkv-ffv1' ? null : 'screen/frames.idx',
+        screenStream: this.encoding === 'mkv-ffv1' ? null : 'screen/screen.cvf',
+        ...(this.encoding === 'mkv-ffv1' ? { screenMkv: 'screen/screen.mkv' } : {}),
         cursor: 'cursor.jsonl',
         events: 'events.jsonl',
         micAudio: this.micAudioRel || (existsSync(join(this.packageDir, 'audio', 'mic.wav')) ? 'audio/mic.wav' : null),

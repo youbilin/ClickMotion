@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { DEFAULT_TILE_SIZE, FRAME_KEYFRAME } from './constants.js';
 import { interpolateCursorAt } from './cursor.js';
@@ -14,6 +13,7 @@ import {
   validateManifest,
 } from './schema.js';
 import { codecIdFromEncoding, decodeCvfHeader, decodeIndexRecords } from './tile-diff.js';
+import { decodeFfv1Frame } from './ffv1.js';
 
 function parseJsonLines(text) {
   if (!text || !text.trim()) return [];
@@ -32,39 +32,6 @@ function resolveInsidePackage(packageDir, relPath) {
     throw new Error(`Invalid package-relative track path: ${relPath}`);
   }
   return full;
-}
-
-async function decodeMkvFfv1Frame(mkvPath, timeMs, width, height) {
-  const ffmpeg = process.env.CLICKVIDEO_FFMPEG_PATH?.trim() || 'ffmpeg';
-  const sec = (Math.max(0, Number(timeMs) || 0) / 1000).toFixed(3);
-  return new Promise((resolveFrame, reject) => {
-    const child = spawn(
-      ffmpeg,
-      ['-v', 'error', '-ss', sec, '-i', mkvPath, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
-      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
-    );
-    const out = [];
-    let err = '';
-    child.stdout.on('data', (c) => out.push(c));
-    child.stderr.on('data', (c) => { err += c.toString(); });
-    child.on('error', (e) => reject(e));
-    child.on('close', (code) => {
-      if (code !== 0) return reject(new Error(`ffmpeg mkv-ffv1 seek failed (${code}): ${err.trim()}`));
-      const buf = Buffer.concat(out);
-      const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-      if (data.length < width * height * 4) {
-        return reject(new Error(`Incomplete FFV1 frame buffer: ${data.length}`));
-      }
-      resolveFrame({
-        tMs: Math.round(Number(timeMs) || 0),
-        requestedMs: Math.max(0, Number(timeMs) || 0),
-        frameIndex: 0,
-        width,
-        height,
-        data: data.subarray(0, width * height * 4),
-      });
-    });
-  });
 }
 
 /**
@@ -96,7 +63,7 @@ export async function validateCvcap(packageDir) {
   if (!mCheck.ok) return { ok: false, errors };
 
   if (manifest.video.encoding === 'mkv-ffv1') {
-    const mkvPath = resolveInsidePackage(dir, manifest.tracks?.screenStream || 'screen/screen.mkv');
+    const mkvPath = resolveInsidePackage(dir, manifest.tracks?.screenMkv || manifest.tracks?.screenStream || 'screen/screen.mkv');
     if (!mkvPath || !existsSync(mkvPath)) errors.push('Missing mkv-ffv1 screen stream file');
   } else {
     const idxPath = resolveInsidePackage(dir, manifest.tracks.framesIndex);
@@ -240,7 +207,7 @@ export async function openCvcap(packageDir, options = {}) {
   let decoder = null;
   let cvfHandle = null;
   const isFfv1 = manifest.video.encoding === 'mkv-ffv1';
-  const mkvPath = isFfv1 ? resolveInsidePackage(dir, manifest.tracks.screenStream || 'screen/screen.mkv') : null;
+  const mkvPath = isFfv1 ? resolveInsidePackage(dir, manifest.tracks.screenMkv || manifest.tracks.screenStream || 'screen/screen.mkv') : null;
 
   if (!isFfv1) {
     const idxPath = resolveInsidePackage(dir, manifest.tracks.framesIndex);
@@ -281,7 +248,15 @@ export async function openCvcap(packageDir, options = {}) {
 
     async getFrameAt(timeMs) {
       if (isFfv1) {
-        return decodeMkvFfv1Frame(mkvPath, timeMs, manifest.video.width, manifest.video.height);
+        const data = await decodeFfv1Frame({ mkvPath, timeMs, width: manifest.video.width, height: manifest.video.height });
+        return {
+          tMs: Math.round(Number(timeMs) || 0),
+          requestedMs: Math.max(0, Number(timeMs) || 0),
+          frameIndex: Math.floor((Math.max(0, Number(timeMs) || 0) * manifest.video.nominalFps) / 1000),
+          width: manifest.video.width,
+          height: manifest.video.height,
+          data,
+        };
       }
       return decoder.getFrameAt(timeMs);
     },

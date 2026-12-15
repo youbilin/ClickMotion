@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 struct FrameLru {
     cap: usize,
@@ -54,8 +55,9 @@ impl FrameLru {
 pub struct CvcapReader {
     package_dir: PathBuf,
     pub manifest: CvcapManifest,
-    cvf_file: File,
-    encoding: TileEncoding,
+    cvf_file: Option<File>,
+    encoding: Option<TileEncoding>,
+    mkv_path: Option<PathBuf>,
     entries: Vec<IndexRecord>,
     cursor_samples: Vec<CursorSample>,
     events: Vec<EventRecord>,
@@ -69,35 +71,28 @@ impl CvcapReader {
         let manifest: CvcapManifest =
             serde_json::from_str(&manifest_raw).map_err(|e| format!("Invalid manifest.json: {e}"))?;
 
-        let idx_rel = manifest
-            .tracks
-            .frames_index
-            .as_deref()
-            .unwrap_or("screen/frames.idx");
-        let cvf_rel = manifest
-            .tracks
-            .screen_stream
-            .as_deref()
-            .unwrap_or("screen/screen.cvf");
-
-        let idx_bytes =
-            fs::read(package_dir.join(idx_rel)).map_err(|e| format!("Read frames.idx failed: {e}"))?;
-        if idx_bytes.len() % INDEX_RECORD_BYTES != 0 {
-            return Err(format!("Corrupt frames.idx size {}", idx_bytes.len()));
-        }
-        let mut entries = Vec::with_capacity(idx_bytes.len() / INDEX_RECORD_BYTES);
-        for chunk in idx_bytes.chunks_exact(INDEX_RECORD_BYTES) {
-            entries.push(IndexRecord::decode(chunk)?);
-        }
-
-        let mut cvf_file = File::open(package_dir.join(cvf_rel))
-            .map_err(|e| format!("Open screen.cvf failed: {e}"))?;
-        let mut hdr_buf = [0u8; CVCF_HEADER_BYTES];
-        cvf_file
-            .read_exact(&mut hdr_buf)
-            .map_err(|e| format!("Read screen.cvf header failed: {e}"))?;
-        let header = CvfHeader::decode(&hdr_buf)?;
-        let encoding = TileEncoding::from_codec_id(header.codec)?;
+        let is_ffv1 = manifest.video.encoding == "mkv-ffv1";
+        let (entries, cvf_file, encoding, mkv_path) = if is_ffv1 {
+            let rel = manifest.tracks.screen_mkv.as_deref()
+                .or(manifest.tracks.screen_stream.as_deref())
+                .unwrap_or("screen/screen.mkv");
+            let path = package_dir.join(rel);
+            if !path.is_file() { return Err(format!("Missing mkv-ffv1 screen stream: {}", path.display())); }
+            (Vec::new(), None, None, Some(path))
+        } else {
+            let idx_rel = manifest.tracks.frames_index.as_deref().unwrap_or("screen/frames.idx");
+            let cvf_rel = manifest.tracks.screen_stream.as_deref().unwrap_or("screen/screen.cvf");
+            let idx_bytes = fs::read(package_dir.join(idx_rel)).map_err(|e| format!("Read frames.idx failed: {e}"))?;
+            if idx_bytes.len() % INDEX_RECORD_BYTES != 0 { return Err(format!("Corrupt frames.idx size {}", idx_bytes.len())); }
+            let mut entries = Vec::with_capacity(idx_bytes.len() / INDEX_RECORD_BYTES);
+            for chunk in idx_bytes.chunks_exact(INDEX_RECORD_BYTES) { entries.push(IndexRecord::decode(chunk)?); }
+            let mut cvf_file = File::open(package_dir.join(cvf_rel)).map_err(|e| format!("Open screen.cvf failed: {e}"))?;
+            let mut hdr_buf = [0u8; CVCF_HEADER_BYTES];
+            cvf_file.read_exact(&mut hdr_buf).map_err(|e| format!("Read screen.cvf header failed: {e}"))?;
+            let header = CvfHeader::decode(&hdr_buf)?;
+            let encoding = TileEncoding::from_codec_id(header.codec)?;
+            (entries, Some(cvf_file), Some(encoding), None)
+        };
 
         let mut cursor_samples = if let Some(ref rel) = manifest.tracks.cursor {
             parse_jsonl::<CursorSample>(&package_dir.join(rel))?
@@ -118,6 +113,7 @@ impl CvcapReader {
             manifest,
             cvf_file,
             encoding,
+            mkv_path,
             entries,
             cursor_samples,
             events,
@@ -196,6 +192,9 @@ impl CvcapReader {
     }
 
     pub fn get_frame_at(&mut self, time_ms: u32) -> Result<Vec<u8>, String> {
+        if self.manifest.video.encoding == "mkv-ffv1" {
+            return self.decode_ffv1_frame(time_ms);
+        }
         if self.entries.is_empty() {
             return Err("frames.idx is empty".to_string());
         }
@@ -289,11 +288,11 @@ impl CvcapReader {
     }
 
     fn read_chunk(&mut self, offset: u64, length: u32) -> Result<Vec<u8>, String> {
-        self.cvf_file
+        self.cvf_file.as_mut().ok_or_else(|| "CVF stream is unavailable for this reader".to_string())?
             .seek(SeekFrom::Start(offset))
             .map_err(|e| format!("Seek screen.cvf failed: {e}"))?;
         let mut buf = vec![0u8; length as usize];
-        self.cvf_file
+        self.cvf_file.as_mut().ok_or_else(|| "CVF stream is unavailable for this reader".to_string())?
             .read_exact(&mut buf)
             .map_err(|e| format!("Read chunk failed: {e}"))?;
         Ok(buf)
@@ -313,12 +312,36 @@ impl CvcapReader {
     }
 
     fn decode_tile(&self, payload: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-        match self.encoding {
+        match self.encoding.ok_or_else(|| "Tile encoding is unavailable for this reader".to_string())? {
             TileEncoding::Webp => decode_webp_rgba(payload),
             TileEncoding::Qoi => decode_qoi_rgba(payload),
             TileEncoding::Zpng => decode_zpng(payload),
             TileEncoding::Lz4 => decode_lz4(payload),
         }
+    }
+
+    fn decode_ffv1_frame(&self, time_ms: u32) -> Result<Vec<u8>, String> {
+        let path = self.mkv_path.as_ref().ok_or_else(|| "FFV1 stream path is unavailable".to_string())?;
+        let ffmpeg = std::env::var("CLICKVIDEO_FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".to_string());
+        let sec = format!("{:.6}", time_ms as f64 / 1000.0);
+        let output = Command::new(ffmpeg)
+            .args([
+                "-v", "error", "-ss", &sec, "-i", path.to_string_lossy().as_ref(),
+                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+            ])
+            .output()
+            .map_err(|e| format!("Launch FFV1 decoder failed: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("FFV1 seek failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let expected = (self.manifest.video.width as usize)
+            .checked_mul(self.manifest.video.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "FFV1 frame dimensions overflow".to_string())?;
+        if output.stdout.len() < expected {
+            return Err(format!("Incomplete FFV1 frame buffer: {} < {expected}", output.stdout.len()));
+        }
+        Ok(output.stdout[..expected].to_vec())
     }
 }
 

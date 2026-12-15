@@ -97,3 +97,41 @@ for (const encoding of ['cvf-tile-zpng', 'cvf-tile-lz4']) {
     }
   });
 }
+
+test('V3 mkv-ffv1 writes and restores boundary RGB values exactly', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cvcap-v3-ffv1-'));
+  const pkg = join(root, 'ffv1.cvcap');
+  try {
+    const width = 13;
+    const height = 7;
+    const writer = new CvcapWriter(pkg, {
+      id: 'v3_ffv1', width, height, nominalFps: 12, encoding: 'mkv-ffv1',
+    });
+    const frames = [];
+    for (let frameIndex = 0; frameIndex < 4; frameIndex += 1) {
+      const frame = new Uint8Array(width * height * 4);
+      const values = [0, 1, 127, 128, 254, 255];
+      for (let i = 0; i < frame.length; i += 4) {
+        const value = values[(i / 4 + frameIndex) % values.length];
+        frame[i] = value;
+        frame[i + 1] = values[(i / 4 + 2 * frameIndex) % values.length];
+        frame[i + 2] = values[(i / 4 + 3 * frameIndex) % values.length];
+        frame[i + 3] = 255;
+      }
+      frames.push(frame);
+      await writer.writeFrame(Math.round(frameIndex * 1000 / 12), frame);
+    }
+    await writer.finish({ durationMs: 334 });
+    assert.deepEqual(await validateCvcap(pkg), { ok: true, errors: [] });
+    const reader = await openCvcap(pkg);
+    for (let i = 0; i < frames.length; i += 1) {
+      const restored = await reader.getFrameAt(Math.round(i * 1000 / 12));
+      assert.deepEqual(restored.data, frames[i], `FFV1 frame ${i}`);
+    }
+    await reader.close();
+    const rustVerify = runCargo('run', 'packages/cvcap/rust/Cargo.toml', ['--bin', 'cvcap_cli', '--', 'verify', pkg], { stdio: 'pipe' });
+    assert.equal(rustVerify.status, 0, rustVerify.stderr?.toString());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

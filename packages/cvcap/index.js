@@ -10,3 +10,4 @@ export { CvcapFrameDecoder, FrameLruCache } from './src/decoder.js';
 export { CvcapWriter } from './src/writer.js';
 export { openCvcap, validateCvcap } from './src/reader.js';
 export { openCvcapFromBuffers, openCvcapFromBaseUrl } from './src/browser.js';
+export { startFfv1Encoder, decodeFfv1Frame, ffv1EncoderArguments } from './src/ffv1.js';

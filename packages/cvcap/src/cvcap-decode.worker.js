@@ -1,6 +1,7 @@
-import { CODEC_WEBP } from './constants.js';
+import { CODEC_LZ4, CODEC_QOI, CODEC_WEBP, CODEC_ZPNG } from './constants.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import { decodeIndexRecords } from './tile-diff.js';
+import { loadWasmTileDecoder } from './wasm-decoder.js';
 
 function errorPayload(error) {
   return {
@@ -10,8 +11,9 @@ function errorPayload(error) {
 }
 
 /** Installs the CVF decoder protocol on a Worker-like message scope. */
-export function installCvcapDecodeWorker(scope) {
+export function installCvcapDecodeWorker(scope, loadDecoder = loadWasmTileDecoder) {
   let decoder = null;
+  let disposed = false;
   let nextChunkRequestId = 1;
   const chunkReads = new Map();
 
@@ -23,7 +25,17 @@ export function installCvcapDecodeWorker(scope) {
         if (message.codec === CODEC_WEBP && (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function')) {
           throw new Error('Native WebP decoding is unavailable in this worker.');
         }
+        let wasmDecode = null;
+        if ([CODEC_QOI, CODEC_LZ4, CODEC_ZPNG].includes(message.codec)) {
+          try {
+            wasmDecode = await loadDecoder();
+          } catch {
+            // A missing asset or blocked WebAssembly still permits JS decoding in this worker.
+          }
+          if (disposed) return;
+        }
         decoder = new CvcapFrameDecoder({
+          wasmDecode,
           width: message.width,
           height: message.height,
           tileSize: message.tileSize,
@@ -36,7 +48,10 @@ export function installCvcapDecodeWorker(scope) {
             scope.postMessage({ type: 'read-chunk', requestId, offset, length });
           }),
         });
-        scope.postMessage({ type: 'ready' });
+        scope.postMessage({
+          type: 'ready',
+          backend: wasmDecode ? 'rust-wasm' : message.codec === CODEC_WEBP ? 'native-webp' : 'js',
+        });
       } catch (error) {
         scope.postMessage({ type: 'init-error', error: errorPayload(error) });
       }
@@ -83,6 +98,7 @@ export function installCvcapDecodeWorker(scope) {
 
   scope.addEventListener('message', onMessage);
   return () => {
+    disposed = true;
     scope.removeEventListener?.('message', onMessage);
     decoder?.close();
     decoder = null;

@@ -6,12 +6,16 @@ import { test } from 'node:test';
 import { launchBrowser } from '../apps/motion-engine/src/render/browser.mjs';
 import { startStageHost } from '../apps/motion-engine/src/render/stage-host.mjs';
 import {
-  CvcapWriter, decodeIndexRecords, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers,
+  CvcapWriter, decodeIndexRecords, openCvcap, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers,
 } from '../packages/cvcap/index.js';
 import { installCvcapDecodeWorker } from '../packages/cvcap/src/cvcap-decode.worker.js';
+import { createWasmTileDecoder } from '../packages/cvcap/src/wasm-decoder.js';
+import { runCargo } from '../scripts/v2-rust.mjs';
+
+const wasmBytes = () => readFileSync(new URL('../packages/cvcap/dist/cvcap.wasm', import.meta.url));
 
 class InlineDecodeWorker {
-  constructor({ failInit = false, crashOnFrame = false } = {}) {
+  constructor({ failInit = false, crashOnFrame = false, loadDecoder } = {}) {
     this.listeners = new Map();
     this.terminated = false;
     this.chunkBytesSent = 0;
@@ -22,12 +26,13 @@ class InlineDecodeWorker {
       addEventListener: (type, listener) => this.scopeListeners.set(type, listener),
       removeEventListener: (type) => this.scopeListeners.delete(type),
       postMessage: (message, transfer) => {
+        if (message.type === 'ready') this.backend = message.backend;
         const data = structuredClone(message, { transfer });
         queueMicrotask(() => this.dispatch('message', { data }));
       },
       close: () => {},
     };
-    this.disposeRuntime = installCvcapDecodeWorker(this.scope);
+    this.disposeRuntime = installCvcapDecodeWorker(this.scope, loadDecoder);
   }
 
   addEventListener(type, listener) {
@@ -42,6 +47,7 @@ class InlineDecodeWorker {
   postMessage(message, transfer) {
     if (this.terminated) throw new Error('Worker is terminated.');
     const data = structuredClone(message, { transfer });
+    if (data.type === 'init') this.cacheFrames = data.cacheFrames;
     if (data.type === 'chunk') this.chunkBytesSent += data.buffer.byteLength;
     if (data.type === 'init' && this.failInit) {
       queueMicrotask(() => this.dispatch('message', {
@@ -79,6 +85,7 @@ async function makePackage(encoding = 'cvf-tile-qoi') {
   const third = Uint8Array.from(first, (value, index) => index % 4 === 3 ? 255 : 255 - value);
   const fourth = new Uint8Array(third);
   fourth[(21 * width + 31) * 4 + 2] ^= 0xff;
+  fourth[fourth.length - 4] ^= 0xff; // Also cover the partial bottom-right tile.
   const writer = new CvcapWriter(pkgDir, {
     id: 'worker_fixture', width, height, nominalFps: 30, encoding, tileSize: 32,
     keyframeIntervalMs: 250,
@@ -313,7 +320,102 @@ test('V3 folder imports slice a Blob without reading the complete CVF', async (t
   await reader.close();
 });
 
-test('V3 built ClickCapture decodes all CVF formats in Chromium workers and releases each on exit', async (t) => {
+for (const codec of ['qoi', 'lz4', 'zpng']) {
+  test(`V3 ${codec} Rust writer, WASM worker and JS agree on every frame`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'cvcap-wasm-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const pkg = join(root, 'rust.cvcap');
+    const result = runCargo('run', 'packages/cvcap/rust/Cargo.toml',
+      ['--bin', 'cvcap_cli', '--', 'generate', pkg, `cvf-tile-${codec}`], { stdio: 'pipe' });
+    assert.equal(result.status, 0, result.stderr?.toString());
+    const reference = await openCvcap(pkg);
+    const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
+    const reader = openCvcapFromBuffers({
+      manifest: readFileSync(join(pkg, 'manifest.json'), 'utf8'),
+      framesIdx: readFileSync(join(pkg, 'screen/frames.idx')),
+      screenCvf: readFileSync(join(pkg, 'screen/screen.cvf')),
+      workerFactory: () => worker,
+    });
+    try {
+      const times = [500, 300, 100, 400, 200, 0];
+      const frames = await Promise.all(times.map((time) => reader.getFrameAt(time)));
+      assert.equal(worker.backend, 'rust-wasm');
+      for (const [i, time] of times.entries()) {
+        const expected = await reference.getFrameAt(time);
+        assert.deepEqual(frames[i].data, expected.data, `${codec} at ${time}ms`);
+        assert.equal(frames[i].frameIndex, time / 100);
+      }
+    } finally {
+      await reader.close();
+      await reference.close();
+    }
+  });
+}
+
+test('V3 4K WASM seek keeps independent snapshots with an eight-frame browser cache', async (t) => {
+  const pkg = mkdtempSync(join(tmpdir(), 'cvcap-4k-'));
+  t.after(() => rmSync(pkg, { recursive: true, force: true }));
+  const width = 3840;
+  const height = 2160;
+  const rgba = new Uint8Array(width * height * 4).fill(255);
+  const writer = new CvcapWriter(pkg, { id: 'wasm4k', width, height, encoding: 'cvf-tile-qoi', nominalFps: 60 });
+  await writer.writeFrame(0, rgba);
+  rgba.set([17, 34, 51, 68], rgba.length - 4);
+  await writer.writeFrame(17, rgba);
+  await writer.writeFrame(33, rgba);
+  await writer.finish({ durationMs: 50 });
+  const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
+  const reader = openCvcapFromBuffers({
+    manifest: readFileSync(join(pkg, 'manifest.json'), 'utf8'),
+    framesIdx: readFileSync(join(pkg, 'screen/frames.idx')),
+    screenCvf: readFileSync(join(pkg, 'screen/screen.cvf')),
+    workerFactory: () => worker,
+  });
+  t.after(() => reader.close());
+  const skip = await reader.getFrameAt(33);
+  assert.equal(worker.backend, 'rust-wasm');
+  assert.equal(worker.cacheFrames, 8);
+  assert.equal(Buffer.compare(skip.data, rgba), 0);
+  skip.data.fill(0);
+  assert.equal(Buffer.compare((await reader.getFrameAt(17)).data, rgba), 0);
+  rgba.fill(255);
+  assert.equal(Buffer.compare((await reader.getFrameAt(0)).data, rgba), 0);
+});
+
+test('V3 trapped WASM instances fall back once inside the worker', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  let attempts = 0;
+  const worker = new InlineDecodeWorker({
+    loadDecoder: async () => () => {
+      attempts++;
+      throw new WebAssembly.RuntimeError('simulated trap');
+    },
+  });
+  const reader = openCvcapFromBuffers({ ...fixture.options, workerFactory: () => worker });
+  t.after(() => reader.close());
+  assert.deepEqual((await reader.getFrameAt(366)).data, fixture.expected);
+  assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
+  assert.equal(attempts, 1);
+  assert.equal(worker.terminated, false);
+});
+
+test('V3 WASM reports corrupt tile errors without switching backend or poisoning later seeks', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const { framesIdx, screenCvf } = fixture.options;
+  const entry = decodeIndexRecords(framesIdx)[2];
+  screenCvf[entry.offset + entry.length - 1] = 0;
+  const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
+  const reader = openCvcapFromBuffers({ ...fixture.options, workerFactory: () => worker });
+  await assert.rejects(reader.getFrameAt(333), /QOI end marker/);
+  assert.equal(worker.backend, 'rust-wasm');
+  assert.equal(worker.terminated, false);
+  assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
+  await reader.close();
+});
+
+test('V3 built ClickCapture decodes CVF in Chromium workers and handles a missing WASM asset', async (t) => {
   const host = await startStageHost({ cvcapMounts: { ui: 'apps/capture-studio/dist-web' } });
   t.after(() => host.close());
   const browser = await launchBrowser();
@@ -321,25 +423,41 @@ test('V3 built ClickCapture decodes all CVF formats in Chromium workers and rele
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
   const zstdRequests = [];
+  const wasmRequests = [];
   page.on('request', (request) => {
     if (request.url().includes('/zstd-codec-')) zstdRequests.push(request.url());
+    if (request.url().endsWith('.wasm')) wasmRequests.push(request.url());
   });
   // Observe the real worker response so a silent main-thread fallback cannot pass.
   await page.addInitScript(() => {
     window.Worker = class extends Worker {
       constructor(...args) {
         super(...args);
+        window.currentWorker = this;
+        window.workerBackend = null;
+        window.seekResult = null;
         window.workerResult = null;
         this.addEventListener('error', (event) => { window.workerResult = event.message || 'worker error'; });
         this.addEventListener('message', ({ data }) => {
           if (data.error) window.workerResult = data.error.message;
-          if (data.type === 'frame') window.workerResult = Array.from(new Uint8Array(data.frame.data));
+          if (data.type === 'ready') window.workerBackend = data.backend;
+          if (data.requestId === -1 && data.error) window.seekResult = data.error.message;
+          if (data.type === 'frame') {
+            const result = Array.from(new Uint8Array(data.frame.data));
+            if (data.requestId === -1) window.seekResult = result;
+            else window.workerResult = result;
+          }
         });
       }
     };
   });
   await page.goto(`${host.baseUrl}/cvcap/ui/index.html`);
-  for (const codec of ['qoi', 'lz4', 'webp', 'zpng']) {
+  for (const [codec, backend] of [
+    ['qoi', 'rust-wasm'], ['lz4', 'rust-wasm'], ['webp', 'native-webp'], ['zpng', 'rust-wasm'],
+    ['qoi', 'js'], ['lz4', 'js'], ['zpng', 'js'],
+  ]) {
+    if (codec === 'qoi' && backend === 'js') await page.route('**/*.wasm', (route) => route.abort());
+    const previousRequests = wasmRequests.length;
     const fixture = await makePackage(`cvf-tile-${codec}`);
     t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
     const [worker] = await Promise.all([
@@ -351,7 +469,14 @@ test('V3 built ClickCapture decodes all CVF formats in Chromium workers and rele
     const result = await page.evaluate(() => window.workerResult);
     assert.ok(Array.isArray(result), `${codec}: ${typeof result === 'string' ? result : 'missing frame'}`);
     assert.equal(Buffer.compare(Buffer.from(result), fixture.first), 0, codec);
-    assert.equal(zstdRequests.length > 0, codec === 'zpng');
+    assert.equal(await page.evaluate(() => window.workerBackend), backend, codec);
+    assert.equal(wasmRequests.length - previousRequests, codec === 'webp' ? 0 : 1);
+    await page.evaluate(() => window.currentWorker.postMessage({ type: 'get-frame', requestId: -1, timeMs: 366 }));
+    await page.waitForFunction(() => window.seekResult != null);
+    const seek = await page.evaluate(() => window.seekResult);
+    assert.ok(Array.isArray(seek), `${codec} seek: ${typeof seek === 'string' ? seek : 'missing frame'}`);
+    assert.equal(Buffer.compare(Buffer.from(seek), fixture.expected), 0, `${codec} ${backend} seek`);
+    assert.equal(zstdRequests.length > 0, codec === 'zpng' && backend === 'js');
     await Promise.all([
       worker.waitForEvent('close', { timeout: 5000 }),
       page.getByRole('button', { name: '←' }).click(),

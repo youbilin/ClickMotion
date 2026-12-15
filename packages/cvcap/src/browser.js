@@ -52,7 +52,7 @@ function createBrowserReader(manifest, stream, {
   editJson = null,
   mediaUrls = {},
   onSaveEdit = null,
-  cacheFrames = 64,
+  cacheFrames,
   decodeInWorker = true,
   workerFactory,
 }) {
@@ -71,12 +71,15 @@ function createBrowserReader(manifest, stream, {
       : (editJson || defaultEditRecipe()),
   );
 
+  // Budget 256 MiB for the browser LRU by default, retaining at least four frames.
+  const frameBytes = manifest.video.width * manifest.video.height * 4;
+  const defaultCacheFrames = Math.max(4, Math.min(64, Math.floor(256 * 1024 * 1024 / frameBytes)));
   const decoderOptions = {
     width: manifest.video.width,
     height: manifest.video.height,
     tileSize: manifest.video.tileSize || DEFAULT_TILE_SIZE,
     codec,
-    cacheFrames,
+    cacheFrames: cacheFrames ?? defaultCacheFrames,
     readChunkBytes: stream.readChunkBytes,
   };
   let decoder = null;

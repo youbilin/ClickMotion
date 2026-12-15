@@ -12,6 +12,7 @@ const ROOT = path.resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLEAN_TARGETS = [
   'apps/capture-studio/src-tauri/target',
   'packages/cvcap/rust/target',
+  'packages/cvcap/dist',
   'apps/capture-studio/dist-web',
   'apps/capture-studio/ui/dist',
   'apps/motion-engine/dist',

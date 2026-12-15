@@ -41,6 +41,7 @@ click-demo-ext/
 
 ```bash
 # Install isolated workspace dependencies (root remains zero-dependency)
+npm ci --prefix packages/cvcap
 npm install --prefix apps/motion-engine
 npm install --prefix apps/capture-studio/ui
 
@@ -48,6 +49,7 @@ npm install --prefix apps/capture-studio/ui
 npm run check
 
 # Build ClickCapture React workbench & check Rust crates
+rustup target add wasm32-unknown-unknown
 npm run build:capture
 npm run test:rust:cvcap
 npm run check:rust:capture

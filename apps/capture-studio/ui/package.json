@@ -7,8 +7,10 @@
     "node": ">=20.19.0"
   },
   "scripts": {
+    "predev": "node ../../../packages/cvcap/build-wasm.mjs",
     "dev": "vite --host 127.0.0.1",
     "check": "tsc --noEmit",
+    "prebuild": "node ../../../packages/cvcap/build-wasm.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1"
   },

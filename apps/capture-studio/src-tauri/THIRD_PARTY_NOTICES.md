@@ -2,6 +2,11 @@
 
 ClickCapture is distributed under the MIT license. See licenses/ClickCapture.txt.
 
+## CVCap preview
+
+The WebAssembly decoder includes lz4_flex 0.11.7, ruzstd 0.8.3 and
+twox-hash 2.1.5 (MIT). See licenses/cvcap-wasm.txt.
+
 ## Media runtime
 
 This software uses libraries from the FFmpeg project under the GNU Lesser

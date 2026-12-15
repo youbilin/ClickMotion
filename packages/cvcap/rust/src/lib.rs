@@ -1,13 +1,22 @@
+#[cfg(not(target_arch = "wasm32"))]
 pub mod format;
 pub mod qoi;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod reader;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod webp;
 pub mod zpng;
 pub mod lz4;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod writer;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use format::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use reader::CvcapReader;
+#[cfg(not(target_arch = "wasm32"))]
 pub use writer::{CvcapWriter, CvcapWriterConfig};
 
 const MAX_DECODE_BYTES: usize = 512 * 1024 * 1024;
@@ -20,7 +29,7 @@ fn checked_rgba_len(width: u32, height: u32) -> Result<usize, String> {
         .ok_or_else(|| format!("Invalid or oversized RGBA dimensions {width}x{height}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::fs;

@@ -7,7 +7,7 @@
 - LZ4 使用 V3 规定的尺寸前缀块格式，当前保存原始 RGBA，不启用 Sub 预滤波。
 - Rust 脏瓦片由 Rayon 并行编码。结果按原网格顺序汇总，写入与索引时间顺序保持确定性。Node/WASM 路径提供纯 JavaScript LZ4 块编码器。
 - Node Zstandard 优先使用运行时原生实现。Node 20 和浏览器使用 `zstd-codec` 的 MIT WebAssembly fallback。该依赖隔离在 `packages/cvcap`，根 `package.json` 仍不引入依赖。Rust crate 仅增加 MIT、Apache-2.0、BSD 兼容依赖。
-- 解码器对 ZPNG 和 LZ4 均设置 512 MiB 输出上限，拒绝超限输入。
+- QOI、ZPNG 和 LZ4 均在分配前校验声明的尺寸，单块 RGBA 或 ZPNG 滤波数据上限为 512 MiB。Rust 解码时还限制实际输出长度。旧版 `zstd-codec` 流式回退的尺寸参数仅作为分配提示，返回后另行核对长度。
 
 ## 已交付：FFV1 高动态兜底
 
@@ -27,8 +27,14 @@
 - 主线程向 Worker 转移索引副本和请求的 chunk。内存流按区间复制，文件和 HTTP 读取直接转移独立缓冲区。Worker 将解码后的 RGBA 帧复制为快照再转移所有权，保留原帧供 LRU 和并发请求复用。关闭 Reader 会立即终止 Worker，并取消尚未完成的请求。ClickCapture 切换或关闭素材时释放旧 Reader，返回同一份采录单时保留仍在使用的 Reader。
 - Worker 创建、初始化、通信或运行时发生基础设施错误时，Reader 自动切换到现有主线程解码器。文件格式错误和解码错误仍正常向调用方抛出，避免被静默掩盖。
 - 无 Worker 环境继续直接使用主线程解码器。保留 `decodeInWorker: false` 显式关闭能力，便于集成回归和故障排查。
-- ClickCapture 使用 ES 模块构建 Worker，入口从约 1.8 MB 降至约 15 KB。仅 ZPNG 路径按需加载约 1.8 MB 的 Zstandard 模块。主线程回退和 Worker 各生成一份该依赖，分发体积仍有优化空间。
-- 桌面工作台保留原生预览优先级。浏览器及桌面软件回退路径使用上述 JavaScript 解码器，WebP 仍依赖浏览器原生解码。
+- 桌面工作台保留原生预览优先级。浏览器及桌面软件回退路径优先在 Worker 内使用 Rust-WASM，WebP 仍依赖浏览器原生解码。
+
+## Rust-WASM 关键帧与瓦片解码
+
+- ClickCapture 开发和生产构建都会运行 `packages/cvcap/build-wasm.mjs`。脚本用当前 Rust 工具链和锁文件编译 `wasm32-unknown-unknown` 的库目标。文件读写、FFmpeg、Rayon 和原生图像库留在桌面端。Vite 将生成的 `packages/cvcap/dist/cvcap.wasm` 作为带哈希的独立资源打包。CI 和 Windows 发布流程安装对应目标，Tauri 的脚本策略增加 `'wasm-unsafe-eval'` 以允许编译 WASM。
+- 每个 Worker 持有独立实例，通过 Rust 导出的三个函数预留输入、解码和取得输出，无需额外的绑定生成器。WASM 和原生端共享 QOI、LZ4 解码及 ZPNG 行还原，WASM 的 Zstandard 解压使用纯 Rust 的 `ruzstd`。ZPNG 在滤波缓冲区中逐行还原，避免分配第二个完整帧。QOI 检查操作码、像素数量和结束标记，LZ4 在解压前核对尺寸前缀。
+- WASM 校验帧或瓦片尺寸后解码，Worker 同步复制输出，避免并发跳转或内存增长导致旧视图失效。帧索引、增量合成、LRU 与并发请求合并仍在 Worker 的 JavaScript 中。浏览器默认按 256 MiB 估算缓存帧数，最少 4 帧，最多 64 帧。3840×2160 默认缓存 8 帧，显式 `cacheFrames` 继续生效。此预算仅覆盖缓存的 RGBA，未计入 WASM 内存、传输快照和工作帧。
+- 模块下载失败、编译失败或 WASM 运行时陷阱会切回 Worker 内的原有解码器。格式错误会直接上报。生产构建中 Worker 入口约 17 KB，WASM 约 107 KB。正常 Rust-WASM 路径无需加载约 1.8 MB 的 `zstd-codec`。分发包仍包含主线程和 Worker 各一份 Zstandard 回退资源。
 
 ## 按需读取 CVF
 
@@ -39,13 +45,14 @@
 
 ## 自动化验证
 
-- `node --test tests/v3-cvcap-codecs.test.mjs`：5 项通过，包括强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
+- `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
-- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml`：4 项 Rust 测试通过。
+- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 5 项 Rust 测试通过。
 - ClickCapture Rust 测试共 32 项通过，3 项按需测试跳过。覆盖超过 4 GiB 的偏移计算以及本地 HTTP 服务的完整读取、区间和越界响应。
 - `npm run check`：通过。
-- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 58 项通过。
-- `node --test tests/v3-cvcap-worker.test.mjs` 通过 11 项。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Chromium 在生产构建中逐字节验证四种 CVF 编码的 Worker 首帧，并检查 Zstandard 按需加载和离开工作台后的 Worker 释放。
+- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 65 项通过。
+- `node --test tests/v3-cvcap-worker.test.mjs` 共 17 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。
+- Chromium 在生产构建中检查四种编码的实际 Worker 后端，逐字节验证首帧和 366 ms 跳转结果。拦截 WASM 下载后，对三种编码重复相同检查。仅 ZPNG 回退请求旧 Zstandard 模块。离开工作台后逐一确认 Worker 释放。
 
 ## 浏览器联调与验收范围
 
@@ -56,11 +63,12 @@
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects、Rust-WASM 帧解码、SharedArrayBuffer 与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。
+- DXGI MoveRects、SharedArrayBuffer、跨源隔离与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
 
 ## 复现
 
 ```powershell
+rustup target add wasm32-unknown-unknown
 npm ci --prefix packages/cvcap
 npm ci --prefix apps/motion-engine
 npm ci --prefix apps/capture-studio/ui

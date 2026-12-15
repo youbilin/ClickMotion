@@ -59,12 +59,14 @@ export class CvcapFrameDecoder {
    * @param {Array<{tMs:number, kind:number, keyframeIndex:number, offset:number, length:number}>} opts.entries
    * @param {(offset: number, length: number) => Promise<Uint8Array>} opts.readChunkBytes
    * @param {number} [opts.cacheFrames=64]
+   * @param {Function} [opts.wasmDecode] Synchronous tile decoder owned by the worker.
    */
-  constructor({ width, height, tileSize = DEFAULT_TILE_SIZE, codec, entries, readChunkBytes, cacheFrames = 64 }) {
+  constructor({ width, height, tileSize = DEFAULT_TILE_SIZE, codec, entries, readChunkBytes, cacheFrames = 64, wasmDecode }) {
     this.width = width;
     this.height = height;
     this.tileSize = tileSize || DEFAULT_TILE_SIZE;
     this.codec = codec;
+    this.wasmDecode = wasmDecode;
     this.entries = entries;
     this.readChunkBytes = readChunkBytes;
     this.cache = new FrameLruCache(cacheFrames);
@@ -73,7 +75,16 @@ export class CvcapFrameDecoder {
     this.inFlight = new Map();
   }
 
-  async decodeTilePayload(bytes) {
+  async decodeTilePayload(bytes, width = this.width, height = this.height) {
+    if (this.wasmDecode) {
+      try {
+        return this.wasmDecode(this.codec, bytes, width, height);
+      } catch (error) {
+        // A trapped instance cannot be reused. Format errors must still reach the caller.
+        if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+        this.wasmDecode = null;
+      }
+    }
     if (this.codec === CODEC_QOI) {
       return decodeQoi(bytes);
     }
@@ -179,8 +190,9 @@ export class CvcapFrameDecoder {
           `Keyframe dimensions ${decoded.width}x${decoded.height} mismatch stream ${this.width}x${this.height}`,
         );
       }
+      this.cache.set(kfIdx, decoded.rgba);
+      if (kfIdx === renderIdx) return decoded.rgba;
       workBuf = new Uint8Array(decoded.rgba);
-      this.cache.set(kfIdx, new Uint8Array(workBuf));
       baseIdx = kfIdx;
     }
 
@@ -208,7 +220,8 @@ export class CvcapFrameDecoder {
             const y = tile.row * this.tileSize;
             const expectedW = Math.min(this.tileSize, this.width - x);
             const expectedH = Math.min(this.tileSize, this.height - y);
-            const decoded = await this.decodeTilePayload(tile.bytes);
+            if (expectedW <= 0 || expectedH <= 0) throw new Error('Tile outside the CVF frame.');
+            const decoded = await this.decodeTilePayload(tile.bytes, expectedW, expectedH);
             if (decoded.width !== expectedW || decoded.height !== expectedH) {
               throw new Error(
                 `Tile (${tile.col},${tile.row}) size ${decoded.width}x${decoded.height} != ${expectedW}x${expectedH}`,
@@ -223,12 +236,12 @@ export class CvcapFrameDecoder {
       }
     }
 
-    const finalCopy = new Uint8Array(workBuf);
-    this.cache.set(renderIdx, finalCopy);
-    return finalCopy;
+    this.cache.set(renderIdx, workBuf);
+    return workBuf;
   }
 
   close() {
+    this.wasmDecode = null;
     this.cache.clear();
     this.inFlight.clear();
   }

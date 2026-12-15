@@ -1,4 +1,6 @@
 mod frame_pipe;
+#[cfg(windows)]
+mod media_foundation;
 
 #[cfg(windows)]
 pub use crate::gpu::d3d11_interop::D3d11Frame;
@@ -215,12 +217,16 @@ fn build_audio_filter_complex(
     Some(filters.join(";"))
 }
 
-fn select_encoder(ffmpeg: &Path, dimensions: (u32, u32), fps: u32) -> Result<&'static str, String> {
-    let preference = std::env::var("CLICKCAPTURE_ENCODER")
+fn encoder_preference() -> String {
+    std::env::var("CLICKCAPTURE_ENCODER")
         .or_else(|_| std::env::var("CLICKCAPTURE_HW_ENCODER"))
         .unwrap_or_default()
         .trim()
-        .to_lowercase();
+        .to_lowercase()
+}
+
+fn select_encoder(ffmpeg: &Path, dimensions: (u32, u32), fps: u32) -> Result<&'static str, String> {
+    let preference = encoder_preference();
     let hardware: &[&str] = if cfg!(target_os = "macos") {
         &["h264_videotoolbox"]
     } else if cfg!(target_os = "windows") {
@@ -242,7 +248,7 @@ fn encoder_candidates(
     hardware: &[&'static str],
     development: bool,
 ) -> Vec<&'static str> {
-    let automatic = matches!(preference, "" | "auto" | "1" | "true");
+    let automatic = matches!(preference, "" | "auto" | "1" | "true" | "mf");
     if development && preference == "libx264" {
         return vec!["libx264"];
     }
@@ -945,9 +951,6 @@ pub fn export_cvcap_to_mp4(
     output_mp4: &Path,
     opts: &Mp4ExportOptions,
 ) -> Result<PathBuf, String> {
-    let ffmpeg = resolve_ffmpeg_binary().ok_or_else(|| {
-        "FFmpeg not found. Install FFmpeg or set CLICKVIDEO_FFMPEG_PATH.".to_string()
-    })?;
     // Exports advance in timeline order. A 64-frame cache would retain ~2 GiB at 4K.
     let mut reader = CvcapReader::open(cvcap_dir, 4)?;
     let recipe = reader.get_edit_recipe()?;
@@ -963,23 +966,6 @@ pub fn export_cvcap_to_mp4(
 
     let size_arg = format!("{out_w}x{out_h}");
     let fps_arg = fps.to_string();
-    let mut cmd = Command::new(&ffmpeg);
-    cmd.args([
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        &size_arg,
-        "-r",
-        &fps_arg,
-        "-i",
-        "pipe:0",
-    ]);
 
     let mic_path = reader
         .manifest
@@ -1003,6 +989,51 @@ pub fn export_cvcap_to_mp4(
     if let Some(sys) = sys_path.as_deref() {
         inputs.push((sys, recipe.audio.system_volume));
     }
+    #[cfg(windows)]
+    if let mode @ ("mf" | "mf-strict") = encoder_preference().as_str() {
+        // The file picker can initialize the UI thread as STA. Keep MF in its own MTA.
+        let result = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    media_foundation::export(
+                        cvcap_dir,
+                        output_mp4,
+                        opts,
+                        (out_w, out_h),
+                        fps,
+                        &timeline_spans,
+                        &inputs,
+                    )
+                })
+                .join()
+                .map_err(|_| "Media Foundation worker stopped".to_owned())?
+        });
+        match result {
+            Ok(()) => return Ok(output_mp4.to_owned()),
+            Err(e) if mode == "mf-strict" => return Err(e),
+            Err(e) => eprintln!("Media Foundation export failed ({e}), restarting with FFmpeg"),
+        }
+    }
+    let ffmpeg = resolve_ffmpeg_binary().ok_or_else(|| {
+        "FFmpeg not found. Install FFmpeg or set CLICKVIDEO_FFMPEG_PATH.".to_string()
+    })?;
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        &size_arg,
+        "-r",
+        &fps_arg,
+        "-i",
+        "pipe:0",
+    ]);
     let edited = timeline_spans.iter().any(|s| s.rate != 1.0) || !recipe.cuts.is_empty();
     let mix = if !inputs.is_empty()
         && edited

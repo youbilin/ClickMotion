@@ -404,6 +404,7 @@ mod tests {
                 let camera = [30 + i as u8 * 10, 80, 85, 255].repeat(SIDE.pow(2) as usize);
                 let pip = Layer {
                     frame_index: i,
+                    masked: false,
                     rgba: &camera,
                     rect: [40.0, 40.0, 60.0, 30.0],
                 };

@@ -71,9 +71,13 @@ test('Canvas Gaussian smooths edges symmetrically and preserves alpha', () => {
 test('Desktop preview commands are registered and allowed on the main window', () => {
   const read = (file) => readFileSync(new URL('../apps/capture-studio/src-tauri/' + file, import.meta.url), 'utf8');
   const permissions = JSON.parse(read('capabilities/main.json')).permissions;
-  for (const name of ['capture_preview_frame', 'capture_close_preview']) {
+  for (const [module, name] of [
+    ['gpu::preview', 'capture_preview_frame'], ['gpu::preview', 'capture_close_preview'],
+    ['gpu::preview', 'capture_read_ffv1_frame'],
+    ['portrait', 'capture_portrait_status'], ['portrait', 'capture_download_portrait_model'],
+  ]) {
     assert.ok(read('build.rs').includes('"' + name + '"'));
-    assert.ok(read('src/lib.rs').includes('gpu::preview::' + name));
+    assert.ok(read('src/lib.rs').includes(module + '::' + name));
     assert.ok(permissions.includes('allow-' + name.replaceAll('_', '-')));
   }
 });

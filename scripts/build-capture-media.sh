@@ -47,7 +47,7 @@ cd sources/ffmpeg-8.1.2
   --enable-protocol=file,pipe --enable-indev=lavfi \
   --enable-encoder=h264_nvenc,h264_amf,h264_qsv,libopenh264,aac,gif,ffv1,rawvideo,pcm_s16le,wrapped_avframe \
   --enable-decoder=h264,hevc,aac,gif,ffv1,rawvideo,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,wrapped_avframe,mjpeg,vp8,vp9 \
-  --enable-parser=h264,hevc,aac,mjpeg,vp8,vp9 --enable-bsf=aac_adtstoasc,h264_mp4toannexb \
+  --enable-parser=h264,hevc,aac,mjpeg,vp8,vp9,gif --enable-bsf=aac_adtstoasc,h264_mp4toannexb \
   --enable-muxer=mp4,mov,matroska,gif,rawvideo,pcm_s16le,null,framemd5 \
   --enable-demuxer=mov,matroska,gif,rawvideo,wav,pcm_f32le \
   --enable-filter=color,crop,scale,fps,format,split,palettegen,paletteuse,aresample,aformat,atrim,asetpts,atempo,apad,afade,concat,volume,amix,anull,null,trim,setpts,asplit,sine

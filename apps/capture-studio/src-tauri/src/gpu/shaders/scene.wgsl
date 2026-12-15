@@ -5,7 +5,7 @@ struct Scene {
     focus: vec2f, zoom: f32, samples: f32,
     old_focus: vec2f, old_zoom: f32, sharp: f32,
     cursor: vec2f, size: f32, tilt: f32,
-    shape: f32, down: f32, ripple: f32, pad: f32,
+    shape: f32, down: f32, ripple: f32, portrait: f32,
     panels: array<vec4f,2>, opacity: vec4f,
     pip: vec4f,
 }
@@ -74,9 +74,14 @@ fn backdrop(rgb: vec3f, pos: vec2f) -> vec4f {
         let q = abs(rel) - s.pip.z * 0.5 + s.pip.w;
         let d = length(max(q, vec2f(0))) + min(0.0, max(q.x,q.y)) - s.pip.w;
         if d < 1.5 {
-            let sample_rgb = textureSampleLevel(facecam, linear_sampler, rel / s.pip.z + 0.5, 0.0).rgb;
-            result = mix(result, vec3f(1), clamp(1.5 - d, 0.0, 1.0) * 0.72);
-            result = mix(result, sample_rgb, clamp(0.5 - d, 0.0, 1.0));
+            let face = textureSampleLevel(facecam, linear_sampler, rel / s.pip.z + 0.5, 0.0);
+            let coverage = clamp(0.5 - d, 0.0, 1.0);
+            if s.portrait > 0 {
+                result = face.rgb * coverage + result * (1.0 - face.a * coverage);
+            } else {
+                result = mix(result, vec3f(1), clamp(1.5 - d, 0.0, 1.0) * 0.72);
+                result = mix(result, face.rgb, coverage);
+            }
         }
     }
     for (var i = 0; i < 2; i++) {

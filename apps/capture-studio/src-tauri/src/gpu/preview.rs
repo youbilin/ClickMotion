@@ -15,7 +15,8 @@ pub struct Session {
     dir: PathBuf,
     output: (u32, u32),
     reader: CvcapReader,
-    gpu: Compositor,
+    gpu: Option<Compositor>,
+    cpu_text: super::text_glyphon::Text,
     camera: super::pip::Camera,
     camera_path: Option<PathBuf>,
 }
@@ -32,14 +33,23 @@ impl Session {
     fn new(dir: PathBuf, output: (u32, u32)) -> Result<Self, String> {
         let reader = CvcapReader::open(&dir, 4)?;
         let v = &reader.manifest.video;
-        let gpu = Compositor::new((v.width, v.height), output)?;
         let camera_path = super::pip::track(&dir, reader.manifest.tracks.camera.as_deref());
+        let gpu = if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
+            Err("Software preview requested".to_string())
+        } else {
+            Compositor::new((v.width, v.height), output)
+        };
+        let gpu = match gpu {
+            Err(e) if camera_path.is_none() => return Err(e),
+            result => result.ok(),
+        };
         Ok(Self {
             camera_path,
             camera: Default::default(),
             dir,
             reader,
             gpu,
+            cpu_text: Default::default(),
             output,
         })
     }
@@ -52,20 +62,45 @@ impl Session {
         previous: &Pose,
     ) -> Result<Vec<u8>, String> {
         let ms = ms.min(self.reader.manifest.video.duration_ms);
+        // The browser cannot apply a local ONNX mask. Keep the desktop CPU
+        // path available for portrait projects even without a GPU adapter.
         let raw = self.reader.get_frame_update_at(ms as u32)?;
         let pip = self
             .camera
             .layer(self.camera_path.as_deref(), edit, ms, self.output)?;
-        self.gpu.render(
-            &raw,
+        if let Some(gpu) = &mut self.gpu {
+            match gpu.render(
+                &raw,
+                edit,
+                pose,
+                previous,
+                ms,
+                self.reader.events(),
+                pip.as_ref(),
+                |pixels| pixels.into_owned(),
+            ) {
+                Err(_) if self.camera_path.is_some() => self.gpu = None,
+                result => return result,
+            }
+        }
+        let v = &self.reader.manifest.video;
+        let (w, h) = self.output;
+        let mut frame = crate::export::composite_cvcap_frame(
+            raw.rgba(),
+            v.width,
+            v.height,
+            w,
+            h,
             edit,
             pose,
-            previous,
             ms,
-            self.reader.events(),
-            pip.as_ref(),
-            |pixels| pixels.into_owned(),
-        )
+        );
+        if let Some(layer) = pip {
+            layer.draw(&mut frame, self.output);
+        }
+        let layout = self.cpu_text.layout(edit, self.reader.events(), ms, w, h);
+        self.cpu_text.cpu(&mut frame, w, h, &layout);
+        Ok(frame)
     }
 }
 
@@ -78,9 +113,6 @@ pub async fn capture_preview_frame(
     pose: Pose,
     previous: Pose,
 ) -> Result<Response, String> {
-    if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
-        return Err("Software preview requested".into());
-    }
     let shared = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut slot = shared.lock().map_err(|e| e.to_string())?;
@@ -138,6 +170,140 @@ mod tests {
     use cvcap::{CvcapWriter, CvcapWriterConfig, TileEncoding};
 
     #[test]
+    #[ignore = "requires pinned portrait model, astronaut.png and FFmpeg"]
+    fn portrait_preview_and_encoded_outputs_hide_the_background() {
+        use crate::export::{
+            export_cvcap_to_gif, export_cvcap_to_mp4, resolve_ffmpeg_binary, Mp4ExportOptions,
+        };
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let models = PathBuf::from(std::env::var_os("CLICKCAPTURE_TEST_MODELS").unwrap());
+        let rgba = image::open(models.join("astronaut.png"))
+            .unwrap()
+            .into_rgba8();
+        let ffmpeg = resolve_ffmpeg_binary().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("camera.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 320,
+                height: 180,
+                encoding: TileEncoding::Zpng,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer
+            .write_frame_rgba(0, &[0, 255, 0, 255].repeat(320 * 180))
+            .unwrap();
+        let mut child = Command::new(&ffmpeg)
+            .args([
+                "-v", "error", "-f", "rawvideo", "-s", "512x512", "-pix_fmt", "rgba", "-r", "30",
+                "-i", "pipe:0", "-c:v", "ffv1",
+            ])
+            .arg(dir.join("camera.mkv"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..6 {
+            child.stdin.as_mut().unwrap().write_all(&rgba).unwrap();
+        }
+        assert!(child.wait().unwrap().success());
+        writer.set_camera_rel(Some("camera.mkv".into()));
+        let edit = writer.edit_recipe_mut();
+        edit.frame.padding = 0;
+        edit.frame.radius = 0;
+        edit.camera_pip = Some(cvcap::CameraPip {
+            enabled: Some(true),
+            corner: Some("top-left".into()),
+            size_ratio: Some(0.25),
+            radius: Some(0.),
+            background_removal: Some("onnx-portrait".into()),
+        });
+        let mut edit = edit.clone();
+        writer.finish(Some(200), false).unwrap();
+        let mut preview = Session::new(dir.clone(), (320, 180)).unwrap();
+        let mut pose = Pose {
+            fx: 0.5,
+            fy: 0.5,
+            scale: 1.,
+            cursor: preview.reader.get_cursor_at(0),
+            press: 1.,
+            tilt: 0.,
+        };
+        pose.cursor.visible = false;
+        let check = |frame: &[u8]| {
+            assert_eq!(frame.len(), 320 * 180 * 4);
+            let face = (24 * 320 + 42) * 4;
+            let bg = (13 * 320 + 81) * 4;
+            assert!(
+                frame[face] > 100,
+                "missing foreground {:?}",
+                &frame[face..face + 4]
+            );
+            assert!(
+                frame[bg] < 40 && frame[bg + 1] > 210 && frame[bg + 2] < 40,
+                "visible camera background {:?}",
+                &frame[bg..bg + 4]
+            );
+        };
+        for ms in [0, 17, 33, 67, 133, 0] {
+            check(&preview.frame(&edit, ms, &pose, &pose).unwrap());
+        }
+        edit.camera_pip.as_mut().unwrap().background_removal = None;
+        assert!(preview.frame(&edit, 0, &pose, &pose).unwrap()[(13 * 320 + 81) * 4] > 40);
+        edit.camera_pip.as_mut().unwrap().background_removal = Some("onnx-portrait".into());
+        check(&preview.frame(&edit, 0, &pose, &pose).unwrap());
+        preview.gpu = None;
+        check(&preview.frame(&edit, 0, &pose, &pose).unwrap());
+        drop(preview);
+        let opts = Mp4ExportOptions {
+            resolution: "1080p".into(),
+            fps: 30,
+        };
+        for path in [
+            export_cvcap_to_mp4(&dir, &root.path().join("test.mp4"), &opts).unwrap(),
+            export_cvcap_to_gif(&dir, &root.path().join("test.gif")).unwrap(),
+        ] {
+            let verifier = std::env::var_os("CLICKCAPTURE_TEST_DECODER")
+                .unwrap_or_else(|| ffmpeg.clone().into_os_string());
+            let decoded = Command::new(verifier)
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args([
+                    "-vf",
+                    "scale=320:180",
+                    "-fps_mode",
+                    "passthrough",
+                    "-pix_fmt",
+                    "rgba",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                decoded.status.success() && !decoded.stdout.is_empty(),
+                "{path:?}: {}",
+                String::from_utf8_lossy(&decoded.stderr)
+            );
+            let count = if path.extension().unwrap() == "gif" {
+                3
+            } else {
+                6
+            };
+            assert_eq!(decoded.stdout.len(), count * 320 * 180 * 4);
+            for frame in decoded.stdout.chunks(320 * 180 * 4) {
+                check(frame);
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "4K source, native GPU preview and readback"]
     fn preview_4k60_updates_and_reverse_seeks() {
         let root = tempfile::tempdir().unwrap();
@@ -174,6 +340,7 @@ mod tests {
         }
         writer.finish(Some(1000), false).unwrap();
         let mut preview = Session::new(dir, dimensions("16:9")).unwrap();
+        assert!(preview.gpu.is_some(), "benchmark requires a GPU");
         let edit = EditRecipe::default();
         let mut pose = Pose {
             fx: 0.5,

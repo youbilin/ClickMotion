@@ -49,3 +49,14 @@ dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563  https://github
 - The speech runtime includes ONNX Runtime 1.28.2 (MIT). See
   licenses/onnxruntime.txt and licenses/onnxruntime-third-party.txt.
   Speech models are downloaded separately on demand.
+
+## Optional local portrait segmentation
+
+- ort and ort-sys 2.0.0-rc.12 (MIT), see licenses/ort.txt. These use the
+  same ONNX Runtime DLL as speech recognition.
+- PP-HumanSeg from OpenCV Zoo, copyright 2021 PaddlePaddle Authors,
+  Apache-2.0, see licenses/pphumanseg.txt. The unmodified weights are
+  downloaded separately on request.
+  https://huggingface.co/opencv/human_segmentation_pphumanseg/tree/e876e63603f6c65c1a22576bfd5fc7c07ecf9eb9
+  human_segmentation_pphumanseg_2023mar.onnx
+  SHA-256 552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24

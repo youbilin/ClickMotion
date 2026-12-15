@@ -79,7 +79,7 @@ struct Resident {
     source: Weak<Vec<u8>>,
     masks: Vec<[u32; 5]>,
     // Each compositor belongs to exactly one package and camera decoder.
-    camera: Option<u64>,
+    camera: Option<(u64, bool)>,
 }
 
 impl Resident {
@@ -486,7 +486,7 @@ impl Compositor {
             })
             .map_or(-1.0, |e| (ms - e.t) as f64 / 360.0);
         let camera_rect = if let Some(layer) = pip {
-            if previous_textures.camera != Some(layer.frame_index) {
+            if previous_textures.camera != Some((layer.frame_index, layer.masked)) {
                 self.queue.write_texture(
                     self.camera.as_image_copy(),
                     layer.rgba,
@@ -535,7 +535,7 @@ impl Compositor {
             shape,
             c.down as u8 as f64,
             ripple,
-            0.0,
+            pip.is_some_and(|layer| layer.masked) as u8 as f64,
         ]
         .map(|v| v as f32);
         let params = [
@@ -563,7 +563,7 @@ impl Compositor {
         self.resident = Resident {
             source: Arc::downgrade(raw),
             masks,
-            camera: pip.map(|layer| layer.frame_index),
+            camera: pip.map(|layer| (layer.frame_index, layer.masked)),
         };
         Ok(encoder)
     }
@@ -743,6 +743,7 @@ mod tests {
         let camera = [240u8, 30, 80, 255].repeat((super::super::pip::SIDE.pow(2)) as usize);
         let mut layer = super::super::pip::Layer {
             frame_index: 0,
+            masked: false,
             rgba: &camera,
             rect: [25.0, 25.0, 30.0, 15.0],
         };
@@ -773,6 +774,25 @@ mod tests {
             .unwrap();
         assert_eq!(changed, 42);
         assert_eq!(gpu.transfers.camera_uploads, 2);
+        // Switching removal on a paused frame must evict the original texture.
+        let transparent = vec![0; camera.len()];
+        layer.rgba = &transparent;
+        layer.masked = true;
+        let hidden = gpu
+            .render(&raw, &recipe, &pose, &pose, 40, &[], Some(&layer), |p| p.into_owned())
+            .unwrap();
+        assert_eq!(hidden, **raw.rgba());
+        assert_eq!(gpu.transfers.camera_uploads, 3);
+        let feather = [100u8, 0, 0, 128].repeat(camera.len() / 4);
+        layer.rgba = &feather;
+        layer.frame_index += 1;
+        let blended = gpu
+            .render(&raw, &recipe, &pose, &pose, 50, &[], Some(&layer), |p| p.into_owned())
+            .unwrap();
+        let mut cpu = raw.rgba().as_ref().clone();
+        layer.draw(&mut cpu, (100,100));
+        assert_eq!(&cpu[2575*4..2576*4], &[227,127,127,255]);
+        assert_eq!(&blended[2575*4..2576*4], &cpu[2575*4..2576*4]);
         recipe.redactions.push(RedactionEntry {
             id: "r".into(),
             start_ms: 0,

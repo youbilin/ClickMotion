@@ -10,6 +10,8 @@ pub mod cvcap_recorder;
 mod dxgi_capture;
 pub mod export;
 mod gpu;
+mod model_store;
+mod portrait;
 pub mod input_hook;
 pub mod overlay;
 pub mod protocol;
@@ -872,6 +874,8 @@ pub fn run() {
             asr::capture_download_asr_model,
             asr::capture_transcribe_audio,
             asr::capture_auto_trim_silences,
+            portrait::capture_portrait_status,
+            portrait::capture_download_portrait_model,
             gpu::preview::capture_preview_frame,
             gpu::preview::capture_read_ffv1_frame,
             gpu::preview::capture_close_preview,

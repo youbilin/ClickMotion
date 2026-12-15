@@ -13,10 +13,12 @@ pub struct Camera {
     child: Option<Child>,
     frame: Option<u64>,
     pixels: Vec<u8>,
+    portrait: Option<crate::portrait::Portrait>,
 }
 
 pub struct Layer<'a> {
     pub frame_index: u64,
+    pub masked: bool,
     pub rgba: &'a [u8],
     pub rect: [f32; 4],
 }
@@ -28,6 +30,9 @@ impl Camera {
             let _ = child.wait();
         }
         self.frame = None;
+        if let Some(portrait) = &mut self.portrait {
+            portrait.reset();
+        }
     }
 
     fn decoder(path: &Path, frame: u64) -> Result<Command, String> {
@@ -100,10 +105,22 @@ impl Camera {
             self.stop();
             return Err("找不到摄像头轨，请恢复文件或在镜头设置中关闭出镜画面。".into());
         };
-        if !matches!(opt.background_removal.as_deref(), None | Some("none")) {
-            self.stop();
-            return Err("当前无法移除背景，请在镜头设置中关闭出镜画面后再导出。".into());
-        }
+        let masked = match opt.background_removal.as_deref() {
+            None | Some("none") => {
+                self.portrait = None;
+                false
+            }
+            Some("onnx-portrait") => {
+                if self.portrait.is_none() {
+                    self.portrait = Some(crate::portrait::Portrait::open()?);
+                }
+                true
+            }
+            Some(_) => {
+                self.stop();
+                return Err("不支持此背景移除方式，请关闭出镜画面或更换模式。".into());
+            }
+        };
         // Source timestamps are rounded to the nearest millisecond. Accept
         // half a millisecond of rounding at frame boundaries (33 ms is frame 1).
         let target = ms.saturating_mul(30).saturating_add(15) / 1000;
@@ -139,9 +156,18 @@ impl Camera {
             self.frame = Some(next);
             next += 1;
         }
+        let rgba = if masked {
+            self.portrait
+                .as_mut()
+                .ok_or("人像分割未就绪")?
+                .frame(target, &self.pixels)?
+        } else {
+            &self.pixels
+        };
         Ok(Some(Layer {
             frame_index: target,
-            rgba: &self.pixels,
+            masked,
+            rgba,
             rect: placement(opt, dimensions),
         }))
     }
@@ -199,7 +225,15 @@ impl Layer<'_> {
                 let texel = |d: f32| (((d / size + 0.5) * SIDE as f32) as u32).min(SIDE - 1);
                 let src = ((texel(dy) * SIDE + texel(dx)) * 4) as usize;
                 let dst = ((y * w + x) * 4) as usize;
-                frame[dst..dst + 4].copy_from_slice(&self.rgba[src..src + 4]);
+                if self.masked {
+                    let inverse = 255 - self.rgba[src + 3] as u16;
+                    for c in 0..3 {
+                        let bg = (frame[dst + c] as u16 * inverse + 127) / 255;
+                        frame[dst + c] = self.rgba[src + c].saturating_add(bg as u8);
+                    }
+                } else {
+                    frame[dst..dst + 4].copy_from_slice(&self.rgba[src..src + 4]);
+                }
             }
         }
     }
@@ -218,7 +252,7 @@ mod tests {
             ..Default::default()
         });
         assert!(camera.layer(None, &edit, 0, (100, 100)).is_err());
-        for mask in ["onnx-portrait", "future-mask"] {
+        for mask in ["future-mask", ""] {
             edit.camera_pip.as_mut().unwrap().background_removal = Some(mask.into());
             assert!(camera
                 .layer(Some(Path::new("unread.mp4")), &edit, 0, (100, 100))

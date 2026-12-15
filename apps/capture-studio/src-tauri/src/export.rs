@@ -528,7 +528,7 @@ fn apply_redactions_rgba(rgba: &mut [u8], w: u32, h: u32, recipe: &EditRecipe, s
     }
 }
 
-fn composite_cvcap_frame(
+pub(crate) fn composite_cvcap_frame(
     src_rgba: &[u8],
     src_w: u32,
     src_h: u32,
@@ -1325,6 +1325,7 @@ mod tests {
                     let pixels = [30 + i as u8 * 40, 80, 85, 255].repeat(SIDE.pow(2) as usize);
                     let camera = Layer {
                         frame_index: i,
+                        masked: false,
                         rgba: &pixels,
                         rect: [40.0, 40.0, 60.0, 30.0],
                     };

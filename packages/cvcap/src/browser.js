@@ -1,5 +1,6 @@
 import { DEFAULT_TILE_SIZE } from './constants.js';
 import { blobSource, bufferSource, httpSource } from './cvf-source.js';
+import { socketEndpoint, socketSource } from './cvf-socket.js';
 import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import { CvcapWorkerTransportError, createCvcapDecodeWorker } from './decode-worker-client.js';
@@ -180,11 +181,6 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     throw new Error('fetch is required to open .cvcap from baseUrl');
   }
 
-  const fetchJson = async (rel) => {
-    const res = await fetchImpl(`${root}/${rel}`);
-    if (!res.ok) throw new Error(`Failed to fetch ${rel}: ${res.status}`);
-    return res.json();
-  };
   const fetchTextOptional = async (rel) => {
     if (!rel) return '';
     const res = await fetchImpl(`${root}/${rel}`);
@@ -197,14 +193,37 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     return new Uint8Array(await res.arrayBuffer());
   };
 
-  const manifest = browserManifest(await fetchJson('manifest.json'));
-  const [framesIdx, stream, cursorJsonl, eventsJsonl, editText] = await Promise.all([
-    fetchBytes(manifest.tracks.framesIndex),
-    httpSource(`${root}/${manifest.tracks.screenStream}`, fetchImpl),
+  const res = await fetchImpl(`${root}/manifest.json`);
+  if (!res.ok) throw new Error(`Failed to fetch manifest.json: ${res.status}`);
+  const manifest = browserManifest(await res.json());
+  const streamUrl = `${root}/${manifest.tracks.screenStream}`;
+  const endpoint = options.webSocket !== false && res.headers?.get('X-CVCap-WebSocket') === '1'
+    && socketEndpoint(root, manifest.tracks);
+
+  async function openVideo() {
+    if (endpoint && (options.webSocketFactory || typeof WebSocket === 'function')) {
+      try {
+        return await socketSource(endpoint, streamUrl, fetchImpl, options.webSocketFactory);
+      } catch {
+        // A blocked handshake or failed index transfer leaves HTTP available.
+      }
+    }
+    const [framesIdx, stream] = await Promise.all([
+      fetchBytes(manifest.tracks.framesIndex),
+      httpSource(streamUrl, fetchImpl),
+    ]);
+    return { framesIdx, stream };
+  }
+  const video = openVideo();
+  const [{ framesIdx, stream }, cursorJsonl, eventsJsonl, editText] = await Promise.all([
+    video,
     fetchTextOptional(manifest.tracks.cursor),
     fetchTextOptional(manifest.tracks.events),
     fetchTextOptional(manifest.tracks.edit || 'edit.json'),
-  ]);
+  ]).catch((error) => {
+    video.then(({ stream }) => stream.close?.(), () => {});
+    throw error;
+  });
 
   const mediaUrls = {
     micAudio: manifest.tracks.micAudio ? `${root}/${manifest.tracks.micAudio}` : null,
@@ -212,23 +231,28 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     camera: manifest.tracks.camera ? `${root}/${manifest.tracks.camera}` : null,
   };
 
-  return createBrowserReader(manifest, stream, {
-    framesIdx,
-    cursorJsonl,
-    eventsJsonl,
-    editJson: editText ? JSON.parse(editText) : null,
-    mediaUrls,
-    cacheFrames: options.cacheFrames,
-    decodeInWorker: options.decodeInWorker,
-    workerFactory: options.workerFactory,
-    onSaveEdit: options.onSaveEdit || (async (recipe) => {
-      if (options.persistViaPut) {
-        await fetchImpl(`${root}/${manifest.tracks.edit || 'edit.json'}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(recipe, null, 2),
-        });
-      }
-    }),
-  });
+  try {
+    return createBrowserReader(manifest, stream, {
+      framesIdx,
+      cursorJsonl,
+      eventsJsonl,
+      editJson: editText ? JSON.parse(editText) : null,
+      mediaUrls,
+      cacheFrames: options.cacheFrames,
+      decodeInWorker: options.decodeInWorker,
+      workerFactory: options.workerFactory,
+      onSaveEdit: options.onSaveEdit || (async (recipe) => {
+        if (options.persistViaPut) {
+          await fetchImpl(`${root}/${manifest.tracks.edit || 'edit.json'}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(recipe, null, 2),
+          });
+        }
+      }),
+    });
+  } catch (error) {
+    stream.close?.();
+    throw error;
+  }
 }

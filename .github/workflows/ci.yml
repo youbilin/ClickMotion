@@ -57,6 +57,8 @@ jobs:
           workspaces: packages/cvcap/rust
       - name: Run CVCap Rust crate tests
         run: cargo test --manifest-path packages/cvcap/rust/Cargo.toml
+      - name: Test ClickCapture loopback transport
+        run: cargo test --locked --manifest-path apps/capture-studio/src-tauri/asset-server/Cargo.toml
 
   v2-capture-studio-windows:
     runs-on: windows-latest

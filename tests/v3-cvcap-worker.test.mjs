@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +12,7 @@ import {
   CvcapWriter, decodeIndexRecords, openCvcap, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers,
 } from '../packages/cvcap/index.js';
 import { installCvcapDecodeWorker } from '../packages/cvcap/src/cvcap-decode.worker.js';
+import { socketSource } from '../packages/cvcap/src/cvf-socket.js';
 import { createWasmTileDecoder } from '../packages/cvcap/src/wasm-decoder.js';
 import { runCargo } from '../scripts/v2-rust.mjs';
 
@@ -371,6 +375,178 @@ test('V3 closing a reader aborts the outstanding HTTP chunk request', async (t) 
   await reader.close();
   assert.equal(signal.aborted, true);
   await assert.rejects(seek, /closed/);
+});
+
+const localPackage = 'http://127.0.0.1:14000/pkg/demo';
+
+function socketFixture(options, intercept) {
+  const ranges = [];
+  const requests = [];
+  const socket = {
+    closed: 0,
+    close() { this.closed++; },
+    send(req) {
+      const view = new DataView(req.buffer);
+      const track = view.getUint32(8, true);
+      const offset = Number(view.getBigUint64(16, true));
+      const length = view.getUint32(12, true);
+      requests.push([track, offset, length]);
+      const file = track === 0 ? options.framesIdx : options.screenCvf;
+      const bytes = file.subarray(offset, offset + (length || 1024 * 1024));
+      const response = new Uint8Array(32 + bytes.length);
+      response.set(req);
+      response.set(bytes, 32);
+      new DataView(response.buffer).setBigUint64(24, BigInt(file.length), true);
+      const reply = () => socket.onmessage?.({ data: response.buffer });
+      if (offset && intercept) intercept({ reply, response, socket });
+      else queueMicrotask(reply);
+    },
+  };
+  const http = packageFetch(options, ({ headers }) => {
+    ranges.push(headers.Range);
+    const [start, end] = headers.Range.slice(6).split('-').map(Number);
+    return new Response(options.screenCvf.subarray(start, end + 1), {
+      status: 206, headers: { 'Content-Range': 'bytes ' + start + '-' + end + '/' + options.screenCvf.length },
+    });
+  });
+  return { socket, requests, ranges, config: {
+    async fetch(url, init) {
+      const res = await http(url, init);
+      res.headers.set('X-CVCap-WebSocket', '1');
+      return res;
+    },
+    webSocketFactory(url) {
+      assert.equal(url, 'ws://127.0.0.1:14000/ws/cvcap/demo');
+      queueMicrotask(() => socket.onopen());
+      return socket;
+    },
+    workerFactory: () => new InlineDecodeWorker(),
+  } };
+}
+
+test('V3 WebSocket associates out-of-order seeks and cancels pending reads without HTTP retries', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const queue = [];
+  let started;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  const mock = socketFixture(fixture.options, ({ reply }) => {
+    queue.push(reply);
+    if (queue.length === 2) { queue[1](); queue[0](); }
+    if (queue.length === 3) started();
+  });
+  const reader = await openCvcapFromBaseUrl(localPackage, mock.config);
+  const [first, third] = await Promise.all([reader.getFrameAt(0), reader.getFrameAt(300)]);
+  assert.deepEqual(first.data, fixture.first);
+  assert.equal(third.frameIndex, 2);
+  const seek = reader.getFrameAt(366);
+  await waiting;
+  await reader.close();
+  await reader.close();
+  await assert.rejects(seek, /closed/);
+  assert.equal(mock.socket.closed, 1);
+  assert.deepEqual(mock.ranges, []);
+  assert.equal(mock.requests.length, 5);
+});
+
+test('V3 WebSocket recovers from disconnect or mismatched replies via a checked HTTP range', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  for (const pos of [null, 4, 16, 24]) {
+    const mock = socketFixture(fixture.options, ({ socket, reply, response }) => {
+      if (pos === null) return socket.onclose();
+      response[pos] ^= 1;
+      reply();
+    });
+    const reader = await openCvcapFromBaseUrl(localPackage, mock.config);
+    assert.deepEqual((await reader.getFrameAt(366)).data, fixture.expected);
+    assert.equal(mock.socket.closed, 1);
+    assert.equal(mock.ranges.length, 3);
+    assert.equal(mock.ranges[0], 'bytes=0-15');
+    await reader.close();
+  }
+  const disabled = socketFixture(fixture.options);
+  const reader = await openCvcapFromBaseUrl(localPackage, { ...disabled.config, webSocket: false });
+  assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
+  assert.deepEqual(disabled.requests, []);
+  await reader.close();
+});
+
+test('V3 WebSocket assembles large indexes and CVF chunks from bounded parts', async () => {
+  const part = 1024 * 1024;
+  const framesIdx = new Uint8Array(part + 8);
+  const screenCvf = new Uint8Array(2 * part + 23);
+  framesIdx[part] = 23;
+  screenCvf[part + 15] = 42;
+  screenCvf[part + 16] = 43;
+  screenCvf[2 * part + 22] = 44;
+  const mock = socketFixture({ framesIdx, screenCvf });
+  const video = await socketSource('ws://127.0.0.1:14000/ws/cvcap/demo', '', null, mock.config.webSocketFactory);
+  assert.deepEqual(video.framesIdx, framesIdx);
+  assert.deepEqual(await video.stream.readChunkBytes(16, 2 * part + 7), screenCvf.subarray(16));
+  assert.deepEqual(mock.requests.slice(2), [
+    [0, part, 8], [1, 16, part], [1, part + 16, part], [1, 2 * part + 16, 7],
+  ]);
+  video.stream.close();
+});
+
+test('V3 Chromium requests only the indexed anchor and delta over the real Rust socket', async (t) => {
+  const fixture = await makePackage();
+  const build = runCargo('build', 'apps/capture-studio/src-tauri/asset-server/Cargo.toml',
+    ['--locked', '--example', 'serve_fixture', '--message-format=json'], { stdio: 'pipe' });
+  assert.equal(build.status, 0, String(build.stderr));
+  const executable = String(build.stdout).trim().split('\n').map((line) => JSON.parse(line))
+    .find((entry) => entry.target?.name === 'serve_fixture' && entry.executable).executable;
+  const server = spawn(executable, [fixture.pkgDir], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const ended = once(server, 'exit');
+  t.after(async () => {
+    server.stdin.end();
+    await ended;
+    rmSync(fixture.root, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: server.stdout });
+  const [baseUrl] = await Promise.race([once(lines, 'line'), ended]);
+  assert.match(baseUrl, /\/pkg\/fixture$/);
+  const host = await startStageHost();
+  t.after(() => host.close());
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const http = [];
+  page.on('request', (req) => { if (/\.(idx|cvf)$/.test(req.url())) http.push(req.url()); });
+  await page.goto(host.stageUrl);
+  const { data, reads, workerCount } = await page.evaluate(async (url) => {
+    const { openCvcapFromBaseUrl } = await import('/packages/cvcap/browser.js');
+    const reads = [];
+    let workerCount = 0;
+    const reader = await openCvcapFromBaseUrl(url, {
+      workerFactory() {
+        const worker = new Worker('/packages/cvcap/src/cvcap-decode.worker.js', { type: 'module' });
+        worker.addEventListener('message', ({ data }) => {
+          if (data.type === 'frame') workerCount++;
+        });
+        return worker;
+      },
+      webSocketFactory(endpoint) {
+        const socket = new WebSocket(endpoint);
+        socket.addEventListener('message', ({ data }) => {
+          const view = new DataView(data);
+          reads.push([view.getUint32(8, true), Number(view.getBigUint64(16, true)), data.byteLength - 32]);
+        });
+        return socket;
+      },
+    });
+    try {
+      const frame = await reader.getFrameAt(366);
+      return { data: Array.from(frame.data), reads, workerCount };
+    } finally { await reader.close(); }
+  }, baseUrl);
+  assert.deepEqual(http, []);
+  assert.equal(workerCount, 1);
+  assert.deepEqual(new Uint8Array(data), fixture.expected);
+  const { framesIdx } = fixture.options;
+  assert.deepEqual(reads, [[0, 0, framesIdx.length], [1, 0, 16],
+    ...decodeIndexRecords(framesIdx).slice(2, 4).map(({ offset, length }) => [1, offset, length])]);
 });
 
 test('V3 folder imports slice a Blob without reading the complete CVF', async (t) => {

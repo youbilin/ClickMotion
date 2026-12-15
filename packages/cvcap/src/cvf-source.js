@@ -1,9 +1,10 @@
 import { CVCF_HEADER_BYTES } from './constants.js';
 
 /** Chunk reads are bounded by the opened stream, even for a malformed index. */
-function source(header, size, read, close) {
+export function source(header, size, read, close) {
   return {
     header,
+    size,
     close,
     async readChunkBytes(offset, length) {
       if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
@@ -43,8 +44,7 @@ async function checkRange(response, start, end, expectedSize) {
   return size;
 }
 
-export async function httpSource(url, fetchImpl) {
-  const controller = new AbortController();
+export async function httpSource(url, fetchImpl, controller = new AbortController()) {
   const request = (start, end) => fetchImpl(url, {
     headers: { Range: `bytes=${start}-${end}` },
     signal: controller.signal,

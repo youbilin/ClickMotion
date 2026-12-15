@@ -1,5 +1,5 @@
 mod asr;
-pub mod asset_server;
+pub use clickcapture_assets as asset_server;
 pub mod audio_capture;
 mod audio_stretch;
 pub mod capture;

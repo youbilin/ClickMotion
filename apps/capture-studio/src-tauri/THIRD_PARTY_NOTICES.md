@@ -7,6 +7,9 @@ ClickCapture is distributed under the MIT license. See licenses/ClickCapture.txt
 The WebAssembly decoder includes lz4_flex 0.11.7, ruzstd 0.8.3 and
 twox-hash 2.1.5 (MIT). See licenses/cvcap-wasm.txt.
 
+The loopback WebSocket service uses tungstenite 0.28.0 (MIT).
+See licenses/tungstenite.txt.
+
 ## Media runtime
 
 This software uses libraries from the FFmpeg project under the GNU Lesser

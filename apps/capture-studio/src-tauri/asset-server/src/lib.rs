@@ -1,3 +1,4 @@
+//! Loopback HTTP and CVF transport shared by ClickCapture and its browser tests.
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -5,6 +6,9 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+
+mod socket;
 
 #[derive(Clone)]
 pub struct AssetServer {
@@ -47,6 +51,12 @@ fn handle_connection(
     mut stream: TcpStream,
     packages: Arc<Mutex<HashMap<String, PathBuf>>>,
 ) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(15)))
+        .map_err(|e| e.to_string())?;
     let mut raw_buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -74,6 +84,13 @@ fn handle_connection(
     let method = parts.next().unwrap_or("GET");
     let raw_path = parts.next().unwrap_or("/");
     let clean_path = raw_path.split('?').next().unwrap_or("/");
+    if let Some(id) = raw_path.strip_prefix("/ws/cvcap/") {
+        let root = packages.lock().ok().and_then(|map| map.get(id).cloned());
+        if let Some(root) = root.filter(|_| !id.is_empty() && !id.contains(['/', '?', '\\'])) {
+            return socket::serve(stream, raw_buf, &root).map_err(|e| e.to_string());
+        }
+        return write_response(&mut stream, 404, "text/plain", b"Unknown package");
+    }
     let range = lines.clone().find_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.eq_ignore_ascii_case("range").then(|| value.trim())
@@ -99,7 +116,7 @@ fn handle_connection(
     }
     let pkg_id = segs[1];
     let rel_path = segs[2..].join("/");
-    if rel_path.contains("..") || rel_path.starts_with('/') {
+    if rel_path.contains("..") || rel_path.starts_with('/') || rel_path.contains(['\\', ':']) {
         write_response(&mut stream, 403, "text/plain", b"Forbidden")?;
         return Ok(());
     }
@@ -141,7 +158,19 @@ fn handle_connection(
         write_response(&mut stream, 404, "text/plain", b"File not found")?;
         return Ok(());
     }
+    let Ok(target) = package_file(&root_dir, &rel_path) else {
+        return write_response(&mut stream, 403, "text/plain", b"Forbidden");
+    };
     stream_file(&mut stream, &target, range).map_err(|e| e.to_string())
+}
+
+fn package_file(root: &Path, rel: &str) -> io::Result<PathBuf> {
+    let root = root.canonicalize()?;
+    let file = root.join(rel).canonicalize()?;
+    if !file.starts_with(root) || !file.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
 }
 
 // A single byte range, inclusive at both ends. CVF offsets can exceed 4 GiB.
@@ -247,7 +276,8 @@ fn write_head(
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, PUT, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, Range\r\n\
-         Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n\
+         Access-Control-Expose-Headers: Accept-Ranges, Content-Range, X-CVCap-WebSocket\r\n\
+         X-CVCap-WebSocket: 1\r\n\
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Cross-Origin-Embedder-Policy: require-corp\r\n\
          Cross-Origin-Resource-Policy: cross-origin\r\n\
@@ -296,7 +326,9 @@ mod tests {
         };
         let partial = get("rAnGe: bytes=2-4\r\n");
         assert!(partial.starts_with("HTTP/1.1 206 "));
-        assert!(partial.contains("Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n"));
+        assert!(partial.contains(
+            "Access-Control-Expose-Headers: Accept-Ranges, Content-Range, X-CVCap-WebSocket\r\n"
+        ));
         assert!(partial.contains("Cross-Origin-Opener-Policy: same-origin\r\n"));
         assert!(partial.contains("Cross-Origin-Embedder-Policy: require-corp\r\n"));
         assert!(partial.contains("Cross-Origin-Resource-Policy: cross-origin\r\n"));

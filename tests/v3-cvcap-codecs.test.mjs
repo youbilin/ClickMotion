@@ -42,7 +42,9 @@ test('Rust automatic and forced FFV1 preserve irregular capture times in Node an
           const expected = Buffer.alloc(128 * 128 * 4, Buffer.from([v, 255 - v, 128, v + 1]));
           if (i === 13) expected[0] = 99;
           assert.equal(Buffer.compare((await reader.getFrameAt(ms)).data, expected), 0, 'Node frame ' + i);
-          assert.equal(Buffer.compare((await stage.getFrameAt(ms)).data, expected), 0, 'Stage frame ' + i);
+          const frame = await stage.getFrameAt(ms);
+          assert.equal(frame.frameIndex, i);
+          assert.equal(Buffer.compare(frame.data, expected), 0, 'Stage frame ' + i);
         }
         await stage.close();
       } finally {

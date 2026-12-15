@@ -635,11 +635,11 @@ for (const codec of ['qoi', 'lz4', 'zpng']) {
   });
 }
 
-function makeRust4kPackage(t) {
+function makeRust4kPackage(t, codec = 'zpng') {
   const pkg = mkdtempSync(join(tmpdir(), 'cvcap-zpng-4k-'));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));
   const result = runCargo('run', 'packages/cvcap/rust/Cargo.toml',
-    ['--locked', '--bin', 'cvcap_cli', '--', 'generate', pkg, 'cvf-tile-zpng', '--4k'], { stdio: 'pipe' });
+    ['--locked', '--bin', 'cvcap_cli', '--', 'generate', pkg, 'cvf-tile-' + codec, '--4k'], { stdio: 'pipe' });
   assert.equal(result.status, 0, result.stderr?.toString());
   return pkg;
 }
@@ -654,8 +654,9 @@ function paintRust4kFrame(rgba, f) {
   return rgba;
 }
 
-test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in Node and WASM', async (t) => {
-  const pkg = makeRust4kPackage(t);
+for (const codec of ['zpng', 'lz4']) {
+test(`V3 4K Rust ${codec.toUpperCase()} keyframes and bottom-edge deltas match original RGBA in Node and WASM`, async (t) => {
+  const pkg = makeRust4kPackage(t, codec);
   const reference = await openCvcap(pkg, { cacheFrames: 4 });
   t.after(() => reference.close());
   const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
@@ -677,6 +678,7 @@ test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in No
   }
   assert.equal(worker.backend, 'rust-wasm');
 });
+}
 
 test('V3 4K WASM seek keeps independent snapshots with an eight-frame browser cache', async (t) => {
   const pkg = mkdtempSync(join(tmpdir(), 'cvcap-4k-'));

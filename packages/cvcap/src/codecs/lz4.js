@@ -109,8 +109,27 @@ export function decodeLz4(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const width = view.getUint16(0, true); const height = view.getUint16(2, true);
   if (!width || !height) throw new Error('Invalid LZ4 dimensions');
-  if (bytes[4] !== 0) throw new Error('Unsupported LZ4 flags');
+  if (bytes[4] !== 0 && bytes[4] !== 2) throw new Error('Unsupported LZ4 flags');
   if (readU32(bytes, 8) !== width * height * 4) throw new Error('LZ4 RGBA length mismatch');
+  if (bytes[4] === 2) {
+    const length = width * height * 4;
+    if (length > MAX_DECODE_BYTES) throw new Error('LZ4 decoded size exceeds limit');
+    const rgba = new Uint8Array(length);
+    const part = 1024 * 1024;
+    let pos = 12;
+    for (let start = 0; start < length; start += part) {
+      if (bytes.length - pos < 8) throw new Error('Truncated LZ4 block');
+      const size = readU32(bytes, pos);
+      pos += 4;
+      if (size <= 4 || size > bytes.length - pos || readU32(bytes, pos) !== Math.min(part, length - start)) {
+        throw new Error('Invalid LZ4 block size');
+      }
+      rgba.set(decompressLz4Block(bytes.subarray(pos, pos + size)), start);
+      pos += size;
+    }
+    if (pos !== bytes.length) throw new Error('Unexpected trailing LZ4 data');
+    return { rgba, width, height };
+  }
   const rgba = decompressLz4Block(bytes.subarray(8));
   return { rgba, width, height };
 }

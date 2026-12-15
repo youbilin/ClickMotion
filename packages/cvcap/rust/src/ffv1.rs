@@ -259,7 +259,17 @@ impl Decoder {
             // time of this picture, not the potentially much later capture time.
             let ms = (index * 1000 + u64::from(fps) / 2) / u64::from(fps.max(1));
             let child = command(&binary())
-                .args(["-ss", &format!("{}.{:03}", ms / 1000, ms % 1000), "-i"])
+                // GOP=1. Prefer splitting this picture across cores to decoding
+                // an entire window of future frames before returning a seek.
+                .args([
+                    "-thread_type",
+                    "slice",
+                    "-threads",
+                    "16",
+                    "-ss",
+                    &format!("{}.{:03}", ms / 1000, ms % 1000),
+                    "-i",
+                ])
                 .arg(path)
                 .args([
                     "-an",
@@ -267,6 +277,8 @@ impl Decoder {
                     &format!("scale={w}:{h}"),
                     "-fps_mode",
                     "passthrough",
+                    "-threads",
+                    "1",
                     "-pix_fmt",
                     "rgba",
                     "-f",

@@ -415,6 +415,33 @@ mod tests {
     }
 
     #[test]
+    fn streamed_deltas_reuse_pixels_but_keep_distinct_gpu_identities() {
+        let dir = make_temp_dir("streaming");
+        let mut writer = CvcapWriter::create(&dir, CvcapWriterConfig {
+            width: 2048, height: 1024, tile_size: 128, encoding: TileEncoding::Zpng, ..Default::default()
+        }).unwrap();
+        let mut rgba = vec![0;2048*1024*4];
+        for i in 0..5 {
+            rgba[0] = i as u8;
+            writer.write_frame_rgba(i*100,&rgba).unwrap();
+        }
+        writer.finish(Some(500),false).unwrap();
+        let mut reader = CvcapReader::open(&dir,4).unwrap();
+        let first = reader.get_frame_update_at(100).unwrap();
+        let ptr = first.rgba().as_ptr();
+        let id = std::sync::Arc::downgrade(first.rgba());
+        drop(first);
+        let second = reader.get_frame_update_at(200).unwrap();
+        assert_eq!(ptr,second.rgba().as_ptr());
+        assert_eq!(second.dirty_since(&id).unwrap().len(),1);
+        assert_eq!(reader.get_frame_update_at(300).unwrap().rgba()[0],3);
+        assert_eq!(second.rgba()[0],2);
+        assert_eq!(reader.get_frame_update_at(100).unwrap().rgba()[0],1);
+        drop(reader);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cold_seek_keeps_last_tile_and_checks_covered_payloads() {
         for encoding in [TileEncoding::Zpng, TileEncoding::Lz4] {
             let dir = make_temp_dir("cold-deltas");

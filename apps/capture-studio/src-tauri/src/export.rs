@@ -1437,16 +1437,22 @@ mod tests {
     #[test]
     #[ignore = "Opt-in 4K60 wall-clock benchmark; requires FFmpeg and a physical GPU"]
     fn benchmark_4k60_export() {
-        run_4k60_export(false);
+        run_4k60_export(false, false);
     }
 
     #[test]
     #[ignore = "Opt-in changing 4K60 screen and hardware upload benchmark"]
     fn benchmark_dynamic_4k60_export() {
-        run_4k60_export(true);
+        run_4k60_export(true, false);
     }
 
-    fn run_4k60_export(dynamic: bool) {
+    #[test]
+    #[ignore = "4K FFV1 switching, decode and complete MP4 output"]
+    fn benchmark_mixed_4k60_export() {
+        run_4k60_export(true, true);
+    }
+
+    fn run_4k60_export(dynamic: bool, mixed: bool) {
         let root = tempfile::tempdir().unwrap();
         let pkg = root.path().join("sample.cvcap");
         let mut writer = CvcapWriter::create(
@@ -1476,8 +1482,28 @@ mod tests {
                 255,
             ]);
         }
+        if mixed {
+            writer
+                .enable_ffv1(resolve_ffmpeg_binary().unwrap(), false)
+                .unwrap();
+        }
         writer.write_frame_rgba(0, &frame).unwrap();
-        if dynamic {
+        if mixed {
+            let mut inverted = frame.clone();
+            for pixel in inverted.chunks_exact_mut(4) {
+                pixel[1] = 255 - pixel[1];
+            }
+            // Two separate high-motion bursts with skipped frames between.
+            for index in 1..60 {
+                let other = matches!(index, 1..=16 | 31..=48) && index % 2 == 1;
+                writer
+                    .write_frame_rgba(
+                        (index * 1000 + 30) / 60,
+                        if other { &inverted } else { &frame },
+                    )
+                    .unwrap();
+            }
+        } else if dynamic {
             let area = cvcap::DirtyRect {
                 x: 1536,
                 y: 896,
@@ -1530,6 +1556,17 @@ mod tests {
             focus_points: vec![],
         });
         writer.finish(Some(1000), false).unwrap();
+        if mixed {
+            let mut reader = CvcapReader::open(&pkg, 4).unwrap();
+            assert_eq!(reader.manifest.video.encoding, "mkv-ffv1");
+            let start = std::time::Instant::now();
+            for i in [59, 9, 8, 0, 16, 33, 40, 47, 17] {
+                let raw = reader.get_frame_shared_at((i * 1000 + 30) / 60).unwrap();
+                let other = matches!(i, 1..=16 | 31..=48) && i % 2 == 1;
+                assert_eq!(raw[1], if other { 255 } else { 0 });
+            }
+            eprintln!("4K mixed 9 jumps: {:?}", start.elapsed());
+        }
         let output = root.path().join("out.mp4");
         let start = std::time::Instant::now();
         export_cvcap_to_mp4(

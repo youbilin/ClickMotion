@@ -317,6 +317,26 @@ fn check_filter(mode: u8) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate_rows(bytes: &[u8]) -> Result<(), String> {
+    // Hidden tiles still need full validation. Reuse a bounded scratch buffer
+    // on each worker instead of allocating for every intermediate scroll frame.
+    if bytes.len() >= 8 && bytes[6..8] == [0, 0] {
+        let width = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        let height = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+        if (1..=256).contains(&width) && (1..=256).contains(&height) {
+            thread_local! {
+                static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+            }
+            return SCRATCH.with_borrow_mut(|buf| {
+                let stride = width * 4 + 1;
+                buf.resize(stride * height, 0);
+                let size = zstd::bulk::decompress_to_buffer(&bytes[8..], &mut buf[..])
+                    .map_err(|e| format!("ZPNG zstd decode failed: {e}"))?;
+                if size != buf.len() { return Err("ZPNG filtered payload length mismatch".into()); }
+                for row in buf.chunks_exact(stride) { check_filter(row[0])?; }
+                Ok(())
+            });
+        }
+    }
     let (filtered, width, _) = inflate_rows(bytes)?;
     for row in filtered.chunks_exact(width as usize * 4 + 1) {
         check_filter(row[0])?;

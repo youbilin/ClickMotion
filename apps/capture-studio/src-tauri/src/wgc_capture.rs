@@ -134,14 +134,17 @@ mod win_impl {
                 .Size()
                 .map_err(|e| format!("WGC item size failed: {e}"))?;
             let bounds = PhysicalRect {
-                x: crop_origin.0, y: crop_origin.1,
-                width: item_size.Width, height: item_size.Height,
+                x: crop_origin.0,
+                y: crop_origin.1,
+                width: item_size.Width,
+                height: item_size.Height,
             };
             if !bounds.is_capturable() {
                 return Err("Invalid WGC surface dimensions".to_string());
             }
             if let Some(r) = crop_rect {
-                if !r.is_capturable() || !bounds.contains_point(r.x, r.y)
+                if !r.is_capturable()
+                    || !bounds.contains_point(r.x, r.y)
                     || !bounds.contains_point(r.x + r.width - 1, r.y + r.height - 1)
                 {
                     return Err("WGC region extends beyond a single display".into());
@@ -179,6 +182,7 @@ mod win_impl {
             let ctx_clone = context.clone();
             let latest_clone = Arc::clone(&latest);
             let closed_clone = Arc::clone(&closed);
+            let staging = Mutex::new(None);
 
             let handler = TypedEventHandler::<
                 Direct3D11CaptureFramePool,
@@ -198,7 +202,8 @@ mod win_impl {
                             .cast::<IDirect3DDxgiInterfaceAccess>()
                             .ok()?;
                         let tex = unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()?;
-                        read_texture_bgra(&dev_clone, &ctx_clone, &tex).ok()
+                        let mut staging = staging.lock().ok()?;
+                        read_texture_bgra(&dev_clone, &ctx_clone, &tex, &mut staging).ok()
                     })();
                     if let Ok(mut guard) = latest_clone.lock() {
                         // A lost surface, resize or backend change breaks the metadata chain.
@@ -295,6 +300,18 @@ mod win_impl {
             dst_w: u32,
             dst_h: u32,
         ) -> Option<(Vec<u8>, Option<Vec<DirtyRect>>)> {
+            let mut rgba = Vec::new();
+            let dirty = self.update_rgba_scaled(dst_w, dst_h, &mut rgba)?;
+            Some((rgba, dirty))
+        }
+
+        /// The recorder passes the last complete image for this session.
+        pub fn update_rgba_scaled(
+            &self,
+            dst_w: u32,
+            dst_h: u32,
+            rgba: &mut Vec<u8>,
+        ) -> Option<Option<Vec<DirtyRect>>> {
             let mut guard = self.latest.lock().ok()?;
             let (bgra, src_w, src_h, dirty_pending) = guard.as_mut()?;
             let dirty = if self.dirty_regions_enabled {
@@ -309,13 +326,23 @@ mod win_impl {
                 let cy = (r.y - self.crop_origin.1).max(0) as u32;
                 (cx, cy, r.width.max(1) as u32, r.height.max(1) as u32)
             });
-            let rgba = bgra_to_rgba_crop_scale(bgra, *src_w, *src_h, crop, dst_w, dst_h);
-            let dirty = dirty.as_ref().map(|regions| {
-                capture_capabilities::scale_dirty_regions(
-                    regions, *src_w, *src_h, crop, dst_w, dst_h,
-                )
-            });
-            Some((rgba, dirty))
+            let dirty = dirty
+                .as_ref()
+                .filter(|_| rgba.len() == dst_w as usize * dst_h as usize * 4)
+                .map(|regions| {
+                    capture_capabilities::scale_dirty_regions(
+                        regions, *src_w, *src_h, crop, dst_w, dst_h,
+                    )
+                });
+            update_bgra(
+                bgra,
+                (*src_w, *src_h),
+                crop,
+                (dst_w, dst_h),
+                dirty.as_deref(),
+                rgba,
+            );
+            Some(dirty)
         }
     }
 
@@ -354,6 +381,7 @@ mod win_impl {
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
+        cached: &mut Option<ID3D11Texture2D>,
     ) -> Result<(Vec<u8>, u32, u32), String> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
@@ -368,19 +396,26 @@ mod win_impl {
         staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         staging_desc.MiscFlags = 0;
 
-        let mut staging: Option<ID3D11Texture2D> = None;
-        unsafe {
-            device
-                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-                .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
+        if !cached.as_ref().is_some_and(|tex| {
+            let mut previous = D3D11_TEXTURE2D_DESC::default();
+            unsafe { tex.GetDesc(&mut previous) };
+            previous == staging_desc
+        }) {
+            let mut staging = None;
+            unsafe {
+                device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                    .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
+            }
+            *cached = staging;
         }
-        let staging = staging.ok_or_else(|| "Staging texture missing".to_string())?;
-        unsafe { context.CopyResource(&staging, texture) };
+        let staging = cached.as_ref().ok_or_else(|| "Staging texture missing".to_string())?;
+        unsafe { context.CopyResource(staging, texture) };
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Map staging texture failed: {e}"))?;
         }
         let row_bytes = (w as usize) * 4;
@@ -392,7 +427,7 @@ mod win_impl {
                 let src_row = std::slice::from_raw_parts(src_ptr.add(y * pitch), row_bytes);
                 out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src_row);
             }
-            context.Unmap(&staging, 0);
+            context.Unmap(staging, 0);
         }
         Ok((out, w, h))
     }
@@ -411,6 +446,14 @@ pub struct WgcSession;
 
 #[cfg(not(target_os = "windows"))]
 impl WgcSession {
+    pub fn update_rgba_scaled(
+        &self,
+        _dst_w: u32,
+        _dst_h: u32,
+        _rgba: &mut Vec<u8>,
+    ) -> Option<Option<Vec<DirtyRect>>> {
+        None
+    }
     pub fn dirty_regions_enabled(&self) -> bool {
         false
     }
@@ -439,11 +482,37 @@ pub fn bgra_to_rgba_crop_scale(
     dst_w: u32,
     dst_h: u32,
 ) -> Vec<u8> {
+    let mut out = Vec::new();
+    update_bgra(bgra, (src_w, src_h), crop, (dst_w, dst_h), None, &mut out);
+    out
+}
+
+fn update_bgra(
+    bgra: &[u8],
+    (src_w, src_h): (u32, u32),
+    crop: Option<(u32, u32, u32, u32)>,
+    (dst_w, dst_h): (u32, u32),
+    dirty: Option<&[DirtyRect]>,
+    out: &mut Vec<u8>,
+) {
     let dst_w = dst_w.max(2) as usize;
     let dst_h = dst_h.max(2) as usize;
-    let mut out = vec![0u8; dst_w * dst_h * 4];
+    let full = [DirtyRect {
+        x: 0,
+        y: 0,
+        width: dst_w as u32,
+        height: dst_h as u32,
+    }];
+    let len = dst_w * dst_h * 4;
+    let regions = if out.len() == len {
+        dirty.unwrap_or(&full)
+    } else {
+        &full
+    };
+    out.resize(len, 0);
     if src_w == 0 || src_h == 0 || bgra.len() < (src_w as usize) * (src_h as usize) * 4 {
-        return out;
+        out.fill(0);
+        return;
     }
     let (cx, cy, cw, ch) = capture_capabilities::effective_crop(src_w, src_h, crop);
     let (cx, cy, cw, ch) = (
@@ -453,26 +522,68 @@ pub fn bgra_to_rgba_crop_scale(
         ch.max(1) as usize,
     );
     let sw = src_w as usize;
-    for dy in 0..dst_h {
-        let sy = cy + (dy * ch) / dst_h;
-        let dst_row = dy * dst_w * 4;
-        let src_row = sy * sw * 4;
-        for dx in 0..dst_w {
-            let sx = cx + (dx * cw) / dst_w;
-            let si = src_row + sx * 4;
-            let di = dst_row + dx * 4;
-            out[di] = bgra[si + 2];
-            out[di + 1] = bgra[si + 1];
-            out[di + 2] = bgra[si];
-            out[di + 3] = 255;
+    for rect in regions {
+        let left = rect.x as usize;
+        let right = rect.x.saturating_add(rect.width).min(dst_w as u32) as usize;
+        if left >= right {
+            continue;
+        }
+        let bottom = rect.y.saturating_add(rect.height).min(dst_h as u32) as usize;
+        for dy in rect.y as usize..bottom {
+            let sy = cy + (dy * ch) / dst_h;
+            let src = &bgra[(sy * sw + cx) * 4..];
+            let row = &mut out[(dy * dst_w + left) * 4..(dy * dst_w + right) * 4];
+            if cw == dst_w {
+                for (pixel, input) in row
+                    .chunks_exact_mut(4)
+                    .zip(src[left * 4..right * 4].chunks_exact(4))
+                {
+                    pixel.copy_from_slice(&[input[2], input[1], input[0], 255]);
+                }
+            } else {
+                for (i, pixel) in row.chunks_exact_mut(4).enumerate() {
+                    let s = ((left + i) * cw / dst_w) * 4;
+                    pixel.copy_from_slice(&[src[s + 2], src[s + 1], src[s], 255]);
+                }
+            }
         }
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_wgc_matches_full_crop_and_resize() {
+        for size in [(8, 6), (5, 4), (13, 9)] {
+            let mut src = [30, 20, 10, 0].repeat(10 * 8);
+            let crop = Some((1, 1, 8, 6));
+            let mut frame = bgra_to_rgba_crop_scale(&src, 10, 8, crop, size.0, size.1);
+            let region = DirtyRect {
+                x: 3,
+                y: 2,
+                width: 6,
+                height: 5,
+            };
+            for y in 2..7 {
+                src[(y * 10 + 3) * 4..(y * 10 + 9) * 4].fill(88);
+            }
+            let dirty =
+                capture_capabilities::scale_dirty_regions(&[region], 10, 8, crop, size.0, size.1);
+            let ptr = frame.as_ptr();
+            update_bgra(&src, (10, 8), crop, size, Some(&dirty), &mut frame);
+            assert_eq!(frame.as_ptr(), ptr);
+            assert_eq!(
+                frame,
+                bgra_to_rgba_crop_scale(&src, 10, 8, crop, size.0, size.1)
+            );
+            let original = frame.clone();
+            src.fill(0);
+            update_bgra(&src, (10, 8), crop, size, Some(&[]), &mut frame);
+            assert_eq!(frame, original);
+        }
+    }
 
     #[test]
     fn wgc_cursor_and_border_disabled_by_spec() {

@@ -110,10 +110,7 @@ impl VideoSource {
             }
         }
         if let Self::Wgc(wgc) = self {
-            let (pixels, regions) = wgc.latest_rgba_scaled_with_dirty(w, h)
-                .ok_or("WGC has no current frame")?;
-            *rgba = pixels;
-            return Ok(regions);
+            return wgc.update_rgba_scaled(w, h, rgba).ok_or_else(|| "WGC has no current frame".into());
         }
         let rect = target.live_rect();
         if !rect.is_valid() {

@@ -344,6 +344,18 @@ impl CvcapReader {
                 tiles: Vec::new(),
             });
         let independent_tiles = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));
+        // A streaming GPU consumer keeps only a Weak identity after upload.
+        // Release the LRU's redundant reference to the latest delta. make_mut
+        // then moves the Vec to a fresh Arc without copying 32 MiB. Retained
+        // snapshots and keyframes stay immutable and available for seeking.
+        if let Some((idx, base)) = &cached {
+            if track_changes && independent_tiles && *idx != kf_idx && base.len() >= 8 * 1024 * 1024
+                && self.cache.order.back() == Some(idx) && Arc::strong_count(base) == 2
+            {
+                self.cache.order.pop_back();
+                self.cache.map.remove(idx);
+            }
+        }
         let (start_idx, mut buf) = match cached {
             Some(base) => base,
             None => {
@@ -365,7 +377,11 @@ impl CvcapReader {
         let reverse = independent_tiles && depth > 1
             && !self.entries[start_idx + 1..render_idx].iter().any(|e| e.kind == FrameKind::Keyframe);
         let mut covered = reverse.then(HashSet::new);
-        let mut chunk = Vec::new();
+        // Coalesce scroll history before scheduling workers. Do not keep
+        // unbounded compressed history or wait for one dispatch per frame.
+        let mut chunks = Vec::new();
+        let mut bytes = 0;
+        let mut cells = 0;
         for step in 0..depth {
             let i = if reverse { render_idx - step } else { start_idx + 1 + step };
             let cur = self.entries[i];
@@ -377,17 +393,22 @@ impl CvcapReader {
                     self.cache.insert(i, Arc::clone(&buf));
                 }
                 FrameKind::DeltaTiles => {
+                    let mut chunk = Vec::new();
                     timed!(self, delta_read, self.read_chunk(cur, &mut chunk))?;
                     if chunk.len() < 8 || chunk[0] != FrameKind::DeltaTiles as u8 {
                         return Err(format!("Corrupt delta chunk at index {i}"));
                     }
-                    let frame = timed!(self, base_copy, Arc::make_mut(&mut buf));
-                    timed!(
-                        self,
-                        delta_apply,
-                        self.apply_delta(frame, &chunk, covered.as_mut(), &mut delta)
-                    )?;
+                    bytes += chunk.len();
+                    cells += u16::from_le_bytes([chunk[1],chunk[2]]) as usize;
+                    chunks.push(chunk);
                 }
+            }
+            if !chunks.is_empty() && (!reverse || step + 1 == depth || bytes >= 8*1024*1024 || cells >= 4096) {
+                let frame = timed!(self, base_copy, Arc::make_mut(&mut buf));
+                timed!(self, delta_apply, self.apply_delta(frame, &chunks, covered.as_mut(), &mut delta))?;
+                chunks.clear();
+                bytes = 0;
+                cells = 0;
             }
         }
 
@@ -398,28 +419,33 @@ impl CvcapReader {
     fn apply_delta(
         &self,
         frame: &mut [u8],
-        chunk: &[u8],
+        chunks: &[Vec<u8>],
         covered: Option<&mut HashSet<(u32, u32)>>,
         delta: &mut Option<FrameDelta>,
     ) -> Result<(), String> {
         let video = &self.manifest.video;
         let (width, height, size) = (video.width, video.height, video.tile_size.max(16));
-        let count = u16::from_le_bytes([chunk[1], chunk[2]]) as usize;
-        let len = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
-        let mut bytes = chunk[8..].get(..len).ok_or("Corrupt delta length")?;
-        let mut tiles = Vec::with_capacity(count.min(bytes.len() / 8));
-        for _ in 0..count {
-            let header = bytes.get(..8).ok_or("Corrupt delta tile header")?;
-            let col = u16::from_le_bytes([header[0], header[1]]) as u32;
-            let row = u16::from_le_bytes([header[2], header[3]]) as u32;
-            let n = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-            bytes = &bytes[8..];
-            let data = bytes.get(..n).ok_or("Corrupt delta tile payload")?;
-            bytes = &bytes[n..];
-            if col >= width.div_ceil(size) || row >= height.div_ceil(size) {
-                return Err("Delta tile outside frame".into());
+        let mut tiles = Vec::new();
+        // Reverse batches arrive newest first. Mark the winner from the end
+        // of chronological order, including duplicate cells within a frame.
+        for chunk in chunks.iter().rev() {
+            let count = u16::from_le_bytes([chunk[1], chunk[2]]) as usize;
+            let len = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
+            let mut bytes = chunk[8..].get(..len).ok_or("Corrupt delta length")?;
+            tiles.reserve(count.min(bytes.len() / 8));
+            for _ in 0..count {
+                let header = bytes.get(..8).ok_or("Corrupt delta tile header")?;
+                let col = u16::from_le_bytes([header[0], header[1]]) as u32;
+                let row = u16::from_le_bytes([header[2], header[3]]) as u32;
+                let n = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+                bytes = &bytes[8..];
+                let data = bytes.get(..n).ok_or("Corrupt delta tile payload")?;
+                bytes = &bytes[n..];
+                if col >= width.div_ceil(size) || row >= height.div_ceil(size) {
+                    return Err("Delta tile outside frame".into());
+                }
+                tiles.push((col * size, row * size, data, true));
             }
-            tiles.push((col * size, row * size, data, true));
         }
 
         if let Some(cells) = covered {
@@ -468,6 +494,24 @@ impl CvcapReader {
             }
             Ok(visible.then_some((rgba, x, y, w, h)))
         };
+        let count = tiles.len();
+        if fixed_header && count >= 32 && size <= 256 {
+            // Workers own disjoint full-width bands. Decode and copy each tile
+            // immediately, so no extra frame-sized batch allocation is needed.
+            let mut bands = vec![Vec::new(); height.div_ceil(size) as usize];
+            for tile in tiles {
+                bands[(tile.1 / size) as usize].push(tile);
+            }
+            return frame.par_chunks_mut(width as usize * size as usize * 4)
+                .zip(bands).try_for_each(|(band, cells)| -> Result<(), String> {
+                    for cell in cells {
+                        if let Some((rgba, x, _, w, h)) = decode(&cell)? {
+                            blit_tile_rgba(band, width, &rgba, x, 0, w, h);
+                        }
+                    }
+                    Ok(())
+                });
+        }
         // At most 8 MiB of decoded RGBA per parallel batch. Preserve wire order
         // when applying results, including duplicate tiles in older packages.
         let batch = if fixed_header && size <= 256 && count >= 8 {

@@ -5,7 +5,7 @@ import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import { CvcapWorkerTransportError, createCvcapDecodeWorker } from './decode-worker-client.js';
 import { defaultEditRecipe, normalizeEditRecipe, validateManifest } from './schema.js';
-import { codecIdFromEncoding, decodeCvfHeader, decodeIndexRecords } from './tile-diff.js';
+import { codecIdFromEncoding, decodeCvfHeader, decodeIndexRecords, findFrameIndexAt } from './tile-diff.js';
 
 function parseJsonLines(text) {
   if (!text || !text.trim()) return [];
@@ -60,6 +60,7 @@ function createBrowserReader(manifest, stream, {
 }) {
   const idxBytes = toUint8Array(framesIdx);
   const native = manifest.video.encoding === 'mkv-ffv1';
+  const nativeFrames = native ? decodeIndexRecords(idxBytes) : [];
   const codec = native ? null : codecIdFromEncoding(decodeCvfHeader(stream.header).encoding);
 
   const cursorSamples = parseJsonLines(typeof cursorJsonl === 'string' ? cursorJsonl : new TextDecoder().decode(cursorJsonl))
@@ -98,12 +99,15 @@ function createBrowserReader(manifest, stream, {
   async function readFrame(timeMs, baseFrameIndex) {
     if (closed) throw new Error('CvcapReader is closed.');
     if (native) {
-      const { width, height } = manifest.video;
-      const tMs = Math.max(0, Math.round(Number(timeMs) || 0));
-      const data = toUint8Array(await readNativeFrame(tMs));
+      const { width, height, frameCount, nominalFps } = manifest.video;
+      const requestedMs = Math.max(0, Math.round(Number(timeMs) || 0));
+      const frameIndex = nativeFrames.length ? findFrameIndexAt(nativeFrames, requestedMs)
+        : Math.min(frameCount - 1, Math.floor((requestedMs * nominalFps + 500) / 1000));
+      const tMs = nativeFrames[frameIndex]?.tMs ?? Math.round(frameIndex * 1000 / nominalFps);
+      const data = toUint8Array(await readNativeFrame(requestedMs));
       if (closed || data.byteLength !== frameBytes) throw new Error('Invalid native FFV1 response');
       return {
-        width, height, data, tMs, requestedMs: timeMs, frameIndex: tMs,
+        width, height, data, tMs, requestedMs, frameIndex,
         regions: [{ x: 0, y: 0, w: width, h: height, offset: 0 }], release() {},
       };
     }
@@ -212,7 +216,10 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     && socketEndpoint(root, manifest.tracks);
 
   async function openVideo() {
-    if (manifest.video.encoding === 'mkv-ffv1') return { stream: {} };
+    if (manifest.video.encoding === 'mkv-ffv1') {
+      const framesIdx = manifest.tracks.framesIndex ? await fetchBytes(manifest.tracks.framesIndex) : null;
+      return { stream: {}, framesIdx };
+    }
     if (endpoint && (options.webSocketFactory || typeof WebSocket === 'function')) {
       try {
         return await socketSource(endpoint, streamUrl, fetchImpl, options.webSocketFactory);

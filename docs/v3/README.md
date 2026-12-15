@@ -15,7 +15,7 @@
 | [CLICKMOTION_V3_SPEC.md](./CLICKMOTION_V3_SPEC.md) | AI 编排 / 渲染引擎 / MCP / 音频开发者 | 物理核并发 + 片段哈希缓存 + CDP `beginFrame` `FrameDriver`、ELK 超图布局 + DOM AABB 门禁、7 原语与 `@shikijs/magic-move`、TTS/对齐与 LUFS 母带 |
 | [DELIVERY_TESTING_AND_COMPLIANCE.md](./DELIVERY_TESTING_AND_COMPLIANCE.md) | 构建发布 / QA / 法务合规工程师 | 许可证边界、`serversideup/ffmpeg-lgpl-builds` 侧载与 `libopenh264` / Media Foundation、SignPath → Azure Artifact Signing、V3 回归测试矩阵与渐进回滚 |
 | [ClickCapture M1 开发与验证记录](./CLICKCAPTURE_M1_PROGRESS.md) | 桌面端 / QA | Windows 摄像头分轨与画中画、DX12 与 D3D11 共享纹理、Media Foundation 硬件 MP4 导出、4K60 局部上传与异步回读、逐帧校验与失败回退、离线转写、安装包与签名 |
-| [CVCap M2 开发与验证记录](./CVCAP_M2_PROGRESS.md) | 协议层 / Rust / Node / Browser | ZPNG、LZ4、QOI 与 WebP-m1 实测，FFV1 逐帧验证，WGC 与 DXGI 移动矩形，浏览器 Worker 和 WebSocket 按需读取 |
+| [CVCap M2 开发与验证记录](./CVCAP_M2_PROGRESS.md) | 协议层 / Rust / Node / Browser | ZPNG 滚动寻帧、并行 LZ4、FFV1 高动态自动切换与逐帧验证、WGC 增量转换、DXGI 移动矩形、浏览器 Worker 和 WebSocket 按需读取 |
 | [ClickMotion M2 开发与验证记录](./CLICKMOTION_M2_PROGRESS.md) | 渲染引擎 / QA | 动态 4K 瓦片与七原语基准、CC0 转场选音、母带复用、内存与并发调度、色彩范围、CDP 帧序复现与缓存校验、暗色颗粒与光晕、共享元素 FLIP、百炼、自部署 Qwen、通用配音网关、Paraformer 与 WhisperX 对齐 |
 | [ClickMotion V3 编排技能](../../skills/clickmotion-v3/SKILL.md) | 视频制作 / Agent | 六工具流程、七原语示例、配音与对齐选型、几何报错修复和导出检查 |
 

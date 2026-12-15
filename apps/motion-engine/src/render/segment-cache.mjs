@@ -80,7 +80,7 @@ export async function planSegments(timeline, dir, params, signal) {
       if (!root) throw new Error('Unbound .cvcap mount: ' + props.cvcapUrl);
       const manifest = path.resolve(root, 'manifest.json');
       const { tracks } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-      const files = [tracks.framesIndex, tracks.screenStream, tracks.cursor, tracks.events, tracks.edit || 'edit.json'];
+      const files = [tracks.framesIndex, tracks.screenStream, tracks.screenMkv, tracks.cursor, tracks.events, tracks.edit || 'edit.json'];
       const hashes = [await digest(manifest)];
       for (const rel of files.filter(Boolean)) {
         const file = path.resolve(root, rel);

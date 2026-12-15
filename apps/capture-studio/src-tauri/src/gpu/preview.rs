@@ -110,7 +110,9 @@ pub async fn capture_read_ffv1_frame(package_dir: PathBuf, ms: u32) -> Result<Re
             return Err("Expected an FFV1 package".into());
         }
         reader.get_frame_at(ms).map(Response::new)
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -134,6 +136,79 @@ pub async fn capture_close_preview(
 mod tests {
     use super::*;
     use cvcap::{CvcapWriter, CvcapWriterConfig, TileEncoding};
+
+    #[test]
+    #[ignore = "4K source, native GPU preview and readback"]
+    fn preview_4k60_updates_and_reverse_seeks() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("preview.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 3840,
+                height: 2160,
+                nominal_fps: 60,
+                encoding: TileEncoding::Zpng,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut rgba = [0, 0, 0, 255u8].repeat(3840 * 2160);
+        let rect = cvcap::DirtyRect {
+            x: 1792,
+            y: 1024,
+            width: 256,
+            height: 128,
+        };
+        let stamp = |i: u32| (i * 1000 + 30) / 60;
+        for i in 0..60 {
+            for row in rect.y..rect.y + rect.height {
+                let start = (row * 3840 + rect.x) as usize * 4;
+                for p in rgba[start..start + 1024].chunks_exact_mut(4) {
+                    p[..3].fill((i * 4) as u8);
+                }
+            }
+            writer
+                .write_frame_rgba_with_dirty_regions(stamp(i), &rgba, Some(&[rect]))
+                .unwrap();
+        }
+        writer.finish(Some(1000), false).unwrap();
+        let mut preview = Session::new(dir, dimensions("16:9")).unwrap();
+        let edit = EditRecipe::default();
+        let mut pose = Pose {
+            fx: 0.5,
+            fy: 0.5,
+            scale: 1.0,
+            cursor: preview.reader.get_cursor_at(0),
+            press: 1.0,
+            tilt: 0.0,
+        };
+        pose.cursor.visible = false;
+        let mut render = |i| {
+            let frame = preview.frame(&edit, stamp(i) as u64, &pose, &pose).unwrap();
+            assert_eq!(frame.len(), 1280 * 720 * 4);
+            assert!(
+                frame[(360 * 1280 + 640) * 4].abs_diff((i * 4) as u8) <= 1,
+                "frame {i}"
+            );
+        };
+        render(0);
+        let mut durations = Vec::new();
+        for i in 1..60 {
+            let start = std::time::Instant::now();
+            render(i);
+            durations.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        durations.sort_by(f64::total_cmp);
+        eprintln!(
+            "4K -> 720p native preview, 59 frames, mean={:.2} ms, p95={:.2} ms",
+            durations.iter().sum::<f64>() / 59.,
+            durations[56]
+        );
+        for i in [3, 44, 2, 59, 0, 33, 17, 45, 21, 58] {
+            render(i);
+        }
+    }
 
     #[test]
     fn preview_seeks_and_applies_unsaved_edits() {

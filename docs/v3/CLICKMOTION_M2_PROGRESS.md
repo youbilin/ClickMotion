@@ -1,5 +1,11 @@
 # ClickMotion M2-2 开发与验证记录
 
+## 2026-12-15 分镜色彩范围修复
+
+七原语预检时，本机 FFmpeg N-118316 将 JPEG 取帧的 H.264 输出标为 `yuvj420p / pc / bt470bg`，单独指定 `-pix_fmt yuv420p` 仍保留全范围。PNG 与 JPEG 分镜流复制拼接时可能出现亮度跳变。编码前现将两种输入统一转换到有限范围 BT.709 矩阵，显式设置输出标记，编码配置文件也纳入分镜缓存指纹。首次运行将重建旧缓存，之后恢复增量复用。
+
+`tests/v3-segment-cache.test.mjs` 混用 PNG 与 JPEG 取帧，逐个检查缓存片段的像素格式、范围、矩阵，并解码首帧检查暗色背景亮度，避免只改标签而未转换像素。测试使用软件 H.264，硬件编码器共用相同参数，需按设备分别验收。
+
 ## V3 编排技能
 
 [主指南](../../skills/clickmotion-v3/SKILL.md) 按任务选择六个工具，涵盖证据、五段论证、几何检查与导出排错。[七原语示例](../../skills/clickmotion-v3/references/primitives.md) 包含 ELK、共享节点到代码词元的桥接、基准图和时序泳道。[配音与音频](../../skills/clickmotion-v3/references/voice-and-audio.md) 覆盖百炼、自部署 Qwen、通用接口、整段录音、词级对齐及母带设置。

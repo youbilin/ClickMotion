@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { composeTimeline, renderMaster } from '../apps/motion-engine/src/render/master-renderer.mjs';
 import { CdpBeginFrameDriver, FrameDriverError } from '../apps/motion-engine/src/render/frame-driver.mjs';
 import { frameRanges, physicalCpuCount, planSegments } from '../apps/motion-engine/src/render/segment-cache.mjs';
-import { probeMedia } from '../apps/motion-engine/src/render/media.mjs';
+import { defaultFfmpegBinary, probeMedia, runMediaCommand } from '../apps/motion-engine/src/render/media.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'motion cache-'));
@@ -72,6 +72,18 @@ test('independent renders preserve frame boundaries, reuse intact shots and prod
   assert.ok((await planSegments(timeline, cache, params)).every((j) => j.hit));
   const files = fs.readdirSync(cache);
   assert.ok(files.every((name) => /^[a-f0-9]{64}\.mp4(\.sha256)?$/.test(name)));
+  // Inspect the individual PNG and JPEG shots too. Concat may expose only
+  // the first segment's color metadata when probing the final container.
+  for (const { file } of await planSegments(timeline, cache, params)) {
+    const [video] = (await probeMedia(file)).streams;
+    assert.deepEqual([video.pix_fmt, video.color_range, video.color_space], ['yuv420p', 'tv', 'bt709']);
+    // The corner of the obsidian backdrop (#090b10) is ~25 in limited
+    // range. Simply changing metadata would leave JPEG's luma near 11.
+    const { stdout } = await runMediaCommand(defaultFfmpegBinary(), [
+      '-v', 'error', '-i', file, '-frames:v', '1', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1',
+    ]);
+    assert.ok(Math.abs(stdout[0] - 25) <= 4, 'Unexpected black level ' + stdout[0]);
+  }
   for (const name of files.filter((n) => n.endsWith('.mp4'))) fs.truncateSync(path.join(cache, name), 10);
   assert.ok((await planSegments(timeline, cache, params)).every((j) => !j.hit));
 });

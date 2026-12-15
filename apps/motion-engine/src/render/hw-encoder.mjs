@@ -69,19 +69,21 @@ export function resolveEncoder({
 export function videoCodecArgs(encoder = 'libx264', { crf = 18, preset = 'medium', fps = 60 } = {}) {
   const safeFps = Math.max(1, Math.round(Number(fps) || 60));
   const keyint = String(safeFps * 2);
+  // JPEG screenshots are full-range YCbCr, PNG screenshots are RGB. Convert
+  // both before encoding so concatenation never changes range or matrix.
+  const output = [
+    '-g', keyint, '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+  ];
 
   if (SUPPORTED.includes(encoder)) {
-    const args = ['-c:v', encoder, ...encoderOptions(encoder, crf)];
-    args.push('-g', keyint, '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
-    return args;
+    return ['-c:v', encoder, ...encoderOptions(encoder, crf), ...output];
   }
 
   return [
     '-c:v', 'libx264',
     '-preset', preset,
     '-crf', String(crf),
-    '-g', keyint,
-    '-pix_fmt', 'yuv420p',
-    '-movflags', '+faststart',
+    ...output,
   ];
 }

@@ -51,6 +51,34 @@ node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- benchm
 Remove-Item Env:CLICKCAPTURE_COMPOSITOR
 ```
 
+### MP4 与 GIF 的双缓冲回读
+
+导出默认使用两个 GPU 回读缓冲区。合成线程按时间轴解码并提交下一帧，写入线程按提交顺序等待对应帧完成映射，再把像素交给 FFmpeg。写完并解除映射后才能复用该缓冲区。两个缓冲区都占用时，合成线程等待，片尾则先排空队列再关闭管道。3840 × 2160 RGBA 每个缓冲区占 31.64 MiB，双缓冲共 63.28 MiB，未计入纹理、解码缓存和驱动开销。工作台预览、单帧导出和第二个缓冲区分配失败时使用单缓冲。
+
+GPU 提交或映射失败后，以写入线程确认的完整帧数定位第一张未写入的帧。CPU 从该帧重新采样屏幕、运镜、摄像头和字幕，继续写入同一管道。源素材解码失败或 FFmpeg 写入失败会终止导出，避免已写入半帧时重试造成后续画面错位。
+
+在 Windows GNU 调试构建、RTX 4060 Laptop GPU、Vulkan 和随包 FFmpeg 上，沿用 1 秒 4K60 合成工程。静态底图使用 QOI，局部滚动使用 ZPNG，两者都有移动光标和缩放。每种素材按同步、双缓冲、双缓冲、同步、同步、双缓冲的顺序串行导出 MP4。计时包含编码器探测与 FFmpeg 收尾，排除样本生成、FFprobe 与解码校验。
+
+| 素材 | 同步三次耗时（秒） | 双缓冲三次耗时（秒） | 中位数变化（秒） | 耗时降幅 |
+| --- | --- | --- | --- | ---: |
+| 静态底图 | 2.8365 / 2.7648 / 2.7185 | 2.6855 / 2.6743 / 2.6944 | 2.7648 → 2.6855 | 2.87% |
+| 局部滚动 | 3.1738 / 3.7395 / 3.4805 | 2.7898 / 2.8296 / 2.8648 | 3.4805 → 2.8296 | 18.70% |
+
+12 份成片均由 FFprobe 确认尺寸及 60 帧。FFmpeg 按 YUV420P 解码，每帧检查时间戳，按顺序拼接 `framemd5` 校验值后计算 SHA-256。同一素材的六次结果一致。短片耗时会受系统负载影响，尚未测量真实全屏动态长片。两条路径均需回读整帧，D3D11 共享纹理直连硬件编码器仍待实现。
+
+回归测试强制让第二帧先提交、第一帧后写完，核对队列深度、257 帧顺序和尾帧排空。另模拟首帧、中间帧及尾帧提交或映射失败、写入一帧半后断管，以及写入和提交同时失败。321 × 180 的带行尾填充样本在同一 GPU 上逐字节比较两条路径的 5 帧 RGBA，覆盖摄像头换帧、字幕变化和实色遮罩生效与到期。
+
+使用 `CLICKCAPTURE_GPU_READBACK=sync` 可单独禁用双缓冲，局部上传仍然生效。在同一台机器上比较两次运行日志中的 `readback buffers`、`written` 和 `ordered framemd5 SHA-256`。不同硬件或编码器的校验值可能不同。
+
+```powershell
+$env:CLICKCAPTURE_COMPOSITOR = "wgpu"
+$env:CLICKCAPTURE_GPU_READBACK = "sync"
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- 4k60_export --ignored --nocapture --test-threads=1
+Remove-Item Env:CLICKCAPTURE_GPU_READBACK
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- 4k60_export --ignored --nocapture --test-threads=1
+Remove-Item Env:CLICKCAPTURE_COMPOSITOR
+```
+
 ## 复现与回退
 
 在项目根目录运行以下命令。Windows 可使用 MSVC，或通过仓库脚本选择 GNU 工具链并提供 MinGW C++ 编译器。

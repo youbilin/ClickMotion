@@ -1,4 +1,9 @@
-use super::{device, physics::Pose, upload};
+use super::{
+    device,
+    physics::Pose,
+    readback::{Pending, Readback},
+    upload,
+};
 use crate::export::parse_hex_rgb;
 use cvcap::{EditRecipe, EventRecord, FrameUpdate};
 use std::borrow::Cow;
@@ -98,19 +103,17 @@ pub struct Compositor {
     target: Texture,
     camera: Texture,
     sampler: Sampler,
-    readback: Buffer,
-    pitch: u32,
+    readback: Option<Readback>,
     text: super::text_glyphon::Text,
 }
 
 impl Compositor {
     pub fn new((w, h): (u32, u32), (ow, oh): (u32, u32)) -> Result<Self, String> {
         let (device, queue) = device::request(w.max(h).max(ow).max(oh))?;
-        let pitch = (ow * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
-        let size = pitch as u64 * oh as u64;
-        if size > device.limits().max_buffer_size || [w, h, ow, oh].contains(&0) {
+        if [w, h, ow, oh].contains(&0) {
             return Err("Unsupported frame dimensions".into());
         }
+        let readback = Readback::new(&device, ow, oh)?;
         device.push_error_scope(ErrorFilter::Validation);
         let texture = |width, height| {
             device.create_texture(&TextureDescriptor {
@@ -135,12 +138,6 @@ impl Compositor {
         let scratch = texture(w, h);
         let target = texture(ow, oh);
         let camera = texture(super::pip::SIDE, super::pip::SIDE);
-        let readback = device.create_buffer(&BufferDescriptor {
-            label: None,
-            size,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let sampler = device.create_sampler(&SamplerDescriptor {
             min_filter: FilterMode::Linear,
             mag_filter: FilterMode::Linear,
@@ -152,6 +149,7 @@ impl Compositor {
             return Err(e.to_string());
         }
         Ok(Self {
+            readback: Some(readback),
             resident: Resident::default(),
             partial_upload: std::env::var("CLICKCAPTURE_GPU_UPLOAD").as_deref() != Ok("full"),
             upload_scratch: Vec::new(),
@@ -166,8 +164,6 @@ impl Compositor {
             target,
             camera,
             sampler,
-            readback,
-            pitch,
             text: Default::default(),
         })
     }
@@ -248,14 +244,47 @@ impl Compositor {
         pip: Option<&super::pip::Layer>,
         consume: impl FnOnce(Cow<'_, [u8]>) -> T,
     ) -> Result<T, String> {
+        let slot = self.take_readback()?;
+        let pending = self.submit(slot, frame, recipe, pose, previous, ms, events, pip)?;
+        match pending.consume(consume) {
+            Ok((slot, value)) => {
+                self.readback = Some(slot);
+                Ok(value)
+            }
+            Err(error) => {
+                self.resident = Resident::default();
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn take_readback(&mut self) -> Result<Readback, String> {
+        match self.readback.take() {
+            Some(slot) => Ok(slot),
+            None => Readback::new(&self.device, self.target.width(), self.target.height()),
+        }
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        slot: Readback,
+        frame: &FrameUpdate,
+        recipe: &EditRecipe,
+        pose: &Pose,
+        previous: &Pose,
+        ms: u64,
+        events: &[EventRecord],
+        pip: Option<&super::pip::Layer>,
+    ) -> Result<Pending, String> {
         let (w, h) = (self.source.width(), self.source.height());
         let (ow, oh) = (self.target.width(), self.target.height());
         let raw = frame.rgba();
         if raw.len() != w as usize * h as usize * 4 {
             return Err("Invalid source frame".into());
         }
-        // Only commit the new identities after successful submission and
-        // readback. A failed draw must force a fresh upload on retry.
+        // A single queue orders all texture changes and copies. Publish the
+        // identity on submission so the next draw can reuse the texture while
+        // the writer waits for the previous frame. A failed export drops it.
         let previous_textures = std::mem::take(&mut self.resident);
         let masks = active_masks(recipe, ms, w, h);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -465,58 +494,19 @@ impl Compositor {
             &self.target,
             &layout,
         )?;
-        encoder.copy_texture_to_buffer(
-            self.target.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &self.readback,
-                layout: TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.pitch),
-                    rows_per_image: None,
-                },
-            },
-            self.target.size(),
-        );
-        self.queue.submit([encoder.finish()]);
-        let slice = self.readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        self.device
-            .poll(PollType::Wait)
-            .map_err(|e| e.to_string())?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        if slot.padded() {
+            self.transfers.packed_frames += 1;
+        } else {
+            self.transfers.borrowed_frames += 1;
+        }
+        let pending = slot.submit(&self.device, &self.queue, encoder, &self.target);
         self.resident = Resident {
             source: Arc::downgrade(raw),
             masks,
             camera: pip.map(|layer| layer.frame_index),
         };
-        let mapped = slice.get_mapped_range();
-        let result = if self.pitch == ow * 4 {
-            // FFmpeg can consume tightly packed RGBA directly from the mapped
-            // staging buffer. Preview still takes ownership for Tauri IPC.
-            #[cfg(test)]
-            {
-                self.transfers.borrowed_frames += 1;
-            }
-            consume(Cow::Borrowed(&mapped))
-        } else {
-            #[cfg(test)]
-            {
-                self.transfers.packed_frames += 1;
-            }
-            let mut rgba = Vec::with_capacity(ow as usize * oh as usize * 4);
-            for row in mapped.chunks_exact(self.pitch as usize) {
-                rgba.extend_from_slice(&row[..ow as usize * 4]);
-            }
-            consume(Cow::Owned(rgba))
-        };
-        drop(mapped);
-        self.readback.unmap();
-        Ok(result)
+        Ok(pending)
     }
 }
 

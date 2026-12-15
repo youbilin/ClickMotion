@@ -1,3 +1,5 @@
+mod frame_pipe;
+
 use crate::gpu::physics::{Motion, Pose};
 use cvcap::{CvcapReader, EditRecipe};
 use serde::{Deserialize, Serialize};
@@ -687,6 +689,119 @@ fn draw_pointer_triangle(
     }
 }
 
+fn write_frames(
+    package: &Path,
+    writer: &mut (impl Write + Send),
+    reader: &mut CvcapReader,
+    recipe: &EditRecipe,
+    spans: &[TimelineSpan],
+    fps: u32,
+    frame_count: u64,
+    (out_w, out_h): (u32, u32),
+) -> Result<(), String> {
+    use frame_pipe::Failure::{Fatal, Gpu};
+
+    let src_w = reader.manifest.video.width;
+    let src_h = reader.manifest.video.height;
+    let mut motion = Motion::new(recipe, reader.get_cursor_at(0));
+    let camera_path = crate::gpu::pip::track(package, reader.manifest.tracks.camera.as_deref());
+    let mut camera = crate::gpu::pip::Camera::default();
+    let sample = |index: u64| {
+        let output_ms = index as f64 * 1000.0 / fps as f64;
+        let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
+        (span, span.source_time_ms(output_ms))
+    };
+    let gpu = if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
+        None
+    } else {
+        crate::gpu::pipeline::Compositor::new((src_w, src_h), (out_w, out_h))
+            .map_err(|e| eprintln!("GPU disabled: {e}"))
+            .ok()
+    };
+    let written = if let Some(mut gpu) = gpu {
+        let first = gpu.take_readback()?;
+        let second = if frame_count > 1
+            && std::env::var("CLICKCAPTURE_GPU_READBACK").as_deref() != Ok("sync")
+        {
+            gpu.take_readback()
+                .map_err(|e| eprintln!("Using synchronous GPU readback: {e}"))
+                .ok()
+        } else {
+            None
+        };
+        #[cfg(test)]
+        eprintln!(
+            "ClickCapture readback buffers={}",
+            1 + usize::from(second.is_some())
+        );
+        let mut previous = None;
+        let mut previous_end = 0;
+        let written = frame_pipe::run(
+            frame_count,
+            first,
+            second,
+            |index, slot| {
+                let (span, src_ms) = sample(index);
+                let source = reader.get_frame_update_at(src_ms as u32).map_err(Fatal)?;
+                let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
+                if span.src_start_ms > previous_end {
+                    previous = None;
+                }
+                previous_end = span.src_end_ms;
+                let pip = camera
+                    .layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))
+                    .map_err(Fatal)?;
+                let pending = gpu
+                    .submit(
+                        slot,
+                        &source,
+                        recipe,
+                        &pose,
+                        previous.as_ref().unwrap_or(&pose),
+                        src_ms,
+                        reader.events(),
+                        pip.as_ref(),
+                    )
+                    .map_err(Gpu)?;
+                previous = Some(pose);
+                Ok(pending)
+            },
+            |pending| {
+                let (slot, result) = pending
+                    .consume(|rgba| writer.write_all(&rgba))
+                    .map_err(Gpu)?;
+                // A partial pipe write cannot be replayed without shifting frame boundaries.
+                result.map_err(|e| Fatal(e.to_string()))?;
+                Ok(slot)
+            },
+        )?;
+        #[cfg(test)]
+        eprintln!("ClickCapture {:?}, written={written}", gpu.transfers);
+        written
+    } else {
+        0
+    };
+
+    // A failed map can lag the decoder by a frame. Seek all source-clock
+    // inputs back to the first unwritten frame without pinning RGBA snapshots.
+    let mut text = crate::gpu::text_glyphon::Text::default();
+    for index in written..frame_count {
+        let (_, src_ms) = sample(index);
+        let source = reader.get_frame_shared_at(src_ms as u32)?;
+        let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
+        let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
+        let mut frame =
+            composite_cvcap_frame(&source, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
+        if let Some(layer) = pip {
+            layer.draw(&mut frame, (out_w, out_h));
+        }
+        let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
+        text.cpu(&mut frame, out_w, out_h, &layout);
+        writer.write_all(&frame).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn pipe_frames(
     package: &Path,
     cmd: &mut Command,
@@ -701,9 +816,6 @@ fn pipe_frames(
         .ok_or("No source video remaining after cuts.")?
         .out_end_ms;
     let frame_count = (duration_ms * fps as u64).div_ceil(1000);
-    let src_w = reader.manifest.video.width;
-    let src_h = reader.manifest.video.height;
-
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -720,79 +832,16 @@ fn pipe_frames(
         let _ = std::io::Read::read_to_end(&mut stderr, &mut buf);
         String::from_utf8_lossy(&buf).trim().to_owned()
     });
-    let mut motion = Motion::new(recipe, reader.get_cursor_at(0));
-    let mut gpu = if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
-        None
-    } else {
-        crate::gpu::pipeline::Compositor::new((src_w, src_h), (out_w, out_h))
-            .map_err(|e| eprintln!("GPU disabled: {e}"))
-            .ok()
-    };
-    let mut previous = None;
-    let camera_path = crate::gpu::pip::track(package, reader.manifest.tracks.camera.as_deref());
-    let mut camera = crate::gpu::pip::Camera::default();
-    let mut previous_end = 0;
-    let mut text = crate::gpu::text_glyphon::Text::default();
-    let result = (0..frame_count).try_for_each(|index| {
-        let output_ms = index as f64 * 1000.0 / fps as f64;
-        let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
-        let src_ms = span.source_time_ms(output_ms);
-        let source = if gpu.is_some() {
-            reader.get_frame_update_at(src_ms as u32)?
-        } else {
-            reader.get_frame_shared_at(src_ms as u32)?.into()
-        };
-        let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
-        if span.src_start_ms > previous_end {
-            previous = None;
-        }
-        previous_end = span.src_end_ms;
-        let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
-        let written = match gpu.as_mut().map(|g| {
-            g.render(
-                &source,
-                recipe,
-                &pose,
-                previous.as_ref().unwrap_or(&pose),
-                src_ms,
-                reader.events(),
-                pip.as_ref(),
-                |rgba| stdin.write_all(&rgba),
-            )
-        }) {
-            // Pipe failures may follow partial writes. Never retry those
-            // through the CPU compositor or frame boundaries would shift.
-            Some(Ok(written)) => written,
-            other => {
-                if let Some(Err(e)) = other {
-                    eprintln!("GPU readback failed: {e}");
-                    gpu = None;
-                }
-                let mut frame = composite_cvcap_frame(
-                    source.rgba(),
-                    src_w,
-                    src_h,
-                    out_w,
-                    out_h,
-                    recipe,
-                    &pose,
-                    src_ms,
-                );
-                if let Some(layer) = pip {
-                    layer.draw(&mut frame, (out_w, out_h));
-                }
-                let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
-                text.cpu(&mut frame, out_w, out_h, &layout);
-                stdin.write_all(&frame)
-            }
-        };
-        previous = Some(pose);
-        written.map_err(|e| e.to_string())
-    });
-    #[cfg(test)]
-    if let Some(gpu) = gpu.as_ref() {
-        eprintln!("ClickCapture {:?}", gpu.transfers);
-    }
+    let result = write_frames(
+        package,
+        &mut stdin,
+        reader,
+        recipe,
+        spans,
+        fps,
+        frame_count,
+        (out_w, out_h),
+    );
     drop(stdin);
     let status = child.wait().map_err(|e| e.to_string())?;
     let message = diagnostics.join().unwrap_or_default();
@@ -1037,6 +1086,175 @@ mod tests {
     }
 
     #[test]
+    fn partial_frame_write_is_fatal_and_never_retried() {
+        const STRIDE: usize = 128 * 72 * 4;
+        struct ShortPipe {
+            bytes: usize,
+            failed: bool,
+        }
+        impl Write for ShortPipe {
+            fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+                assert!(
+                    !self.failed,
+                    "writing after a partial frame corrupts the stream"
+                );
+                let n = input.len().min(STRIDE + STRIDE / 2 - self.bytes);
+                if n == 0 {
+                    self.failed = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "short pipe",
+                    ));
+                }
+                self.bytes += n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("broken-pipe.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 128,
+                height: 72,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer.write_frame_rgba(0, &vec![255; STRIDE]).unwrap();
+        writer.finish(Some(100), false).unwrap();
+        let mut reader = CvcapReader::open(&dir, 4).unwrap();
+        let recipe = reader.get_edit_recipe().unwrap();
+        let spans = build_timeline_spans(&recipe, 100);
+        let mut pipe = ShortPipe {
+            bytes: 0,
+            failed: false,
+        };
+        let result = write_frames(
+            &dir,
+            &mut pipe,
+            &mut reader,
+            &recipe,
+            &spans,
+            30,
+            3,
+            (128, 72),
+        );
+        assert_eq!(result, Err("short pipe".into()));
+        assert_eq!(pipe.bytes, STRIDE + STRIDE / 2);
+        assert!(pipe.failed);
+    }
+
+    #[test]
+    fn queued_copies_keep_each_frames_masks_text_and_camera() {
+        use crate::gpu::{
+            pip::{Layer, SIDE},
+            pipeline::Compositor,
+        };
+        use cvcap::{FrameUpdate, RedactionEntry};
+        use frame_pipe::Failure::Fatal;
+        use std::sync::Arc;
+        let size = (321, 180);
+        let mut gpu = match Compositor::new(size, size) {
+            Ok(gpu) => gpu,
+            Err(e) if e.contains("Adapter unavailable") => return,
+            Err(e) => panic!("{e}"),
+        };
+        let mut recipe = EditRecipe::default();
+        recipe.frame.padding = 0;
+        recipe.frame.radius = 0;
+        recipe.redactions.push(RedactionEntry {
+            id: "mask".into(),
+            mode: "solid".into(),
+            start_ms: 50,
+            end_ms: 130,
+            x: 0.4,
+            y: 0.4,
+            w: 0.2,
+            h: 0.2,
+        });
+        recipe.captions.cues = vec![
+            serde_json::json!({"word":"First","startMs":0,"endMs":70}),
+            serde_json::json!({"word":"Second","startMs":70,"endMs":160}),
+        ];
+        let pose = Pose {
+            fx: 0.5,
+            fy: 0.5,
+            scale: 1.0,
+            press: 1.0,
+            tilt: 0.0,
+            cursor: CursorSample {
+                t: 0,
+                nx: 0.5,
+                ny: 0.5,
+                visible: false,
+                shape: "arrow".into(),
+                down: false,
+            },
+        };
+        let source = FrameUpdate::from(Arc::new([210, 210, 210, 255].repeat(321 * 180)));
+        let mut render = |queued: bool| {
+            let mut output = vec![];
+            let first = gpu.take_readback().unwrap();
+            let second = queued.then(|| gpu.take_readback().unwrap());
+            let written = frame_pipe::run(
+                5,
+                first,
+                second,
+                |i, slot| {
+                    let pixels = [30 + i as u8 * 40, 80, 85, 255].repeat(SIDE.pow(2) as usize);
+                    let camera = Layer {
+                        frame_index: i,
+                        rgba: &pixels,
+                        rect: [40.0, 40.0, 60.0, 30.0],
+                    };
+                    gpu.submit(
+                        slot,
+                        &source,
+                        &recipe,
+                        &pose,
+                        &pose,
+                        i * 40,
+                        &[],
+                        Some(&camera),
+                    )
+                    .map_err(Fatal)
+                },
+                |pending| {
+                    let (slot, rgba) = pending.consume(|p| p.into_owned()).map_err(Fatal)?;
+                    output.push(rgba);
+                    Ok(slot)
+                },
+            )
+            .unwrap();
+            assert_eq!(written, 5);
+            output
+        };
+        let reference = render(false);
+        let actual = render(true);
+        assert_eq!(actual.len(), 5);
+        // Only the captions reach the bottom fifth. Check both the word
+        // change and the end of highlighting, independent of font metrics.
+        let bottom = 144 * 321 * 4;
+        assert!(actual[0][bottom..] != actual[2][bottom..]);
+        assert!(actual[2][bottom..] != actual[4][bottom..]);
+        for (i, frame) in actual.iter().enumerate() {
+            assert!(
+                frame == &reference[i],
+                "queued frame {i} differs from synchronous copy"
+            );
+            assert_eq!(frame[(40 * 321 + 40) * 4], 30 + i as u8 * 40);
+            assert_eq!(
+                frame[(90 * 321 + 160) * 4],
+                if matches!(i, 2 | 3) { 15 } else { 210 }
+            );
+        }
+    }
+
+    #[test]
     fn exports_cvcap_package_to_single_pass_mp4() {
         if resolve_ffmpeg_binary().is_none() {
             return;
@@ -1221,10 +1439,40 @@ mod tests {
                 "-of",
                 "csv=p=0",
             ])
-            .arg(output)
+            .arg(&output)
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&info.stdout).trim(), "3840,2160,60");
+        // Check decoded frame order outside the timed interval. Compare the
+        // digest between runs using the same encoder, adapter and driver.
+        let frames = Command::new(resolve_ffmpeg_binary().unwrap())
+            .args(["-v", "error", "-i"])
+            .arg(output)
+            .args(["-an", "-pix_fmt", "yuv420p", "-f", "framemd5", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(
+            frames.status.success(),
+            "{}",
+            String::from_utf8_lossy(&frames.stderr)
+        );
+        use sha2::{Digest, Sha256};
+        let rows = String::from_utf8(frames.stdout).unwrap();
+        let mut digest = Sha256::new();
+        let mut count = 0;
+        for row in rows.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<_> = row.split(',').map(str::trim).collect();
+            assert_eq!(fields[2].parse::<usize>().unwrap(), count);
+            digest.update(fields[5].as_bytes());
+            count += 1;
+        }
+        assert_eq!(count, 60);
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        eprintln!("4K60 ordered framemd5 SHA-256: {hex}");
     }
 
     #[test]

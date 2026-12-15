@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,19 +38,60 @@ function safeResolveUnder(rootDir, relPath) {
   return resolved;
 }
 
-function sendFile(res, filePath) {
-  if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+// Match the desktop asset server: ignore multipart and unknown units.
+// Keep offsets as Numbers without 32-bit coercion for CVFs larger than 4 GiB.
+function singleByteRange(value, size) {
+  if (!value || !/^bytes=/i.test(value) || value.includes(',')) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(value);
+  if (!match || !size || (!match[1] && !match[2])) return { unsatisfiable: true };
+  const [, first, last] = match;
+  const start = first ? Number(first) : Math.max(0, size - Number(last));
+  const end = first && last ? Math.min(size - 1, Number(last)) : size - 1;
+  return start <= end ? { start, end } : { unsatisfiable: true };
+}
+
+function sendFile(req, res, filePath) {
+  const stat = filePath && fs.statSync(filePath, { throwIfNoEntry: false });
+  if (!stat?.isFile()) {
     res.writeHead(404);
     res.end('Not Found');
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, {
+  const { size } = stat;
+  const headers = {
     'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range',
+    'Accept-Ranges': 'bytes',
+  };
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      ...headers,
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range',
+    });
+    return res.end();
+  }
+
+  // We don't publish validators, so an If-Range request needs the full representation.
+  const range = req.method === 'GET' && !req.headers['if-range']
+    ? singleByteRange(req.headers.range, size) : null;
+  if (range?.unsatisfiable) {
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 });
+    return res.end();
+  }
+  if (range) headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`;
+  headers['Content-Length'] = range ? range.end - range.start + 1 : size;
+  res.writeHead(range ? 206 : 200, headers);
+  if (req.method === 'HEAD' || !size) return res.end();
+
+  // Stop reading as soon as the stage closes or a seek is cancelled.
+  const stream = fs.createReadStream(filePath, range ?? { start: 0, end: size - 1 });
+  pipeline(stream, res, (error) => {
+    if (error && !res.destroyed) res.destroy(error);
   });
-  fs.createReadStream(filePath).pipe(res);
 }
 
 /**
@@ -71,16 +113,16 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
       const pathname = decodeURIComponent(urlObj.pathname);
 
       if (pathname === '/stage.html') {
-        return sendFile(res, path.join(__dirname, 'stage-runtime.html'));
+        return sendFile(req, res, path.join(__dirname, 'stage-runtime.html'));
       }
       if (pathname.startsWith('/apps/motion-engine/') || pathname.startsWith('/packages/cvcap/')) {
         const target = safeResolveUnder(REPO_ROOT, pathname.slice(1));
-        return sendFile(res, target);
+        return sendFile(req, res, target);
       }
       if (pathname.startsWith('/fonts/')) {
         const fontRoot = path.join(MOTION_ENGINE_ROOT, 'node_modules', '@fontsource');
         const target = safeResolveUnder(fontRoot, pathname.slice('/fonts/'.length));
-        return sendFile(res, target);
+        return sendFile(req, res, target);
       }
       if (pathname.startsWith('/cvcap/')) {
         const rest = pathname.slice('/cvcap/'.length);
@@ -89,13 +131,13 @@ export async function startStageHost({ cvcapMounts = {}, assetMounts = {} } = {}
           const id = rest.slice(0, slash);
           const rel = rest.slice(slash + 1);
           const dir = cvcapMap.get(id);
-          if (dir) return sendFile(res, safeResolveUnder(dir, rel));
+          if (dir) return sendFile(req, res, safeResolveUnder(dir, rel));
         }
       }
       if (pathname.startsWith('/assets/')) {
         const key = pathname.slice('/assets/'.length);
         const direct = assetMap.get(key);
-        if (direct) return sendFile(res, direct);
+        if (direct) return sendFile(req, res, direct);
       }
 
       res.writeHead(404);

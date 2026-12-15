@@ -79,7 +79,9 @@ Windows GNU 调试构建用默认硬件 D3D11 设备交替读取两张 3840×216
 ## 按需读取 CVF
 
 - ClickCapture 的本地 Rust 服务支持单区间 HTTP Range。有效请求用 `206` 返回所选区间，越界返回 `416`，普通 GET 仍返回完整内容。两条读取路径都从文件流式发送。响应向 WebView2 暴露 `Content-Range` 和 `Accept-Ranges`。
-- `openCvcapFromBaseUrl` 首次只请求 CVF 的前 16 字节。按索引跳转时，Worker 与主线程回退路径使用相同的读取逻辑，核对每次返回的区间、流总长和实际字节数。关闭 Reader 会取消未完成的 HTTP 请求。旧服务若直接返回 `200`，Reader 复用该完整响应。当前 ClickMotion 静态服务使用这条兼容路径。
+- `openCvcapFromBaseUrl` 首次只请求 CVF 的前 16 字节。按索引跳转时，Worker 与主线程回退路径使用相同的读取逻辑，核对每次返回的区间、流总长和实际字节数。关闭 Reader 会取消未完成的 HTTP 请求。旧服务若直接返回 `200`，Reader 复用该完整响应。
+- ClickMotion 的 Stage 服务按文件流发送单个字节区间，支持指定首尾、开放结尾和后缀长度。成功返回 `206`，空文件上的区间、越界或无效单区间返回 `416`。多区间、未知单位和无法验证的 `If-Range` 沿用完整 GET。HEAD 返回完整长度，无响应体。取消请求会关闭读取流。
+- 在真实 Stage 服务上，Chromium Worker 跳到 80×48 QOI 样本的 366 ms 静止帧时，CVF 请求从一次完整下载（10,418 字节）变为三次 `206`，依次读取文件头 16 字节、300 ms 关键帧 3,873 字节和 333 ms 增量 1,495 字节。RGBA 逐字节一致。该样本只统计 HTTP 的 CVF 响应体，渲染缓存计算素材指纹时仍会在本地顺序读完整文件。
 - 浏览器文件夹导入通过 `openCvcapFromBlob` 读取 File 切片。已有的 `openCvcapFromBuffers` 继续同步创建 Reader。索引、光标和事件文件仍完整读取。
 
 ### ClickCapture 二进制 WebSocket
@@ -94,12 +96,12 @@ Windows GNU 调试构建用默认硬件 D3D11 设备交替读取两张 3840×216
 
 - `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
-- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 10 项 Rust 测试，覆盖跨尺寸复用、透明通道、旧版 Paeth 和 Up 行解码、串并行编码字节一致、快照隔离和损坏增量。
+- `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 12 项 Rust 测试，覆盖跨尺寸复用、透明通道、旧版 Paeth 和 Up 行解码、串并行编码字节一致、分段关键帧、快照隔离和损坏增量。
 - ClickCapture Rust 常规测试 44 项，另有 4 项按需测试。本机运行常规测试和 D3D11 硬件回读基准共 45 项通过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
 - DXGI 合成测试覆盖多个重叠的移动矩形、源区露出、目标区重绘、非整数缩放、末端像素、无效元数据、SKIP 与 ZPNG 包乱序回读。测试将增量 RGBA 和解码结果分别与完整画面采样逐字节比对。Windows D3D11 WARP 使用 37×13 合成纹理验证行间距、重复映射和最后一个像素的局部更新。后端选择测试覆盖 WGC 能力不足和 DXGI 启动失败。
 - `npm run check`：通过。
-- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 74 项通过。
-- `node --test tests/v3-cvcap-worker.test.mjs` 共 24 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、跨帧脏区合并、共享缓冲区占用与拒绝共享、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。另用 Rust CLI 的 `generate <dir> cvf-tile-zpng --4k` 样本，在 Node 和 WASM Worker 中乱序校验全部 6 帧，包括第二张关键帧、右下角透明像素、增量和 SKIP。
+- 工作台生产构建和 ClickCapture Rust 检查通过，接入 Stage 区间读取时 `npm test` 共 76 项通过。
+- `node --test tests/v3-cvcap-worker.test.mjs` 共 25 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、跨帧脏区合并、共享缓冲区占用与拒绝共享、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。另用 Rust CLI 的 `generate <dir> cvf-tile-zpng --4k` 样本，在 Node 和 WASM Worker 中乱序校验全部 6 帧，包括第二张关键帧、右下角透明像素、增量和 SKIP。
 - Chromium 在生产构建中检查四种编码的实际 Worker 后端，逐字节验证首帧和 366 ms 跳转结果。拦截 WASM 下载后，对三种编码重复相同检查。仅 ZPNG 回退请求旧 Zstandard 模块。离开工作台后逐一确认 Worker 释放。
 
 ## 浏览器联调与验收范围
@@ -241,6 +243,7 @@ npx --prefix apps/motion-engine playwright install chromium
 npm run build:capture
 npm run check
 node --test tests/v3-cvcap-worker.test.mjs
+node --test tests/v3-stage-host.test.mjs
 node --test tests/v3-cvcap-preview.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml

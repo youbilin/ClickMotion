@@ -491,6 +491,32 @@ test('V3 WebSocket assembles large indexes and CVF chunks from bounded parts', a
   video.stream.close();
 });
 
+test('V3 Chromium reads only the CVF header, indexed anchor and delta from ClickMotion', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const host = await startStageHost({ cvcapMounts: { sample: fixture.pkgDir } });
+  t.after(() => host.close());
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const responses = [];
+  page.on('response', (res) => {
+    if (res.url().endsWith('/screen.cvf')) {
+      const headers = res.headers();
+      responses.push([res.status(), headers['content-range'], Number(headers['content-length'])]);
+    }
+  });
+  await page.goto(host.stageUrl);
+  const { data, workerCount } = await seekInChromium(page, host.baseUrl + '/cvcap/sample');
+  const { framesIdx, screenCvf } = fixture.options;
+  const chunks = [{ offset: 0, length: 16 }, ...decodeIndexRecords(framesIdx).slice(2, 4)];
+  assert.deepEqual(responses, chunks.map(({ offset, length }) => [
+    206, `bytes ${offset}-${offset + length - 1}/${screenCvf.length}`, length,
+  ]));
+  assert.equal(workerCount, 1);
+  assert.deepEqual(new Uint8Array(data), fixture.expected);
+});
+
 test('V3 Chromium requests only the indexed anchor and delta over the real Rust socket', async (t) => {
   const fixture = await makePackage();
   const build = runCargo('build', 'apps/capture-studio/src-tauri/asset-server/Cargo.toml',
@@ -516,7 +542,17 @@ test('V3 Chromium requests only the indexed anchor and delta over the real Rust 
   const http = [];
   page.on('request', (req) => { if (/\.(idx|cvf)$/.test(req.url())) http.push(req.url()); });
   await page.goto(host.stageUrl);
-  const { data, reads, workerCount } = await page.evaluate(async (url) => {
+  const { data, reads, workerCount } = await seekInChromium(page, baseUrl);
+  assert.deepEqual(http, []);
+  assert.equal(workerCount, 1);
+  assert.deepEqual(new Uint8Array(data), fixture.expected);
+  const { framesIdx } = fixture.options;
+  assert.deepEqual(reads, [[0, 0, framesIdx.length], [1, 0, 16],
+    ...decodeIndexRecords(framesIdx).slice(2, 4).map(({ offset, length }) => [1, offset, length])]);
+});
+
+function seekInChromium(page, baseUrl) {
+  return page.evaluate(async (url) => {
     const { openCvcapFromBaseUrl } = await import('/packages/cvcap/browser.js');
     const reads = [];
     let workerCount = 0;
@@ -542,13 +578,7 @@ test('V3 Chromium requests only the indexed anchor and delta over the real Rust 
       return { data: Array.from(frame.data), reads, workerCount };
     } finally { await reader.close(); }
   }, baseUrl);
-  assert.deepEqual(http, []);
-  assert.equal(workerCount, 1);
-  assert.deepEqual(new Uint8Array(data), fixture.expected);
-  const { framesIdx } = fixture.options;
-  assert.deepEqual(reads, [[0, 0, framesIdx.length], [1, 0, 16],
-    ...decodeIndexRecords(framesIdx).slice(2, 4).map(({ offset, length }) => [1, offset, length])]);
-});
+}
 
 test('V3 folder imports slice a Blob without reading the complete CVF', async (t) => {
   const fixture = await makePackage();

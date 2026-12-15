@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { launchBrowser } from './browser.mjs';
+import {
+  CdpBeginFrameDriver, FrameDriverError, launchFrameBrowser, PlaywrightSeekDriver, withFrameDriver,
+} from './frame-driver.mjs';
 import { videoCodecArgs } from './hw-encoder.mjs';
 import { runMediaCommand } from './media.mjs';
 import { fileHash, physicalCpuCount, planSegments } from './segment-cache.mjs';
@@ -10,11 +12,11 @@ import { startStageHost } from './stage-host.mjs';
 
 const audioArgs = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000'];
 
-async function encodeFrames(page, job, options, output) {
+async function encodeFrames(driver, job, options, output) {
   const { timeline, ffmpeg, signal, encoder, audioPath, cached, threads, tick, crf, preset, lossless } = options;
   const { fps } = timeline;
   const png = lossless || job.segment?.renderQuality === 'lossless' || job.segment?.props?.renderQuality === 'lossless';
-  const screenshot = png ? { type: 'png' } : { type: 'jpeg', quality: 95 };
+  const screenshot = png ? { format: 'png' } : { format: 'jpeg', quality: 95 };
   const args = [
     '-v', 'error', '-y', '-f', 'image2pipe', '-vcodec', png ? 'png' : 'mjpeg',
     '-threads', '1', '-framerate', String(fps), '-i', 'pipe:0',
@@ -33,11 +35,7 @@ async function encodeFrames(page, job, options, output) {
     for (let frame = job.start; frame < job.end; frame++) {
       signal?.throwIfAborted();
       if (error) throw error;
-      await page.evaluate(async (ms) => {
-        await window.__CLICKMOTION_STAGE__.seek(ms);
-        await document.fonts.ready;
-      }, Math.round(frame * 1000 / fps));
-      const bytes = await page.screenshot({ ...screenshot, animations: 'disabled' });
+      const bytes = await driver.captureFrameAt(frame * 1000 / fps, screenshot);
       // Wait for each write to finish, including early EPIPE and cancellation.
       await new Promise((resolve, reject) => ff.stdin.write(bytes, (err) => err ? reject(err) : resolve()));
       tick();
@@ -49,6 +47,7 @@ async function encodeFrames(page, job, options, output) {
     ff.kill('SIGKILL');
     await closed;
     signal?.throwIfAborted();
+    if (cause instanceof FrameDriverError) throw cause;
     if (stderr || error) throw new EncoderError(stderr || error.message, { cause });
     throw cause;
   }
@@ -57,19 +56,16 @@ async function encodeFrames(page, job, options, output) {
 class EncoderError extends Error {}
 
 async function renderMissing(jobs, options, concurrency) {
-  const { timeline, cached, signal } = options;
+  const { timeline, cached, signal, frameDriver } = options;
   const host = await startStageHost(timeline);
   let browser;
   let next = 0;
   let failure;
   const stop = new AbortController();
   const workerSignal = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
-  async function worker() {
-    const page = await browser.newPage({
-      viewport: { width: timeline.width, height: timeline.height }, deviceScaleFactor: 1,
-    });
-    await page.goto(host.stageUrl, { waitUntil: 'load' });
-    await page.waitForFunction(() => window.__CLICKMOTION_READY__);
+  const Driver = frameDriver === 'cdp' ? CdpBeginFrameDriver : PlaywrightSeekDriver;
+  const viewport = { width: timeline.width, height: timeline.height };
+  async function worker(driver) {
     while (next < jobs.length && !workerSignal.aborted) {
       const job = jobs[next++];
       const transition = job.segment?.carryOver?.mechanism;
@@ -77,10 +73,10 @@ async function renderMissing(jobs, options, concurrency) {
       const segments = cached
         ? timeline.segments.slice(includePrevious ? job.index - 1 : job.index, job.index + 1)
         : timeline.segments;
-      await page.evaluate((tl) => window.__CLICKMOTION_STAGE__.init(tl), { ...timeline, segments });
+      await driver.init(host.stageUrl, { ...timeline, segments }, viewport);
       const tmp = path.join(path.dirname(job.file), randomUUID() + '.partial.mp4');
       try {
-        await encodeFrames(page, job, { ...options, signal: workerSignal }, tmp);
+        await encodeFrames(driver, job, { ...options, signal: workerSignal }, tmp);
         const digest = cached ? await fileHash(tmp, workerSignal) : null;
         workerSignal.throwIfAborted();
         fs.renameSync(tmp, job.file);
@@ -92,11 +88,24 @@ async function renderMissing(jobs, options, concurrency) {
   }
 
   try {
-    browser = await launchBrowser();
-    await Promise.all(Array.from({ length: concurrency }, () => worker().catch((err) => {
-      failure ??= err;
-      stop.abort();
-    })));
+    // Multiple controlled targets in one shell can lose their screenshot surfaces.
+    // The conventional seek path can still share a browser across workers.
+    if (frameDriver === 'seek') browser = await launchFrameBrowser(frameDriver);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      let workerBrowser;
+      let driver;
+      try {
+        workerBrowser = browser ?? await launchFrameBrowser(frameDriver);
+        driver = new Driver(workerBrowser);
+        await worker(driver);
+      } catch (err) {
+        failure ??= err;
+        stop.abort();
+      } finally {
+        await driver?.close().catch(() => {});
+        if (!browser) await workerBrowser?.close().catch(() => {});
+      }
+    }));
     if (failure) throw failure;
     signal?.throwIfAborted();
   } finally {
@@ -127,12 +136,12 @@ async function concatenate(jobs, options, dir) {
 }
 
 async function renderAttempt(options) {
-  const { timeline, outDir, outputPath, signal, encoder, crf, preset, lossless, cached, onProgress } = options;
+  const { timeline, outDir, outputPath, signal, encoder, crf, preset, lossless, cached, onProgress, frameDriver } = options;
   const frameCount = Math.ceil(timeline.totalDurationMs * timeline.fps / 1000);
   const dir = path.join(outDir, '.clickmotion-cache');
   if (cached) fs.mkdirSync(dir, { recursive: true });
   const jobs = cached
-    ? await planSegments(timeline, dir, { encoder, crf, preset, lossless, pixFmt: 'yuv420p' }, signal)
+    ? await planSegments(timeline, dir, { encoder, crf, preset, lossless, pixFmt: 'yuv420p', frameDriver }, signal)
     : [{ start: 0, end: frameCount, file: outputPath }];
   const missing = jobs.filter((job) => !job.hit);
   const hits = jobs.filter((job) => job.hit).map((job) => job.segment.id);
@@ -149,10 +158,11 @@ async function renderAttempt(options) {
     onProgress?.({ frame, frameCount });
   }
   if (cached) await concatenate(jobs, options, dir);
-  return { encoder, frameCount, concurrency, cache: { enabled: cached, hits, misses: cached ? missing.map((j) => j.segment.id) : [] } };
+  return { encoder, frameDriver, frameCount, concurrency,
+    cache: { enabled: cached, hits, misses: cached ? missing.map((j) => j.segment.id) : [] } };
 }
 
-export async function renderVideo(options) {
+async function renderWithEncoder(options) {
   options.signal?.throwIfAborted();
   try {
     return await renderAttempt(options);
@@ -162,4 +172,10 @@ export async function renderVideo(options) {
     // Retry the whole set with one codec configuration if hardware runs out of sessions.
     return renderAttempt({ ...options, encoder: 'libx264' });
   }
+}
+
+export async function renderVideo(options) {
+  const requested = options.frameDriver ?? (process.env.CLICKMOTION_FRAME_DRIVER || 'auto');
+  return withFrameDriver(requested, (frameDriver) =>
+    renderWithEncoder({ ...options, frameDriver }), options.signal);
 }

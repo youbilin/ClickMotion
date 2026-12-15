@@ -46,8 +46,9 @@ export function isGpuRenderEnabled() {
 }
 
 export async function launchBrowser(options = {}) {
-  const info = detectBrowserInfo();
-  if (!info.available || !info.path) {
+  // Let Playwright select its matching chrome-headless-shell for BeginFrameControl.
+  const info = options.headlessShell ? null : detectBrowserInfo();
+  if (info && (!info.available || !info.path)) {
     throw new Error('No Chromium/Edge/Chrome browser binary found for ClickMotion headless stage rendering.');
   }
   const gpu = options.gpu ?? isGpuRenderEnabled();
@@ -64,7 +65,7 @@ export async function launchBrowser(options = {}) {
     : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'];
 
   return chromium.launch({
-    executablePath: info.path,
+    executablePath: info?.path,
     headless: options.headless ?? true,
     args: [...baseArgs, ...gpuArgs, ...(options.args || [])],
   });

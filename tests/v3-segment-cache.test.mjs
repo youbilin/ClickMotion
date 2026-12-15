@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { composeTimeline, renderMaster } from '../apps/motion-engine/src/render/master-renderer.mjs';
+import { CdpBeginFrameDriver, FrameDriverError } from '../apps/motion-engine/src/render/frame-driver.mjs';
 import { frameRanges, physicalCpuCount, planSegments } from '../apps/motion-engine/src/render/segment-cache.mjs';
 import { probeMedia } from '../apps/motion-engine/src/render/media.mjs';
 
@@ -44,8 +45,10 @@ test('cache tracks visual transitions, local captions, audio, images, and output
 test('independent renders preserve frame boundaries, reuse intact shots and produce H.264/AAC', async (t) => {
   const { dir, timeline } = fixture(t);
   timeline.segments[0].renderQuality = 'lossless';
-  const render = () => renderMaster({ timeline, workspaceDir: dir, segmentCache: true, encoder: 'libx264' });
+  const render = (frameDriver = 'auto') =>
+    renderMaster({ timeline, workspaceDir: dir, segmentCache: true, encoder: 'libx264', frameDriver });
   const first = await render();
+  assert.equal(first.frameDriver, 'cdp', first.frameDriverFallback);
   assert.deepEqual(first.cache.misses, ['one', 'two', 'three']);
   assert.ok(first.concurrency >= 1 && first.concurrency <= Math.min(8, physicalCpuCount()));
   assert.deepEqual(frameRanges(timeline).map((j) => j.end - j.start), [8, 7, 7]);
@@ -60,9 +63,33 @@ test('independent renders preserve frame boundaries, reuse intact shots and prod
   assert.equal(+streams[0].nb_frames, 22);
   assert.ok(Math.abs(+streams[0].duration - +streams[1].duration) <= 1 / timeline.fps);
   const cache = path.join(dir, '.clickmotion-cache');
+  const seek = await render('seek');
+  assert.equal(seek.frameDriver, 'seek');
+  assert.deepEqual(seek.cache.misses, ['one', 'two', 'three']);
+  assert.deepEqual((await render('cdp')).cache.hits, ['one', 'two', 'three']);
+  const params = { encoder: 'libx264', crf: 18,
+    preset: 'medium', lossless: false, pixFmt: 'yuv420p', frameDriver: 'cdp' };
+  assert.ok((await planSegments(timeline, cache, params)).every((j) => j.hit));
   const files = fs.readdirSync(cache);
   assert.ok(files.every((name) => /^[a-f0-9]{64}\.mp4(\.sha256)?$/.test(name)));
   for (const name of files.filter((n) => n.endsWith('.mp4'))) fs.truncateSync(path.join(cache, name), 10);
-  assert.ok((await planSegments(timeline, cache, { encoder: 'libx264', crf: 18,
-    preset: 'medium', lossless: false, pixFmt: 'yuv420p' })).every((j) => !j.hit));
+  assert.ok((await planSegments(timeline, cache, params)).every((j) => !j.hit));
+});
+
+test('auto restarts an interrupted CDP export with seek and discards the partial MP4', async (t) => {
+  const { dir, timeline } = fixture(t);
+  const original = CdpBeginFrameDriver.prototype.capture;
+  let frames = 0;
+  t.mock.method(CdpBeginFrameDriver.prototype, 'capture', async function (ms, screenshot) {
+    if (++frames === 3) throw new FrameDriverError('Lost compositor surface');
+    return original.call(this, ms, screenshot);
+  });
+  const result = await renderMaster({ timeline, workspaceDir: dir, segmentCache: false,
+    frameDriver: 'auto', encoder: 'libx264' });
+  assert.equal(frames, 3);
+  assert.equal(result.frameDriver, 'seek');
+  assert.equal(result.frameDriverFallback, 'Lost compositor surface');
+  const { streams } = await probeMedia(result.outputPath);
+  assert.equal(+streams.find((s) => s.codec_type === 'video').nb_frames, 22);
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.mp4')), ['master.mp4']);
 });

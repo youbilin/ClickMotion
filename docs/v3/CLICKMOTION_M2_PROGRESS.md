@@ -1,0 +1,37 @@
+# ClickMotion M2-2 开发与验证记录
+
+## 导出驱动
+
+`render_master` 的整片和分镜导出共用 `FrameDriver`。用环境变量 `CLICKMOTION_FRAME_DRIVER` 选择驱动。直接调用 `renderMaster` 时也可传入 `frameDriver`，该参数优先。审片截图和几何检查保留原来的任意时间跳转路径。MCP 仍提供 6 个工具，舞台仍支持 7 个原语。
+
+| 设置 | 行为 |
+|---|---|
+| `auto`（默认） | 优先用 CDP。Shell 无法启动、无法建立 CDP 会话、合成超时或缺少截图时，重新以 `seek` 规划并导出整片。 |
+| `cdp` | 强制使用 Playwright 配套的 Chrome Headless Shell，驱动失败直接报错，适合排查与验收。 |
+| `seek` | 沿用 Playwright 截图，仍可用 `CLICKVIDEO_CHROMIUM_PATH` 或 `CHROMIUM_PATH` 指定浏览器。 |
+
+导出结果的 `frameDriver` 表示实际使用的驱动，自动回退时附带 `frameDriverFallback`。取消任务和舞台内容错误直接上报。硬件编码失败仍由原有逻辑切换至 libx264。驱动、驱动实现及浏览器启动配置参与分镜缓存哈希，切换驱动时首次导出需要重新生成对应分镜。
+
+### 帧时钟与并发
+
+- 每个工作进程按全局帧号计算 `frame * 1000 / fps`。舞台沿用整毫秒 `seek`，与字幕、CVCap 和分镜边界一致。合成器使用保留小数的全局时间和 `1000 / fps` 间隔。取帧前等待当前画面所需的字体加载。
+- 初始化最多用 4 次 `HeadlessExperimental.beginFrame` 检查合成器是否返回像素。输出时钟固定从第 5 个间隔开始，预热画面不送入 FFmpeg。每次合成最多等待 15 秒。默认输出 JPEG 质量 95，`renderQuality: 'lossless'` 使用 PNG 传给编码器，最终视频仍为 H.264。
+- 在本机 Windows 下，同一个 Headless Shell 进程并行运行三个受控页面时出现过空截图。CDP 每个并发任务独占一个 Shell，依次复用页面处理后续分镜。并发上限仍取未命中分镜数、物理核数、8 三者中的最小值。与 `seek` 的多页共享浏览器相比，独立进程增加了启动和内存开销。
+
+## 验证
+
+- Windows 上以 Chrome Headless Shell 159.0.8154.6 两次独立渲染 1280×720 的 1 秒文字动画。按 60 fps 取帧，60 张 PNG 的 SHA-256 按顺序逐帧一致。测试同时检查动画前段变化和结尾静止，防止整段重复同一帧通过检查。
+- 三个 915 ms 分镜按 8 fps 分别输出 8、7、7 帧。自动模式首轮确认使用 CDP，修改第二段后仅重做该段。切换 `seek` 后三个分镜都重新生成，切回 `cdp` 仍命中原缓存。探测合成结果的 H.264、AAC、总帧数及音画时长差。
+- 在关闭分镜缓存的真实导出中，第三帧模拟 CDP 合成失败。`auto` 使用 `seek` 从头生成 22 帧，目录中只有最终的 `master.mp4`。两组驱动与缓存测试共 6 项通过，本机生产构建、静态检查及全量 80 项测试通过。
+- 此次验证覆盖同机重复渲染和短片导出。跨机器、不同字体与显卡驱动的一致性，4K 长片的速度与峰值内存仍待测量。
+
+## 复现
+
+以下命令在仓库根目录运行。完整 Chromium 安装也供原有截图和审片流程使用。测试需要 FFmpeg 和 FFprobe。
+
+```powershell
+npm ci --prefix packages/cvcap
+npm ci --prefix apps/motion-engine
+npx --prefix apps/motion-engine playwright install chromium
+node --test --test-concurrency=1 tests/v3-frame-driver.test.mjs tests/v3-segment-cache.test.mjs
+```

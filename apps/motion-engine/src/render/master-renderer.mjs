@@ -195,6 +195,7 @@ export async function renderMaster({
   targetLufs = -14,
   encoder = 'auto',
   renderQuality = 'jpeg',
+  frameDriver,
   segmentCache = process.env.CLICKMOTION_SEG_CACHE !== '0',
   crf = null,
   ffmpeg = defaultFfmpegBinary(),
@@ -263,7 +264,7 @@ export async function renderMaster({
     preset: mode === 'preview' ? 'veryfast' : 'medium',
     cached: segmentCache, lossless: renderQuality === 'lossless' || (!segmentCache &&
       renderTimeline.segments.some((s) => s.renderQuality === 'lossless' || s.props?.renderQuality === 'lossless')),
-    ffmpeg, onProgress, signal,
+    ffmpeg, onProgress, signal, frameDriver,
   });
   return {
     outputPath: absOut, srtPath, reviewPath, audioPath: audioRes.wavPath,

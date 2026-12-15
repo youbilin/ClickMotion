@@ -51,7 +51,8 @@ export async function fileHash(file, signal) {
 }
 
 function runtimeHash() {
-  const files = ['package-lock.json', 'src/render/stage-runtime.js', 'src/render/stage-runtime.html'];
+  const files = ['package-lock.json', 'src/render/stage-runtime.js', 'src/render/stage-runtime.html',
+    'src/render/frame-driver.mjs', 'src/render/browser.mjs'];
   for (const dir of ['src/primitives', 'src/captions']) {
     for (const name of fs.readdirSync(path.join(MOTION_ENGINE_ROOT, dir)).sort()) {
       if (/\.(js|css)$/.test(name)) files.push(path.join(dir, name));

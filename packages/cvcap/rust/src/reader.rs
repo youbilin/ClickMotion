@@ -1,6 +1,6 @@
 use crate::format::{
-    CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord, FrameKind, IndexRecord,
-    TileEncoding, CVCF_HEADER_BYTES, INDEX_RECORD_BYTES,
+    CursorSample, CvfHeader, CvcapManifest, DirtyRect, EditRecipe, EventRecord, FrameKind,
+    IndexRecord, TileEncoding, CVCF_HEADER_BYTES, INDEX_RECORD_BYTES,
 };
 use crate::qoi::decode_qoi_rgba;
 use crate::webp::decode_webp_rgba;
@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 #[cfg(feature = "seek-profile")]
 use std::time::Duration;
 
@@ -76,6 +76,43 @@ impl FrameLru {
                 self.map.remove(&old);
             }
         }
+    }
+}
+
+/// An immutable snapshot plus optional damage relative to the *actual* cached
+/// decode base. No additional frame data is retained by the damage list.
+pub struct FrameUpdate {
+    rgba: Arc<Vec<u8>>,
+    delta: Option<FrameDelta>,
+}
+
+struct FrameDelta {
+    base: Weak<Vec<u8>>,
+    tiles: Vec<DirtyRect>,
+}
+
+// Limit the optional rectangle list to 64 KiB per snapshot.
+const MAX_DAMAGE_TILES: usize = 4096;
+
+impl From<Arc<Vec<u8>>> for FrameUpdate {
+    fn from(rgba: Arc<Vec<u8>>) -> Self {
+        Self { rgba, delta: None }
+    }
+}
+
+impl FrameUpdate {
+    pub fn rgba(&self) -> &Arc<Vec<u8>> {
+        &self.rgba
+    }
+
+    /// Return replacement tiles for this exact prior snapshot. None means the
+    /// consumer must refresh the entire image. Tiles may overlap or repeat.
+    pub fn dirty_since(&self, prior: &Weak<Vec<u8>>) -> Option<&[DirtyRect]> {
+        if prior.as_ptr() == Arc::as_ptr(&self.rgba) {
+            return Some(&[]);
+        }
+        let delta = self.delta.as_ref()?;
+        delta.base.ptr_eq(prior).then_some(&delta.tiles)
     }
 }
 
@@ -228,12 +265,21 @@ impl CvcapReader {
 
     /// Immutable RGBA snapshot. It remains valid across seeks and cache evictions.
     pub fn get_frame_shared_at(&mut self, time_ms: u32) -> Result<Arc<Vec<u8>>, String> {
+        self.read_frame(time_ms, false).map(|frame| frame.rgba)
+    }
+
+    /// Like get_frame_shared_at, but track changed cells during delta replay.
+    pub fn get_frame_update_at(&mut self, time_ms: u32) -> Result<FrameUpdate, String> {
+        self.read_frame(time_ms, true)
+    }
+
+    fn read_frame(&mut self, time_ms: u32, track_changes: bool) -> Result<FrameUpdate, String> {
         #[cfg(feature = "seek-profile")]
         {
             self.seek_profile = SeekProfile::default();
         }
         if self.manifest.video.encoding == "mkv-ffv1" {
-            return self.decode_ffv1_frame(time_ms).map(Arc::new);
+            return self.decode_ffv1_frame(time_ms).map(|rgba| Arc::new(rgba).into());
         }
         if self.entries.is_empty() {
             return Err("frames.idx is empty".to_string());
@@ -246,7 +292,7 @@ impl CvcapReader {
         }
 
         if let Some(hit) = self.cache.get(render_idx) {
-            return Ok(hit);
+            return Ok(hit.into());
         }
 
         let entry = self.entries[render_idx];
@@ -264,6 +310,13 @@ impl CvcapReader {
         let cached = (kf_idx..render_idx)
             .rev()
             .find_map(|i| self.cache.get(i).map(|frame| (i, frame)));
+        let mut delta = cached
+            .as_ref()
+            .filter(|_| track_changes)
+            .map(|(_, base)| FrameDelta {
+                base: Arc::downgrade(base),
+                tiles: Vec::new(),
+            });
         let independent_tiles = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));
         let (start_idx, mut buf) = match cached {
             Some(base) => base,
@@ -293,6 +346,7 @@ impl CvcapReader {
             match cur.kind {
                 FrameKind::Skip => {}
                 FrameKind::Keyframe => {
+                    delta = None;
                     buf = Arc::new(self.decode_keyframe(cur)?);
                     self.cache.insert(i, Arc::clone(&buf));
                 }
@@ -302,13 +356,17 @@ impl CvcapReader {
                         return Err(format!("Corrupt delta chunk at index {i}"));
                     }
                     let frame = timed!(self, base_copy, Arc::make_mut(&mut buf));
-                    timed!(self, delta_apply, self.apply_delta(frame, &chunk, covered.as_mut()))?;
+                    timed!(
+                        self,
+                        delta_apply,
+                        self.apply_delta(frame, &chunk, covered.as_mut(), &mut delta)
+                    )?;
                 }
             }
         }
 
         self.cache.insert(render_idx, Arc::clone(&buf));
-        Ok(buf)
+        Ok(FrameUpdate { rgba: buf, delta })
     }
 
     fn apply_delta(
@@ -316,6 +374,7 @@ impl CvcapReader {
         frame: &mut [u8],
         chunk: &[u8],
         covered: Option<&mut HashSet<(u32, u32)>>,
+        delta: &mut Option<FrameDelta>,
     ) -> Result<(), String> {
         let video = &self.manifest.video;
         let (width, height, size) = (video.width, video.height, video.tile_size.max(16));
@@ -340,6 +399,25 @@ impl CvcapReader {
         if let Some(cells) = covered {
             for (x, y, _, visible) in tiles.iter_mut().rev() {
                 *visible = cells.insert((*x, *y));
+            }
+        }
+        // Bound optional metadata on long seeks. Never return a truncated
+        // damage list, even if the last tile exceeds the budget by just one.
+        if let Some(changes) = delta {
+            for &(x, y, _, visible) in &tiles {
+                if !visible {
+                    continue;
+                }
+                if changes.tiles.len() == MAX_DAMAGE_TILES {
+                    *delta = None;
+                    break;
+                }
+                changes.tiles.push(DirtyRect {
+                    x,
+                    y,
+                    width: size.min(width - x),
+                    height: size.min(height - y),
+                });
             }
         }
         let fixed_header = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));

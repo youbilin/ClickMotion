@@ -1,6 +1,6 @@
-use super::{device, physics::Pose};
+use super::{device, physics::Pose, upload};
 use crate::export::parse_hex_rgb;
-use cvcap::{EditRecipe, EventRecord};
+use cvcap::{EditRecipe, EventRecord, FrameUpdate};
 use std::borrow::Cow;
 use std::sync::{Arc, Weak};
 use wgpu::{util::DeviceExt, *};
@@ -76,6 +76,8 @@ impl Resident {
 #[derive(Debug, Default)]
 pub struct Transfers {
     source_uploads: usize,
+    region_uploads: usize,
+    source_bytes: u64,
     camera_uploads: usize,
     packed_frames: usize,
     borrowed_frames: usize,
@@ -83,6 +85,8 @@ pub struct Transfers {
 
 pub struct Compositor {
     resident: Resident,
+    partial_upload: bool,
+    upload_scratch: Vec<u8>,
     #[cfg(test)]
     pub transfers: Transfers,
     device: Device,
@@ -149,6 +153,8 @@ impl Compositor {
         }
         Ok(Self {
             resident: Resident::default(),
+            partial_upload: std::env::var("CLICKCAPTURE_GPU_UPLOAD").as_deref() != Ok("full"),
+            upload_scratch: Vec::new(),
             #[cfg(test)]
             transfers: Transfers::default(),
             device,
@@ -233,7 +239,7 @@ impl Compositor {
 
     pub fn render<T>(
         &mut self,
-        raw: &Arc<Vec<u8>>,
+        frame: &FrameUpdate,
         recipe: &EditRecipe,
         pose: &Pose,
         previous: &Pose,
@@ -244,6 +250,7 @@ impl Compositor {
     ) -> Result<T, String> {
         let (w, h) = (self.source.width(), self.source.height());
         let (ow, oh) = (self.target.width(), self.target.height());
+        let raw = frame.rgba();
         if raw.len() != w as usize * h as usize * 4 {
             return Err("Invalid source frame".into());
         }
@@ -252,7 +259,46 @@ impl Compositor {
         let previous_textures = std::mem::take(&mut self.resident);
         let masks = active_masks(recipe, ms, w, h);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if !previous_textures.matches(raw, &masks) {
+        let unchanged = previous_textures.matches(raw, &masks);
+        let regions = if !unchanged && self.partial_upload && previous_textures.masks == masks {
+            frame
+                .dirty_since(&previous_textures.source)
+                .and_then(|tiles| upload::regions(tiles, w, h, &masks))
+        } else {
+            None
+        };
+        if let Some(regions) = regions {
+            // Every update is disjoint from all active masks. Re-running
+            // either blur pass here would progressively blur resident pixels.
+            for r in regions {
+                let data = upload::packed(raw, w, r, &mut self.upload_scratch);
+                let mut destination = self.source.as_image_copy();
+                destination.origin = Origin3d {
+                    x: r.x,
+                    y: r.y,
+                    z: 0,
+                };
+                self.queue.write_texture(
+                    destination,
+                    data,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(r.width * 4),
+                        rows_per_image: None,
+                    },
+                    Extent3d {
+                        width: r.width,
+                        height: r.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                #[cfg(test)]
+                {
+                    self.transfers.region_uploads += 1;
+                    self.transfers.source_bytes += data.len() as u64;
+                }
+            }
+        } else if !unchanged {
             self.queue.write_texture(
                 self.source.as_image_copy(),
                 raw,
@@ -266,6 +312,7 @@ impl Compositor {
             #[cfg(test)]
             {
                 self.transfers.source_uploads += 1;
+                self.transfers.source_bytes += raw.len() as u64;
             }
             for &[x, y, right, bottom, mode] in &masks {
                 for (src, dst, dx, dy) in [
@@ -497,6 +544,108 @@ mod tests {
     }
 
     #[test]
+    fn incremental_uploads_match_full_gpu_frames_through_mask_changes_and_seeks() {
+        use cvcap::{CvcapReader, CvcapWriter, CvcapWriterConfig, TileEncoding};
+        let dims = (129, 65);
+        let mut gpu = match Compositor::new(dims, dims) {
+            Ok(gpu) => gpu,
+            Err(e) if e.contains("Adapter unavailable") => return,
+            Err(e) => panic!("{e}"),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("updates.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: dims.0,
+                height: dims.1,
+                tile_size: 16,
+                keyframe_interval_ms: 100,
+                encoding: TileEncoding::Zpng,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut pixels = [10, 15, 20, 255].repeat(129 * 65);
+        for y in 0..65 {
+            pixels[(y * 129 + 64) * 4..(y * 129 + 72) * 4].fill(255);
+        }
+        writer.write_frame_rgba(0, &pixels).unwrap();
+        for (ms, x, y) in [
+            (10, 128, 64),
+            (20, 1, 1),
+            (30, 31, 1),
+            (40, 42, 1),
+            (50, 65, 32),
+            (60, 2, 2),
+            (100, 3, 3),
+            (110, 70, 32),
+            (120, 128, 64),
+        ] {
+            pixels[(y * 129 + x) * 4] = ms as u8 + 90;
+            writer.write_frame_rgba(ms, &pixels).unwrap();
+        }
+        writer.finish(Some(150), false).unwrap();
+
+        let mut recipe = EditRecipe::default();
+        recipe.frame.padding = 0;
+        recipe.frame.radius = 0;
+        for (mode, start_ms, end_ms) in [("blur", 0, 59), ("solid", 100, 119)] {
+            recipe.redactions.push(RedactionEntry {
+                id: mode.into(),
+                mode: mode.into(),
+                start_ms,
+                end_ms,
+                x: 0.4,
+                y: 0.3,
+                w: 0.2,
+                h: 0.4,
+            });
+        }
+        let mut render = |partial| {
+            gpu.partial_upload = partial;
+            gpu.resident = Resident::default();
+            gpu.transfers = Transfers::default();
+            let mut reader = CvcapReader::open(&dir, 4).unwrap();
+            let pose = Pose {
+                fx: 0.5,
+                fy: 0.5,
+                scale: 1.0,
+                press: 1.0,
+                tilt: 0.0,
+                cursor: reader.get_cursor_at(0),
+            };
+            let mut output = vec![];
+            for ms in [0, 10, 20, 25, 40, 50, 60, 20, 40, 100, 110, 120] {
+                let update = reader.get_frame_update_at(ms).unwrap();
+                let rgba = gpu
+                    .render(&update, &recipe, &pose, &pose, ms as u64, &[], None, |p| {
+                        p.into_owned()
+                    })
+                    .unwrap();
+                output.push(rgba);
+            }
+            output
+        };
+        let reference = render(false);
+        let actual = render(true);
+        for (i, (a, b)) in actual.iter().zip(&reference).enumerate() {
+            assert!(a == b, "GPU frame {i} diverged from full upload");
+        }
+        assert_ne!(actual[0], actual[1]);
+        assert_eq!(actual[2], actual[7]);
+        assert_eq!(actual[4], actual[8]);
+        assert_eq!(actual[9], actual[10]); // changing a solid-masked pixel stays hidden
+        assert_ne!(actual[10], actual[11]);
+        assert_eq!(gpu.transfers.region_uploads, 3);
+        assert_eq!(gpu.transfers.source_uploads, 8);
+        assert_eq!(
+            gpu.transfers.source_bytes,
+            (8 * 129 * 65 + 1 + 16 * 16 + 32 * 16) * 4
+        );
+    }
+
+    #[test]
     fn gpu_readback_and_redactions() {
         let mut gpu = match Compositor::new((100, 100), (100, 100)) {
             Ok(gpu) => gpu,
@@ -533,14 +682,14 @@ mod tests {
                 }
             })
             .collect();
-        let raw = Arc::new(raw);
+        let raw = FrameUpdate::from(Arc::new(raw));
         let render = |gpu: &mut Compositor, recipe: &EditRecipe| {
             gpu.render(&raw, recipe, &pose, &pose, 12, &[], None, |p| {
                 p.into_owned()
             })
             .unwrap()
         };
-        assert_eq!(render(&mut gpu, &recipe), *raw);
+        assert_eq!(render(&mut gpu, &recipe), **raw.rgba());
         assert_eq!(gpu.transfers.packed_frames, 1);
         let camera = [240u8, 30, 80, 255].repeat((super::super::pip::SIDE.pow(2)) as usize);
         let mut layer = super::super::pip::Layer {
@@ -610,7 +759,7 @@ mod tests {
                 p.into_owned()
             })
             .unwrap();
-        assert_eq!(restored, *raw);
+        assert_eq!(restored, **raw.rgba());
         assert_eq!(gpu.transfers.source_uploads, 5);
         assert_eq!(render(&mut gpu, &recipe), solid);
         assert_eq!(gpu.transfers.source_uploads, 6);

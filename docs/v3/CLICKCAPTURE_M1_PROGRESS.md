@@ -25,6 +25,32 @@
 - 在 RTX 4060 Laptop GPU、Vulkan、调试构建和随包 FFmpeg 上串行运行原有 1 秒静态底图、移动光标和缩放的 4K60 基准，每组 3 次。优化前用时 4.453、3.738、3.411 秒，优化后 3.077、3.187、3.359 秒，中位数下降 14.76%。六份成片经 FFprobe 确认均为 3840 × 2160、60 帧。屏幕纹理从上传 60 次降至 1 次，减少约 1866.8 MiB 上传量。60 张输出均直接使用映射缓冲区。该基准无法代表全屏持续变化的实际录屏。
 - 上述 30 帧摄像头变速测试中，屏幕纹理上传 1 次，摄像头上传 23 次。160 × 90 输出因行尾填充全部走打包路径。测试日志中 `source_uploads` 和 `camera_uploads` 分别统计上传次数，`borrowed_frames` 和 `packed_frames` 统计两种输出路径。
 
+### 动态画面的 GPU 局部上传
+
+桌面预览、MP4 和 GIF 导出共用同一条上传路径。合成器以 CVCap 解码时使用的参考快照核对当前纹理，按行再按列合并连续瓦片。合并不填补间隙。若打码指令不变且变化区域与全部遮罩分离，保留已处理区域，避免对静止部分重复模糊。遇到遮罩相交、打码变动、基准不匹配、变化面积超过画面的三分之一或合并后多于 32 个矩形，重新上传整帧并按顺序打码。面积和数量阈值为初始取值。
+
+在 RTX 4060 Laptop GPU、Vulkan、Windows GNU 调试构建、随包 FFmpeg 下，用 1 秒 3840 × 2160 的 ZPNG 合成工程导出 MP4。首帧后每帧在 512 × 256 区域滚动条纹，同时移动光标和缩放。两种模式按整帧、局部、局部、整帧、整帧、局部的顺序串行运行。每次都由 FFprobe 确认尺寸和 60 帧，计时从调用导出开始，不含样本生成和 FFprobe。
+
+| 模式 | 整帧上传 | 局部上传 | 屏幕 RGBA 提交字节数 | 三次耗时（秒） | 中位数（秒） |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 强制整帧 | 60 | 0 | 1,990,656,000 | 4.0890 / 3.7785 / 3.8005 | 3.8005 |
+| 默认局部 | 1 | 59 | 64,110,592 | 3.7365 / 3.5768 / 3.3754 | 3.5768 |
+
+该样本提交给 GPU 的屏幕 RGBA 减少 96.78%，端到端导出耗时中位数下降 5.88%。计数不含驱动内部填充、画中画和输出回读。协议层仍生成完整 RGBA 快照，GPU 仍回读整帧。此次未测全屏视频、真实 4K60 录制或长时间拖动。
+
+独立的 129 × 65 测试在同一 GPU 上比较两种上传方式的全部输出像素。12 个采样点覆盖右下角残缺瓦片、重复帧、跨增量跳转、反向定位、模糊、实色打码与遮罩到期。另在 D3D11 上复测采集端的合成纹理，每种模式各 31 个计时样本，区域复制与映射 P50 为 0.245 ms，整帧为 2.849 ms。该测试只读取人工构造的纹理。
+
+复现时可用 `CLICKCAPTURE_GPU_UPLOAD=full` 暂停局部上传，静止帧仍可复用。日志中 `source_uploads` 统计整帧次数，`region_uploads` 统计矩形写入次数，`source_bytes` 为两者的 RGBA 合计。
+
+```powershell
+$env:CLICKCAPTURE_COMPOSITOR = "wgpu"
+$env:CLICKCAPTURE_GPU_UPLOAD = "full"
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- benchmark_dynamic_4k60_export --ignored --nocapture
+Remove-Item Env:CLICKCAPTURE_GPU_UPLOAD
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml -- benchmark_dynamic_4k60_export --ignored --nocapture
+Remove-Item Env:CLICKCAPTURE_COMPOSITOR
+```
+
 ## 复现与回退
 
 在项目根目录运行以下命令。Windows 可使用 MSVC，或通过仓库脚本选择 GNU 工具链并提供 MinGW C++ 编译器。

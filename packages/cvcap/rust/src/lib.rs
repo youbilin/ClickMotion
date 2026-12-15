@@ -15,7 +15,7 @@ mod wasm;
 #[cfg(not(target_arch = "wasm32"))]
 pub use format::*;
 #[cfg(not(target_arch = "wasm32"))]
-pub use reader::CvcapReader;
+pub use reader::{CvcapReader, FrameUpdate};
 #[cfg(not(target_arch = "wasm32"))]
 pub use writer::{CvcapWriter, CvcapWriterConfig};
 
@@ -291,6 +291,123 @@ mod tests {
         assert!(!Arc::ptr_eq(&reloaded, &second));
         assert_eq!(reloaded, second);
         assert_eq!(*reader.get_frame_shared_at(120).unwrap(), pixels);
+        drop(reader);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn frame_updates_only_patch_the_matching_base_across_skips_and_seeks() {
+        use std::sync::{Arc, Weak};
+
+        for encoding in [
+            TileEncoding::Qoi,
+            TileEncoding::Webp,
+            TileEncoding::Lz4,
+            TileEncoding::Zpng,
+        ] {
+            let dir = make_temp_dir("damage");
+            let mut writer = CvcapWriter::create(
+                &dir,
+                CvcapWriterConfig {
+                    width: 129,
+                    height: 65,
+                    encoding,
+                    tile_size: 32,
+                    keyframe_interval_ms: 100,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut pixels = [15, 17, 22, 255].repeat(129 * 65);
+            writer.write_frame_rgba(0, &pixels).unwrap();
+            writer.write_frame_rgba(10, &pixels).unwrap();
+            for (ms, x, y) in [(20, 128, 64), (30, 7, 33), (40, 128, 64), (100, 77, 19)] {
+                pixels[(y * 129 + x) * 4] = ms as u8;
+                writer.write_frame_rgba(ms, &pixels).unwrap();
+            }
+            writer.finish(None, false).unwrap();
+
+            let mut reader = CvcapReader::open(&dir, 4).unwrap();
+            let first = reader.get_frame_update_at(0).unwrap();
+            let base = Arc::downgrade(first.rgba());
+            assert!(first.dirty_since(&Weak::new()).is_none());
+            let skipped = reader.get_frame_update_at(10).unwrap();
+            assert_eq!(skipped.dirty_since(&base), Some(&[][..]));
+            let update = reader.get_frame_update_at(40).unwrap();
+            let tiles = update.dirty_since(&base).unwrap();
+            assert!(tiles.contains(&DirtyRect {
+                x: 128,
+                y: 64,
+                width: 1,
+                height: 1
+            }));
+            assert!(tiles.contains(&DirtyRect {
+                x: 0,
+                y: 32,
+                width: 32,
+                height: 32
+            }));
+            let mut reconstructed = first.rgba().as_ref().clone();
+            for r in tiles {
+                for y in r.y..r.y + r.height {
+                    let start = ((y * 129 + r.x) * 4) as usize;
+                    let range = start..start + r.width as usize * 4;
+                    reconstructed[range.clone()].copy_from_slice(&update.rgba()[range]);
+                }
+            }
+            assert_eq!(&reconstructed, update.rgba().as_ref());
+            let unrelated = Arc::new(first.rgba().as_ref().clone());
+            assert!(update.dirty_since(&Arc::downgrade(&unrelated)).is_none());
+            let newest = Arc::downgrade(update.rgba());
+            let back = reader.get_frame_update_at(20).unwrap();
+            assert!(back.dirty_since(&newest).is_none());
+            assert!(back.dirty_since(&base).is_some());
+            let cached = reader.get_frame_update_at(40).unwrap();
+            assert!(cached.dirty_since(&Arc::downgrade(back.rgba())).is_none());
+            let next_key = reader.get_frame_update_at(100).unwrap();
+            assert!(next_key.dirty_since(&newest).is_none());
+            drop(reader);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn long_seek_discards_over_budget_damage_without_losing_pixels() {
+        use std::sync::Arc;
+
+        let dir = make_temp_dir("damage-limit");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 2048,
+                height: 1024,
+                tile_size: 16,
+                encoding: TileEncoding::Lz4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut pixels = vec![0; 2048 * 1024 * 4];
+        writer.write_frame_rgba(0, &pixels).unwrap();
+        pixels[..2048 * 512 * 4].fill(123);
+        assert_eq!(
+            writer.write_frame_rgba(10, &pixels).unwrap(),
+            FrameKind::DeltaTiles
+        );
+        *pixels.last_mut().unwrap() = 255;
+        assert_eq!(
+            writer.write_frame_rgba(20, &pixels).unwrap(),
+            FrameKind::DeltaTiles
+        );
+        writer.finish(None, false).unwrap();
+
+        let mut reader = CvcapReader::open(&dir, 4).unwrap();
+        let base = Arc::downgrade(&reader.get_frame_shared_at(0).unwrap());
+        let update = reader.get_frame_update_at(20).unwrap();
+        assert!(update.dirty_since(&base).is_none());
+        assert!(**update.rgba() == pixels);
+        let exact = reader.get_frame_update_at(10).unwrap();
+        assert_eq!(exact.dirty_since(&base).unwrap().len(), 4096);
         drop(reader);
         fs::remove_dir_all(dir).unwrap();
     }

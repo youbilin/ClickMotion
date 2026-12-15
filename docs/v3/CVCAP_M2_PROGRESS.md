@@ -10,6 +10,12 @@
 - Node Zstandard 优先使用运行时原生实现。Node 20 和浏览器使用 `zstd-codec` 的 MIT WebAssembly fallback。该依赖隔离在 `packages/cvcap`，根 `package.json` 仍不引入依赖。Rust crate 仅增加 MIT、Apache-2.0、BSD 兼容依赖。
 - QOI、ZPNG 和 LZ4 均在分配前校验声明的尺寸，单块 RGBA 或 ZPNG 滤波数据上限为 512 MiB。Rust 解码时还限制实际输出长度。旧版 `zstd-codec` 流式回退的尺寸参数仅作为分配提示，返回后另行核对长度。
 
+## Rust 增量快照
+
+- `get_frame_update_at` 返回 `FrameUpdate`。消费者通过 `rgba()` 读取完整共享快照，用 `dirty_since` 核对自己持有的上一张快照的弱引用。返回空切片表示可复用同一张快照，非空切片是应从最终图像复制的区域，`None` 表示必须整帧更新。区域可能重复，顺序不影响结果。
+- 增量只在解码器复用匹配的缓存基准时提供。跨过关键帧、更换基准、命中另一张已解码的缓存帧、FFV1 读取或累计超过 4096 块时，可直接使用完整快照。旧接口保持原有行为，不收集变化区域。CVF v1 与索引格式不变。
+- QOI、WebP、ZPNG 和 LZ4 测试覆盖 SKIP、多帧合并、重复覆盖同一瓦片、1 × 1 边缘、反向跳转、内容相同但来源不同的快照和关键帧。按变化区域重建的画面与完整解码逐字节一致。
+
 ## 已交付：FFV1 高动态兜底
 
 - Node `CvcapWriter` 可把 RGBA 帧流式写入 `screen/screen.mkv`，使用 FFV1 v3、GOP 1、16 slices、slice CRC 和 RGBA 像素路径。`manifest.video.encoding` 为 `mkv-ffv1`，轨道使用可选的 `screenMkv` 字段。

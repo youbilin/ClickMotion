@@ -737,7 +737,11 @@ fn pipe_frames(
         let output_ms = index as f64 * 1000.0 / fps as f64;
         let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
         let src_ms = span.source_time_ms(output_ms);
-        let raw = reader.get_frame_shared_at(src_ms as u32)?;
+        let source = if gpu.is_some() {
+            reader.get_frame_update_at(src_ms as u32)?
+        } else {
+            reader.get_frame_shared_at(src_ms as u32)?.into()
+        };
         let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
         if span.src_start_ms > previous_end {
             previous = None;
@@ -746,7 +750,7 @@ fn pipe_frames(
         let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
         let written = match gpu.as_mut().map(|g| {
             g.render(
-                &raw,
+                &source,
                 recipe,
                 &pose,
                 previous.as_ref().unwrap_or(&pose),
@@ -764,8 +768,16 @@ fn pipe_frames(
                     eprintln!("GPU readback failed: {e}");
                     gpu = None;
                 }
-                let mut frame =
-                    composite_cvcap_frame(&raw, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
+                let mut frame = composite_cvcap_frame(
+                    source.rgba(),
+                    src_w,
+                    src_h,
+                    out_w,
+                    out_h,
+                    recipe,
+                    &pose,
+                    src_ms,
+                );
                 if let Some(layer) = pip {
                     layer.draw(&mut frame, (out_w, out_h));
                 }
@@ -1088,6 +1100,16 @@ mod tests {
     #[test]
     #[ignore = "Opt-in 4K60 wall-clock benchmark; requires FFmpeg and a physical GPU"]
     fn benchmark_4k60_export() {
+        run_4k60_export(false);
+    }
+
+    #[test]
+    #[ignore = "Opt-in changing 4K60 screen and hardware upload benchmark"]
+    fn benchmark_dynamic_4k60_export() {
+        run_4k60_export(true);
+    }
+
+    fn run_4k60_export(dynamic: bool) {
         let root = tempfile::tempdir().unwrap();
         let pkg = root.path().join("sample.cvcap");
         let mut writer = CvcapWriter::create(
@@ -1097,7 +1119,11 @@ mod tests {
                 width: 3840,
                 height: 2160,
                 nominal_fps: 60,
-                encoding: TileEncoding::Qoi,
+                encoding: if dynamic {
+                    TileEncoding::Zpng
+                } else {
+                    TileEncoding::Qoi
+                },
                 ..Default::default()
             },
         )
@@ -1114,6 +1140,32 @@ mod tests {
             ]);
         }
         writer.write_frame_rgba(0, &frame).unwrap();
+        if dynamic {
+            let area = cvcap::DirtyRect {
+                x: 1536,
+                y: 896,
+                width: 512,
+                height: 256,
+            };
+            for index in 1..60 {
+                for y in area.y..area.y + area.height {
+                    let start = ((y * 3840 + area.x) * 4) as usize;
+                    let row = &mut frame[start..start + area.width as usize * 4];
+                    let value = if (y + index * 5) % 32 < 10 { 230 } else { 35 };
+                    for p in row.chunks_exact_mut(4) {
+                        p[1] = value;
+                    }
+                }
+                let kind = writer
+                    .write_frame_rgba_with_dirty_regions(
+                        (index * 1000 + 30) / 60,
+                        &frame,
+                        Some(&[area]),
+                    )
+                    .unwrap();
+                assert_eq!(kind, cvcap::FrameKind::DeltaTiles);
+            }
+        }
         writer.push_cursor(CursorSample {
             t: 0,
             nx: 0.3,
@@ -1153,7 +1205,7 @@ mod tests {
         )
         .unwrap();
         eprintln!(
-            "4K60 elapsed={:?}, bytes={}, compositor={:?}",
+            "4K60 dynamic={dynamic}, elapsed={:?}, bytes={}, compositor={:?}",
             start.elapsed(),
             output.metadata().unwrap().len(),
             std::env::var("CLICKCAPTURE_COMPOSITOR")

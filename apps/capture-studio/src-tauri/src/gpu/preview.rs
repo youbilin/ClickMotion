@@ -52,7 +52,7 @@ impl Session {
         previous: &Pose,
     ) -> Result<Vec<u8>, String> {
         let ms = ms.min(self.reader.manifest.video.duration_ms);
-        let raw = self.reader.get_frame_shared_at(ms as u32)?;
+        let raw = self.reader.get_frame_update_at(ms as u32)?;
         let pip = self
             .camera
             .layer(self.camera_path.as_deref(), edit, ms, self.output)?;

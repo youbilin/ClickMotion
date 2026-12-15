@@ -68,6 +68,15 @@ windows = { version = "0.62", features = [
   "Wdk_System_SystemServices",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+# Match wgpu-hal 25's native DX12 handles. Only NT handles cross into windows 0.62.
+windows-dx12 = { package = "windows", version = "0.58", features = [
+  "Win32_Graphics_Direct3D12",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Security",
+  "Win32_System_Threading",
+] }
+
 # Cache checks scan up to 246 MB before inference, even during local development.
 [profile.dev.package.sha2]
 opt-level = 3

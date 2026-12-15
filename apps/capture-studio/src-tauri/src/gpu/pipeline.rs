@@ -11,6 +11,17 @@ use std::sync::{Arc, Weak};
 use wgpu::{util::DeviceExt, *};
 
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+pub(crate) struct Scene<'a> {
+    pub frame: &'a FrameUpdate,
+    pub recipe: &'a EditRecipe,
+    pub pose: &'a Pose,
+    pub previous: &'a Pose,
+    pub ms: u64,
+    pub events: &'a [EventRecord],
+    pub pip: Option<&'a super::pip::Layer<'a>>,
+}
+
 fn pipeline(device: &Device, source: &str) -> RenderPipeline {
     let code = format!("{}\n{}", include_str!("shaders/fullscreen.wgsl"), source);
     let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -108,12 +119,26 @@ pub struct Compositor {
 }
 
 impl Compositor {
-    pub fn new((w, h): (u32, u32), (ow, oh): (u32, u32)) -> Result<Self, String> {
-        let (device, queue) = device::request(w.max(h).max(ow).max(oh))?;
+    pub fn new(input: (u32, u32), output: (u32, u32)) -> Result<Self, String> {
+        Self::with_backend(input, output, Backends::all(), |_| Ok((None, ()))).map(|(gpu, ())| gpu)
+    }
+
+    pub(super) fn with_backend<T>(
+        (w, h): (u32, u32),
+        (ow, oh): (u32, u32),
+        backends: Backends,
+        create_target: impl FnOnce(&Device) -> Result<(Option<Texture>, T), String>,
+    ) -> Result<(Self, T), String> {
         if [w, h, ow, oh].contains(&0) {
             return Err("Unsupported frame dimensions".into());
         }
-        let readback = Readback::new(&device, ow, oh)?;
+        let (device, queue) = device::request(w.max(h).max(ow).max(oh), backends)?;
+        let (native, output) = create_target(&device)?;
+        let readback = if native.is_none() {
+            Some(Readback::new(&device, ow, oh)?)
+        } else {
+            None
+        };
         device.push_error_scope(ErrorFilter::Validation);
         let texture = |width, height| {
             device.create_texture(&TextureDescriptor {
@@ -136,7 +161,7 @@ impl Compositor {
         };
         let source = texture(w, h);
         let scratch = texture(w, h);
-        let target = texture(ow, oh);
+        let target = native.unwrap_or_else(|| texture(ow, oh));
         let camera = texture(super::pip::SIDE, super::pip::SIDE);
         let sampler = device.create_sampler(&SamplerDescriptor {
             min_filter: FilterMode::Linear,
@@ -148,24 +173,27 @@ impl Compositor {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(e.to_string());
         }
-        Ok(Self {
-            readback: Some(readback),
-            resident: Resident::default(),
-            partial_upload: std::env::var("CLICKCAPTURE_GPU_UPLOAD").as_deref() != Ok("full"),
-            upload_scratch: Vec::new(),
-            #[cfg(test)]
-            transfers: Transfers::default(),
-            device,
-            queue,
-            scene,
-            mask,
-            source,
-            scratch,
-            target,
-            camera,
-            sampler,
-            text: Default::default(),
-        })
+        Ok((
+            Self {
+                readback,
+                resident: Resident::default(),
+                partial_upload: std::env::var("CLICKCAPTURE_GPU_UPLOAD").as_deref() != Ok("full"),
+                upload_scratch: Vec::new(),
+                #[cfg(test)]
+                transfers: Transfers::default(),
+                device,
+                queue,
+                scene,
+                mask,
+                source,
+                scratch,
+                target,
+                camera,
+                sampler,
+                text: Default::default(),
+            },
+            output,
+        ))
     }
 
     fn pass(
@@ -245,7 +273,18 @@ impl Compositor {
         consume: impl FnOnce(Cow<'_, [u8]>) -> T,
     ) -> Result<T, String> {
         let slot = self.take_readback()?;
-        let pending = self.submit(slot, frame, recipe, pose, previous, ms, events, pip)?;
+        let pending = self.submit(
+            slot,
+            Scene {
+                frame,
+                recipe,
+                pose,
+                previous,
+                ms,
+                events,
+                pip,
+            },
+        )?;
         match pending.consume(consume) {
             Ok((slot, value)) => {
                 self.readback = Some(slot);
@@ -265,17 +304,44 @@ impl Compositor {
         }
     }
 
-    pub(crate) fn submit(
-        &mut self,
-        slot: Readback,
-        frame: &FrameUpdate,
-        recipe: &EditRecipe,
-        pose: &Pose,
-        previous: &Pose,
-        ms: u64,
-        events: &[EventRecord],
-        pip: Option<&super::pip::Layer>,
-    ) -> Result<Pending, String> {
+    pub(crate) fn submit(&mut self, slot: Readback, scene: Scene<'_>) -> Result<Pending, String> {
+        let encoder = self.encode(scene)?;
+        #[cfg(test)]
+        if slot.padded() {
+            self.transfers.packed_frames += 1;
+        } else {
+            self.transfers.borrowed_frames += 1;
+        }
+        Ok(slot.submit(&self.device, &self.queue, encoder, &self.target))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn submit_shared(&mut self, scene: Scene<'_>) -> Result<(), String> {
+        let mut encoder = self.encode(scene)?;
+        // DX12 maps PRESENT to COMMON. Keep wgpu's tracker in sync with
+        // the state in which D3D11 acquires and releases the shared texture.
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(TextureTransition {
+                texture: &self.target,
+                selector: None,
+                state: TextureUses::PRESENT,
+            }),
+        );
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn encode(&mut self, scene: Scene<'_>) -> Result<CommandEncoder, String> {
+        let Scene {
+            frame,
+            recipe,
+            pose,
+            previous,
+            ms,
+            events,
+            pip,
+        } = scene;
         let (w, h) = (self.source.width(), self.source.height());
         let (ow, oh) = (self.target.width(), self.target.height());
         let raw = frame.rgba();
@@ -494,19 +560,12 @@ impl Compositor {
             &self.target,
             &layout,
         )?;
-        #[cfg(test)]
-        if slot.padded() {
-            self.transfers.packed_frames += 1;
-        } else {
-            self.transfers.borrowed_frames += 1;
-        }
-        let pending = slot.submit(&self.device, &self.queue, encoder, &self.target);
         self.resident = Resident {
             source: Arc::downgrade(raw),
             masks,
             camera: pip.map(|layer| layer.frame_index),
         };
-        Ok(pending)
+        Ok(encoder)
     }
 }
 

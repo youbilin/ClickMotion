@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod d3d11_interop;
 mod device;
 pub(crate) mod physics;
 pub(crate) mod pip;

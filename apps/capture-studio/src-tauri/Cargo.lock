@@ -620,6 +620,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "wgpu",
+ "windows 0.58.0",
  "windows 0.62.2",
  "windows-future",
 ]

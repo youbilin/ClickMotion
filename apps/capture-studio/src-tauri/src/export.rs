@@ -1,6 +1,9 @@
 mod frame_pipe;
 
+#[cfg(windows)]
+pub use crate::gpu::d3d11_interop::D3d11Frame;
 use crate::gpu::physics::{Motion, Pose};
+use crate::gpu::pipeline::Scene;
 use cvcap::{CvcapReader, EditRecipe};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -689,6 +692,112 @@ fn draw_pointer_triangle(
     }
 }
 
+struct FrameSource<'a> {
+    reader: &'a mut CvcapReader,
+    recipe: &'a EditRecipe,
+    spans: &'a [TimelineSpan],
+    fps: u32,
+    size: (u32, u32),
+    motion: Motion<'a>,
+    camera_path: Option<PathBuf>,
+    camera: crate::gpu::pip::Camera,
+    previous: Option<Pose>,
+    previous_end: u64,
+    track_changes: bool,
+}
+
+impl<'a> FrameSource<'a> {
+    fn new(
+        package: &Path,
+        reader: &'a mut CvcapReader,
+        recipe: &'a EditRecipe,
+        spans: &'a [TimelineSpan],
+        fps: u32,
+        size: (u32, u32),
+    ) -> Self {
+        Self {
+            motion: Motion::new(recipe, reader.get_cursor_at(0)),
+            camera_path: crate::gpu::pip::track(package, reader.manifest.tracks.camera.as_deref()),
+            camera: Default::default(),
+            previous: None,
+            previous_end: 0,
+            track_changes: true,
+            reader,
+            recipe,
+            spans,
+            fps,
+            size,
+        }
+    }
+
+    fn sample<T, E>(
+        &mut self,
+        index: u64,
+        fatal: impl Fn(String) -> E,
+        render: impl FnOnce(Scene<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let output_ms = index as f64 * 1000.0 / self.fps as f64;
+        let span = &self.spans[self
+            .spans
+            .partition_point(|s| s.out_end_ms as f64 <= output_ms)];
+        let ms = span.source_time_ms(output_ms);
+        let frame = if self.track_changes {
+            self.reader.get_frame_update_at(ms as u32)
+        } else {
+            self.reader.get_frame_shared_at(ms as u32).map(Into::into)
+        }
+        .map_err(&fatal)?;
+        let pose = self.motion.sample(ms, |t| self.reader.get_cursor_at(t));
+        if span.src_start_ms > self.previous_end {
+            self.previous = None;
+        }
+        self.previous_end = span.src_end_ms;
+        let pip = self
+            .camera
+            .layer(self.camera_path.as_deref(), self.recipe, ms, self.size)
+            .map_err(fatal)?;
+        let result = render(Scene {
+            frame: &frame,
+            recipe: self.recipe,
+            pose: &pose,
+            previous: self.previous.as_ref().unwrap_or(&pose),
+            ms,
+            events: self.reader.events(),
+            pip: pip.as_ref(),
+        })?;
+        self.previous = Some(pose);
+        Ok(result)
+    }
+}
+
+/// Submit the edited video track as RGBA8 frames on a native D3D11 context.
+/// Does not mux audio or create a file. Returns the drained frame count.
+/// Errors stop this stream, without replaying frames already seen by the sink.
+#[cfg(windows)]
+pub fn render_cvcap_to_d3d11(
+    package: &Path,
+    opts: &Mp4ExportOptions,
+    mut consume: impl FnMut(D3d11Frame<'_>) -> Result<(), String>,
+) -> Result<u64, String> {
+    let mut reader = CvcapReader::open(package, 4)?;
+    let recipe = reader.get_edit_recipe()?;
+    let output = target_dimensions(&recipe.aspect_ratio, &opts.resolution);
+    let fps = if opts.fps == 60 { 60 } else { 30 };
+    let video = &reader.manifest.video;
+    let spans = build_timeline_spans(&recipe, video.duration_ms);
+    let count = frame_count(&spans, fps)?;
+    let mut renderer =
+        crate::gpu::d3d11_interop::Renderer::new((video.width, video.height), output)?;
+    let mut source = FrameSource::new(package, &mut reader, &recipe, &spans, fps, output);
+    let result = (0..count).try_for_each(|index| {
+        source.sample(index, std::convert::identity, |scene| {
+            renderer.render(scene, &mut consume)
+        })
+    });
+    let drained = renderer.finish();
+    result.and(drained)
+}
+
 fn write_frames(
     package: &Path,
     writer: &mut (impl Write + Send),
@@ -703,14 +812,7 @@ fn write_frames(
 
     let src_w = reader.manifest.video.width;
     let src_h = reader.manifest.video.height;
-    let mut motion = Motion::new(recipe, reader.get_cursor_at(0));
-    let camera_path = crate::gpu::pip::track(package, reader.manifest.tracks.camera.as_deref());
-    let mut camera = crate::gpu::pip::Camera::default();
-    let sample = |index: u64| {
-        let output_ms = index as f64 * 1000.0 / fps as f64;
-        let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
-        (span, span.source_time_ms(output_ms))
-    };
+    let mut source = FrameSource::new(package, reader, recipe, spans, fps, (out_w, out_h));
     let gpu = if std::env::var("CLICKCAPTURE_COMPOSITOR").as_deref() == Ok("cpu") {
         None
     } else {
@@ -734,38 +836,11 @@ fn write_frames(
             "ClickCapture readback buffers={}",
             1 + usize::from(second.is_some())
         );
-        let mut previous = None;
-        let mut previous_end = 0;
         let written = frame_pipe::run(
             frame_count,
             first,
             second,
-            |index, slot| {
-                let (span, src_ms) = sample(index);
-                let source = reader.get_frame_update_at(src_ms as u32).map_err(Fatal)?;
-                let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
-                if span.src_start_ms > previous_end {
-                    previous = None;
-                }
-                previous_end = span.src_end_ms;
-                let pip = camera
-                    .layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))
-                    .map_err(Fatal)?;
-                let pending = gpu
-                    .submit(
-                        slot,
-                        &source,
-                        recipe,
-                        &pose,
-                        previous.as_ref().unwrap_or(&pose),
-                        src_ms,
-                        reader.events(),
-                        pip.as_ref(),
-                    )
-                    .map_err(Gpu)?;
-                previous = Some(pose);
-                Ok(pending)
-            },
+            |index, slot| source.sample(index, Fatal, |scene| gpu.submit(slot, scene).map_err(Gpu)),
             |pending| {
                 let (slot, result) = pending
                     .consume(|rgba| writer.write_all(&rgba))
@@ -784,22 +859,37 @@ fn write_frames(
 
     // A failed map can lag the decoder by a frame. Seek all source-clock
     // inputs back to the first unwritten frame without pinning RGBA snapshots.
+    source.track_changes = false;
     let mut text = crate::gpu::text_glyphon::Text::default();
     for index in written..frame_count {
-        let (_, src_ms) = sample(index);
-        let source = reader.get_frame_shared_at(src_ms as u32)?;
-        let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
-        let pip = camera.layer(camera_path.as_deref(), recipe, src_ms, (out_w, out_h))?;
-        let mut frame =
-            composite_cvcap_frame(&source, src_w, src_h, out_w, out_h, recipe, &pose, src_ms);
-        if let Some(layer) = pip {
-            layer.draw(&mut frame, (out_w, out_h));
-        }
-        let layout = text.layout(recipe, reader.events(), src_ms, out_w, out_h);
-        text.cpu(&mut frame, out_w, out_h, &layout);
-        writer.write_all(&frame).map_err(|e| e.to_string())?;
+        source.sample(index, std::convert::identity, |scene| {
+            let mut frame = composite_cvcap_frame(
+                scene.frame.rgba(),
+                src_w,
+                src_h,
+                out_w,
+                out_h,
+                recipe,
+                scene.pose,
+                scene.ms,
+            );
+            if let Some(layer) = scene.pip {
+                layer.draw(&mut frame, (out_w, out_h));
+            }
+            let layout = text.layout(recipe, scene.events, scene.ms, out_w, out_h);
+            text.cpu(&mut frame, out_w, out_h, &layout);
+            writer.write_all(&frame).map_err(|e| e.to_string())
+        })?;
     }
     Ok(())
+}
+
+fn frame_count(spans: &[TimelineSpan], fps: u32) -> Result<u64, String> {
+    let duration_ms = spans
+        .last()
+        .ok_or("No source video remaining after cuts.")?
+        .out_end_ms;
+    Ok((duration_ms * fps as u64).div_ceil(1000))
 }
 
 fn pipe_frames(
@@ -811,11 +901,7 @@ fn pipe_frames(
     fps: u32,
     (out_w, out_h): (u32, u32),
 ) -> Result<(), String> {
-    let duration_ms = spans
-        .last()
-        .ok_or("No source video remaining after cuts.")?
-        .out_end_ms;
-    let frame_count = (duration_ms * fps as u64).div_ceil(1000);
+    let frame_count = frame_count(spans, fps)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -1213,13 +1299,15 @@ mod tests {
                     };
                     gpu.submit(
                         slot,
-                        &source,
-                        &recipe,
-                        &pose,
-                        &pose,
-                        i * 40,
-                        &[],
-                        Some(&camera),
+                        Scene {
+                            frame: &source,
+                            recipe: &recipe,
+                            pose: &pose,
+                            previous: &pose,
+                            ms: i * 40,
+                            events: &[],
+                            pip: Some(&camera),
+                        },
                     )
                     .map_err(Fatal)
                 },
@@ -1553,6 +1641,55 @@ mod tests {
             rate: 2.0,
         }];
         recipe
+    }
+
+    #[test]
+    fn shared_frame_source_resets_motion_history_at_cuts_and_seeks_back_for_cpu() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("edits.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 64,
+                height: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (ms, color) in [(0, 10), (250, 20), (500, 30)] {
+            writer
+                .write_frame_rgba(ms, &[color, 0, 0, 255].repeat(64 * 64))
+                .unwrap();
+        }
+        writer.finish(Some(1000), false).unwrap();
+        let mut reader = CvcapReader::open(&dir, 4).unwrap();
+        let recipe = fixture_recipe_with_cut_and_speed_ramp();
+        let spans = build_timeline_spans(&recipe, 1000);
+        assert_eq!(frame_count(&spans, 60).unwrap(), 30);
+        assert!(frame_count(&[], 60).is_err());
+        let mut source = FrameSource::new(&dir, &mut reader, &recipe, &spans, 60, (64, 64));
+        for (index, ms, color, reset) in [
+            (0, 0, 10, true),
+            (14, 233, 10, false),
+            (15, 500, 30, true),
+            (16, 533, 30, false),
+            (29, 967, 30, false),
+        ] {
+            source
+                .sample(index, std::convert::identity, |scene| {
+                    assert_eq!((scene.ms, scene.frame.rgba()[0]), (ms, color));
+                    assert_eq!(std::ptr::eq(scene.pose, scene.previous), reset);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        source.track_changes = false;
+        source
+            .sample(14, std::convert::identity, |scene| {
+                assert_eq!((scene.ms, scene.frame.rgba()[0]), (233, 10));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

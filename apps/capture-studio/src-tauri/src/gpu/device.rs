@@ -1,7 +1,10 @@
 use wgpu::*;
 
-pub fn request(max_dimension: u32) -> Result<(Device, Queue), String> {
-    let instance = Instance::new(&InstanceDescriptor::default());
+pub fn request(max_dimension: u32, backends: Backends) -> Result<(Device, Queue), String> {
+    let instance = Instance::new(&InstanceDescriptor {
+        backends,
+        ..Default::default()
+    });
     let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
         power_preference: PowerPreference::HighPerformance,
         ..Default::default()

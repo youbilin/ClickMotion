@@ -58,8 +58,10 @@ test('Phase 1: ClickCapture strict physical decoupling & anti-goal compliance', 
       );
     }
     for (const term of forbiddenTerms) {
+      // NV12 is a Windows pixel format. Keep checking every other occurrence of V12.
+      const source = term === 'V12' ? text.replace(/\b(?:DXGI_FORMAT_|MFVideoFormat_)?NV12\b/g, '') : text;
       assert.equal(
-        text.includes(term),
+        source.includes(term),
         false,
         `Forbidden V12 internal term "${term}" found in ${file}`,
       );

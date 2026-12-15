@@ -1,6 +1,7 @@
-import { DEFAULT_TILE_SIZE } from './constants.js';
+import { CVCF_HEADER_BYTES, DEFAULT_TILE_SIZE } from './constants.js';
 import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
+import { CvcapWorkerTransportError, createCvcapDecodeWorker } from './decode-worker-client.js';
 import { defaultEditRecipe, normalizeEditRecipe, validateManifest } from './schema.js';
 import { codecIdFromEncoding, decodeCvfHeader, decodeIndexRecords } from './tile-diff.js';
 
@@ -34,6 +35,8 @@ export function openCvcapFromBuffers({
   mediaUrls = {},
   onSaveEdit = null,
   cacheFrames = 64,
+  decodeInWorker = true,
+  workerFactory,
 } = {}) {
   const manifest = typeof rawManifest === 'string' ? JSON.parse(rawManifest) : rawManifest;
   const mCheck = validateManifest(manifest);
@@ -46,8 +49,7 @@ export function openCvcapFromBuffers({
 
   const idxBytes = toUint8Array(framesIdx);
   const cvfBytes = toUint8Array(screenCvf);
-  const header = decodeCvfHeader(cvfBytes.subarray(0, 16));
-  const entries = decodeIndexRecords(idxBytes);
+  const header = decodeCvfHeader(cvfBytes.subarray(0, CVCF_HEADER_BYTES));
   const codec = codecIdFromEncoding(header.encoding);
 
   const cursorSamples = parseJsonLines(typeof cursorJsonl === 'string' ? cursorJsonl : new TextDecoder().decode(cursorJsonl))
@@ -61,22 +63,55 @@ export function openCvcapFromBuffers({
       : (editJson || defaultEditRecipe()),
   );
 
-  const decoder = new CvcapFrameDecoder({
+  const decoderOptions = {
     width: manifest.video.width,
     height: manifest.video.height,
     tileSize: manifest.video.tileSize || DEFAULT_TILE_SIZE,
     codec,
-    entries,
     cacheFrames,
-    readChunkBytes: async (offset, length) => cvfBytes.subarray(offset, offset + length),
-  });
+    readChunkBytes(offset, length) {
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
+          offset < CVCF_HEADER_BYTES || length <= 0 || length > cvfBytes.length - offset) {
+        throw new RangeError(`CVF chunk range ${offset}+${length} is outside the stream.`);
+      }
+      return cvfBytes.subarray(offset, offset + length);
+    },
+  };
+  let decoder = null;
+  let worker = null;
+  let tryWorker = decodeInWorker && (workerFactory || typeof Worker === 'function');
+  let closed = false;
+
+  const getMainThreadDecoder = () => {
+    decoder ??= new CvcapFrameDecoder({ ...decoderOptions, entries: decodeIndexRecords(idxBytes) });
+    return decoder;
+  };
+  if (!tryWorker) getMainThreadDecoder();
 
   return {
     manifest,
     durationMs: manifest.video.durationMs,
 
     async getFrameAt(timeMs) {
-      return decoder.getFrameAt(timeMs);
+      if (closed) throw new Error('CvcapReader is closed.');
+      if (tryWorker) {
+        tryWorker = false;
+        try {
+          worker = createCvcapDecodeWorker({ ...decoderOptions, framesIdx: idxBytes, workerFactory });
+        } catch {
+          // A browser policy can block Worker construction synchronously.
+        }
+      }
+      if (worker) {
+        try {
+          return await worker.getFrameAt(timeMs);
+        } catch (error) {
+          if (closed) throw new Error('CvcapReader is closed.');
+          if (!(error instanceof CvcapWorkerTransportError)) throw error;
+          worker = null;
+        }
+      }
+      return getMainThreadDecoder().getFrameAt(timeMs);
     },
 
     getCursorAt(timeMs) {
@@ -109,7 +144,10 @@ export function openCvcapFromBuffers({
     },
 
     async close() {
-      decoder.close();
+      if (closed) return;
+      closed = true;
+      worker?.close();
+      decoder?.close();
     },
   };
 }
@@ -165,6 +203,8 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     editJson: editText ? JSON.parse(editText) : null,
     mediaUrls,
     cacheFrames: options.cacheFrames,
+    decodeInWorker: options.decodeInWorker,
+    workerFactory: options.workerFactory,
     onSaveEdit: options.onSaveEdit || (async (recipe) => {
       if (options.persistViaPut) {
         await fetchImpl(`${root}/${manifest.tracks.edit || 'edit.json'}`, {

@@ -21,6 +21,15 @@
 - 脏矩形会按裁剪、缩放后的输出尺寸映射到 CVF tile 网格，并在采集帧到达快于编码循环时合并。`Some(&[])` 保留静止帧的零字节 `FRAME_SKIP` 语义。元数据缺失或无效时自动退回像素 diff，不会把旧系统的空脏区误判为静止。
 - Windows 10 / Windows 11 23H2 及更早版本仍使用现有 SIMD/像素 diff 路径。DXGI `MoveRects` 仍标记为未接入，display capture 不会虚报该能力。
 
+## 浏览器 CVF 预览的 Web Worker 解码
+
+- `openCvcapFromBuffers` 在浏览器支持模块 Worker 时，将索引和解码任务交给 `cvcap-decode.worker.js`。Worker 接收可转移的索引字节并自行解析帧记录，避免结构化克隆大量索引对象。它按恢复帧所需范围向主线程请求 CVF chunk，避免把完整 `.cvf` 文件再复制一份到 Worker。
+- 主线程只复制索引和请求的 chunk 字节。Worker 将解码后的 RGBA 帧复制为快照再转移所有权，保留原帧供 LRU 和并发请求复用。关闭 Reader 会立即终止 Worker，并取消尚未完成的请求。ClickCapture 切换或关闭素材时释放旧 Reader，返回同一份采录单时保留仍在使用的 Reader。
+- Worker 创建、初始化、通信或运行时发生基础设施错误时，Reader 自动切换到现有主线程解码器。文件格式错误和解码错误仍正常向调用方抛出，避免被静默掩盖。
+- 无 Worker 环境继续直接使用主线程解码器。保留 `decodeInWorker: false` 显式关闭能力，便于集成回归和故障排查。
+- ClickCapture 使用 ES 模块构建 Worker，入口从约 1.8 MB 降至约 15 KB。仅 ZPNG 路径按需加载约 1.8 MB 的 Zstandard 模块。主线程回退和 Worker 各生成一份该依赖，分发体积仍有优化空间。
+- 桌面工作台保留原生预览优先级。浏览器及桌面软件回退路径使用上述 JavaScript 解码器，WebP 仍依赖浏览器原生解码。
+
 ## 自动化验证
 
 - `node --test tests/v3-cvcap-codecs.test.mjs`：5 项通过，包括强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
@@ -28,19 +37,30 @@
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml`：4 项 Rust 测试通过。
 - ClickCapture Rust 测试：30 项通过，3 项 opt-in 测试按其环境要求跳过。
 - `npm run check`：通过。
-- `npm test`：47 项通过。
+- 工作台生产构建通过，`npm test` 共 53 项通过。
+- `node --test tests/v3-cvcap-worker.test.mjs` 通过 6 项。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消与坏数据报错。Chromium 在生产构建中逐字节验证四种 CVF 编码的 Worker 首帧，并检查 Zstandard 按需加载和离开工作台后的 Worker 释放。
+
+## Worker 阶段待验证
+
+- 需要在实际 WebView2 中以真实 4K 包测量 seek 延迟、主线程长任务和内存占用。Chromium 小样本回归只验证功能。
+- `openCvcapFromBaseUrl` 当前仍先把 `screen.cvf` 完整下载到主线程内存，再按需把单个 chunk 传给 Worker。HTTP Range / WebSocket 按 seek 拉取还未实现。
 
 ## 尚未验收的指标与剩余工作
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects、WASM/WebWorker/WebGPU 高性能预览仍未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，但尚未完成真实设备上的压缩率与 CPU 基准。
+- DXGI MoveRects、Rust-WASM 帧解码、SharedArrayBuffer 与 WebGPU 增量纹理上传尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。
 
 ## 复现
 
 ```powershell
 npm ci --prefix packages/cvcap
+npm ci --prefix apps/motion-engine
+npm ci --prefix apps/capture-studio/ui
+npx --prefix apps/motion-engine playwright install chromium
+npm run build:capture
 npm run check
+node --test tests/v3-cvcap-worker.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
 npm test

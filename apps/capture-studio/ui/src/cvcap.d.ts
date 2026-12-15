@@ -30,6 +30,8 @@ declare module '@clickvideo/cvcap' {
     mediaUrls?: Record<string, string | null>;
     onSaveEdit?: ((recipe: any) => Promise<void>) | null;
     cacheFrames?: number;
+    decodeInWorker?: boolean;
+    workerFactory?: (() => Worker | null) | null;
   }): any;
 
   export function openCvcapFromBaseUrl(baseUrl: string, options?: Record<string, any>): Promise<any>;

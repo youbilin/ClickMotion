@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  // Keep the dynamically imported Zstd backend out of the initial decoder worker.
+  worker: { format: 'es' },
   resolve: {
     alias: {
       '@clickvideo/cvcap': resolve(import.meta.dirname, '../../../packages/cvcap/browser.js'),

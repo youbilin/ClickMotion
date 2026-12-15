@@ -19,6 +19,9 @@ type ViewMode =
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>({ kind: 'home' });
   const [recent, setRecent] = useState<RecentCaptureItem[]>([]);
+  // Returning to the shotlist may keep the same package open for another edit.
+  const reader = view.kind === 'home' ? null : view.pkg?.reader;
+  useEffect(() => () => { void reader?.close(); }, [reader]);
 
   const refreshRecent = useCallback(async () => {
     const items = await listRecentCaptures();

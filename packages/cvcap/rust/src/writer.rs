@@ -6,7 +6,10 @@ use crate::format::{
 };
 use crate::qoi::encode_qoi_rgba;
 use crate::webp::encode_webp_rgba;
+use crate::zpng::encode_zpng;
+use crate::lz4::encode_lz4;
 use serde::Serialize;
+use rayon::prelude::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -201,12 +204,18 @@ impl CvcapWriter {
                 self.prev_rgba = Some(curr.to_vec());
                 (FrameKind::Keyframe, off, total_len)
             } else {
+                let encoded_tiles: Result<Vec<(u16, u16, Vec<u8>)>, String> = dirty_tiles
+                    .par_iter()
+                    .map(|tile| {
+                        let tile_rgba = extract_tile_rgba(curr, self.config.width, tile.x, tile.y, tile.w, tile.h);
+                        let encoded = self.encode_tile(&tile_rgba, tile.w, tile.h)?;
+                        Ok((tile.col, tile.row, encoded))
+                    })
+                    .collect();
                 let mut body = Vec::new();
-                for tile in &dirty_tiles {
-                    let tile_rgba = extract_tile_rgba(curr, self.config.width, tile.x, tile.y, tile.w, tile.h);
-                    let encoded = self.encode_tile(&tile_rgba, tile.w, tile.h)?;
-                    body.extend_from_slice(&tile.col.to_le_bytes());
-                    body.extend_from_slice(&tile.row.to_le_bytes());
+                for (col, row, encoded) in encoded_tiles? {
+                    body.extend_from_slice(&col.to_le_bytes());
+                    body.extend_from_slice(&row.to_le_bytes());
                     body.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
                     body.extend_from_slice(&encoded);
                 }
@@ -254,6 +263,8 @@ impl CvcapWriter {
         match self.config.encoding {
             TileEncoding::Webp => encode_webp_rgba(rgba, w, h),
             TileEncoding::Qoi => encode_qoi_rgba(rgba, w, h),
+            TileEncoding::Zpng => encode_zpng(rgba, w, h),
+            TileEncoding::Lz4 => encode_lz4(rgba, w, h),
         }
     }
 

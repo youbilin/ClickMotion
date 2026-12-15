@@ -1,6 +1,8 @@
 import {
   CODEC_QOI,
   CODEC_WEBP,
+  CODEC_ZPNG,
+  CODEC_LZ4,
   DEFAULT_TILE_SIZE,
   FRAME_DELTA_TILES,
   FRAME_KEYFRAME,
@@ -8,6 +10,8 @@ import {
 } from './constants.js';
 import { decodeQoi } from './codecs/qoi.js';
 import { decodeWebp } from './codecs/webp.js';
+import { decodeZpng } from './codecs/zpng.js';
+import { decodeLz4 } from './codecs/lz4.js';
 import { blitTileRgba, decodeChunk, findFrameIndexAt } from './tile-diff.js';
 
 export class FrameLruCache {
@@ -75,6 +79,12 @@ export class CvcapFrameDecoder {
     }
     if (this.codec === CODEC_WEBP) {
       return decodeWebp(bytes);
+    }
+    if (this.codec === CODEC_ZPNG) {
+      return decodeZpng(bytes);
+    }
+    if (this.codec === CODEC_LZ4) {
+      return decodeLz4(bytes);
     }
     throw new Error(`Unsupported CVF codec id: ${this.codec}`);
   }

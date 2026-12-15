@@ -4,6 +4,8 @@ export * from './src/cursor.js';
 export * from './src/tile-diff.js';
 export { encodeQoi, decodeQoi } from './src/codecs/qoi.js';
 export { encodeWebp, decodeWebp, readWebpDimensions } from './src/codecs/webp.js';
+export { encodeZpng, decodeZpng } from './src/codecs/zpng.js';
+export { encodeLz4, decodeLz4, compressLz4Block, decompressLz4Block } from './src/codecs/lz4.js';
 export { CvcapFrameDecoder, FrameLruCache } from './src/decoder.js';
 export { CvcapWriter } from './src/writer.js';
 export { openCvcap, validateCvcap } from './src/reader.js';

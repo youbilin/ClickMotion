@@ -2,6 +2,8 @@ pub mod format;
 pub mod qoi;
 pub mod reader;
 pub mod webp;
+pub mod zpng;
+pub mod lz4;
 pub mod writer;
 
 pub use format::*;

@@ -1,6 +1,8 @@
 import {
   CODEC_QOI,
   CODEC_WEBP,
+  CODEC_ZPNG,
+  CODEC_LZ4,
   CVCF_HEADER_BYTES,
   CVCF_MAGIC,
   CVCF_VERSION,
@@ -87,12 +89,16 @@ export function blitTileRgba(dstRgba, dstWidth, tileRgba, x, y, w, h) {
 export function codecIdFromEncoding(encoding) {
   if (encoding === 'cvf-tile-webp') return CODEC_WEBP;
   if (encoding === 'cvf-tile-qoi') return CODEC_QOI;
+  if (encoding === 'cvf-tile-zpng') return CODEC_ZPNG;
+  if (encoding === 'cvf-tile-lz4') return CODEC_LZ4;
   throw new Error(`Unsupported CVF tile encoding: ${encoding}`);
 }
 
 export function encodingFromCodecId(codecId) {
   if (codecId === CODEC_WEBP) return 'cvf-tile-webp';
   if (codecId === CODEC_QOI) return 'cvf-tile-qoi';
+  if (codecId === CODEC_ZPNG) return 'cvf-tile-zpng';
+  if (codecId === CODEC_LZ4) return 'cvf-tile-lz4';
   throw new Error(`Unsupported CVF codec id: ${codecId}`);
 }
 

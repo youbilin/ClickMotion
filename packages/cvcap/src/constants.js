@@ -7,6 +7,8 @@ export const CVCF_VERSION = 1;
 
 export const CODEC_WEBP = 1;
 export const CODEC_QOI = 2;
+export const CODEC_ZPNG = 3;
+export const CODEC_LZ4 = 4;
 
 export const FRAME_SKIP = 0;
 export const FRAME_DELTA_TILES = 1;
@@ -43,6 +45,8 @@ export const EVENT_KINDS = Object.freeze([
 export const ENCODINGS = Object.freeze([
   'cvf-tile-webp',
   'cvf-tile-qoi',
+  'cvf-tile-zpng',
+  'cvf-tile-lz4',
   'mkv-ffv1',
 ]);
 

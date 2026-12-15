@@ -11,6 +11,8 @@ pub const INDEX_RECORD_BYTES: usize = 24;
 
 pub const CODEC_WEBP: u16 = 1;
 pub const CODEC_QOI: u16 = 2;
+pub const CODEC_ZPNG: u16 = 3;
+pub const CODEC_LZ4: u16 = 4;
 
 pub const DEFAULT_TILE_SIZE: u32 = 128;
 pub const DEFAULT_KEYFRAME_INTERVAL_MS: u32 = 2000;
@@ -39,6 +41,8 @@ impl FrameKind {
 pub enum TileEncoding {
     Webp,
     Qoi,
+    Zpng,
+    Lz4,
 }
 
 impl TileEncoding {
@@ -46,6 +50,8 @@ impl TileEncoding {
         match self {
             TileEncoding::Webp => "cvf-tile-webp",
             TileEncoding::Qoi => "cvf-tile-qoi",
+            TileEncoding::Zpng => "cvf-tile-zpng",
+            TileEncoding::Lz4 => "cvf-tile-lz4",
         }
     }
 
@@ -53,6 +59,8 @@ impl TileEncoding {
         match self {
             TileEncoding::Webp => CODEC_WEBP,
             TileEncoding::Qoi => CODEC_QOI,
+            TileEncoding::Zpng => CODEC_ZPNG,
+            TileEncoding::Lz4 => CODEC_LZ4,
         }
     }
 
@@ -60,6 +68,8 @@ impl TileEncoding {
         match raw {
             "cvf-tile-webp" => Ok(TileEncoding::Webp),
             "cvf-tile-qoi" => Ok(TileEncoding::Qoi),
+            "cvf-tile-zpng" => Ok(TileEncoding::Zpng),
+            "cvf-tile-lz4" => Ok(TileEncoding::Lz4),
             _ => Err(format!("Unsupported tile encoding: {raw}")),
         }
     }
@@ -68,6 +78,8 @@ impl TileEncoding {
         match id {
             CODEC_WEBP => Ok(TileEncoding::Webp),
             CODEC_QOI => Ok(TileEncoding::Qoi),
+            CODEC_ZPNG => Ok(TileEncoding::Zpng),
+            CODEC_LZ4 => Ok(TileEncoding::Lz4),
             _ => Err(format!("Unsupported codec id: {id}")),
         }
     }

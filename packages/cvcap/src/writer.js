@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import {
   CODEC_QOI,
   CODEC_WEBP,
+  CODEC_ZPNG,
+  CODEC_LZ4,
   CVCAP_SCHEMA,
   DEFAULT_KEYFRAME_INTERVAL_MS,
   DEFAULT_TILE_SIZE,
@@ -13,6 +15,8 @@ import {
 } from './constants.js';
 import { encodeQoi } from './codecs/qoi.js';
 import { encodeWebp } from './codecs/webp.js';
+import { encodeZpng } from './codecs/zpng.js';
+import { encodeLz4 } from './codecs/lz4.js';
 import { clusterEventsToZooms } from './cursor.js';
 import { defaultEditRecipe, normalizeEditRecipe } from './schema.js';
 import {
@@ -93,6 +97,12 @@ export class CvcapWriter {
     }
     if (this.codec === CODEC_WEBP) {
       return encodeWebp(rgba, width, height);
+    }
+    if (this.codec === CODEC_ZPNG) {
+      return encodeZpng(rgba, width, height);
+    }
+    if (this.codec === CODEC_LZ4) {
+      return encodeLz4(rgba, width, height);
     }
     throw new Error(`Unsupported codec ${this.codec}`);
   }

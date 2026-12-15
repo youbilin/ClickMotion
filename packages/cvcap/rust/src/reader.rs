@@ -4,6 +4,8 @@ use crate::format::{
 };
 use crate::qoi::decode_qoi_rgba;
 use crate::webp::decode_webp_rgba;
+use crate::zpng::decode_zpng;
+use crate::lz4::decode_lz4;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -314,6 +316,8 @@ impl CvcapReader {
         match self.encoding {
             TileEncoding::Webp => decode_webp_rgba(payload),
             TileEncoding::Qoi => decode_qoi_rgba(payload),
+            TileEncoding::Zpng => decode_zpng(payload),
+            TileEncoding::Lz4 => decode_lz4(payload),
         }
     }
 }

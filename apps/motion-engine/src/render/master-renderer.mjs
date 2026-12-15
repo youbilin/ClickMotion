@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { exportSrt } from '../captions/captions.js';
 import { generateReviewPlayer } from '../review-player/index.mjs';
-import { mixMasterAudio } from './audio-mixer.mjs';
+import { renderAudio } from './audio-cache.mjs';
 import { launchBrowser } from './browser.mjs';
 import { renderVideo, validateMaxWorkers } from './video-renderer.mjs';
 import { resolveEncoder } from './hw-encoder.mjs';
@@ -243,14 +243,14 @@ export async function renderMaster({
     .map((s) => ({ atMs: s.startMs, mechanism: s.carryOver.mechanism }));
 
   const audioPath = path.join(outDir, 'audio', 'master.wav');
-  const audioRes = await mixMasterAudio({
+  const audioRes = await renderAudio({
     voiceovers: renderTimeline.voiceovers || [],
     totalDurationMs: renderTimeline.totalDurationMs,
     transitions,
     scorePreset,
     outputWavPath: audioPath, targetLufs, signal,
     ffmpeg,
-  });
+  }, segmentCache && path.join(outDir, '.clickmotion-cache'));
 
   // 2. Write captions.srt & Web Review Player (`review.html`)
   const srtPath = path.join(outDir, 'captions.srt');
@@ -274,6 +274,7 @@ export async function renderMaster({
   });
   return {
     outputPath: absOut, srtPath, reviewPath, audioPath: audioRes.wavPath,
+    audioCacheHit: audioRes.cacheHit,
     loudness: audioRes.loudness, durationMs: renderTimeline.totalDurationMs, ...dims, fps: targetFps, mode, ...video,
   };
 }

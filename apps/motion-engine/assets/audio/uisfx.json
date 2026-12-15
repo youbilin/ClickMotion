@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/romainsimon/uisfx",
+  "revision": "9950fe66f993a6660dab9c2651dcbcd899ffd83b",
+  "license": "CC0-1.0",
+  "cues": [
+    { "file": "key.wav", "source": "mechanical/press.ogg", "sha256": "c8f9c636200cd23de8a2faed5cc78bb3736851b9151e392984300a31e6ba9138" },
+    { "file": "snap.wav", "source": "studio/snap.ogg", "sha256": "5f2a4896c5573dca7d088e19e2151afe8f445ab87f2c79ed4431fe4256664f3c" },
+    { "file": "swipe.wav", "source": "studio/swipe.ogg", "sha256": "99a13b8e43cbef1326577dcaa3ff35e83b6f769a84d05f69e9077fe740074b26" },
+    { "file": "glass.wav", "source": "glass/snap.ogg", "sha256": "656ae75c9bd8f0db281fc8cc0279bbbd013f642061838f9c265183b7f403fa92" }
+  ]
+}

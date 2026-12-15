@@ -1,6 +1,8 @@
-// Rebuild only the original sample bank. No recordings or external instruments.
+// Original sounds are built offline. Supply a pinned UI SFX checkout to rebuild the four imported cues.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { pcmToWav } from '../src/render/media.mjs';
+import path from 'node:path';
+import { decodeAudio, pcmToWav } from '../src/render/media.mjs';
 
 const dir = new URL('../assets/audio/', import.meta.url);
 fs.mkdirSync(dir, { recursive: true });
@@ -37,17 +39,16 @@ function resonator(hz, decay) {
   };
 }
 
-function impact(frequencies, decay, release = false) {
+function impact(frequencies, decay) {
   const modes = frequencies.map((hz, i) => resonator(hz, decay / (1 + i * 0.35)));
   return (t) => {
-    const onset = release && t > 0.065 ? t - 0.065 : t;
-    const strike = noise() * Math.exp(-onset * 1400) * (onset === t ? 1 : 0.45);
+    const strike = noise() * Math.exp(-t * 1400);
     return modes.reduce((sum, mode) => sum + mode(strike), strike * 2);
   };
 }
 
-sample('key', 0.16, impact([460, 913, 2500, 4100], 0.012, true));
-sample('glass', 0.55, impact([1220, 2094, 3460, 4270], 0.095));
+// Preserve the seed position after the two retired key and glass patches.
+for (let i = 0; i < 7680 + 26400; i++) noise();
 sample('sub', 0.5, impact([61, 98, 182], 0.105));
 let air = 0;
 let bass = 0;
@@ -69,4 +70,21 @@ for (const [name, frequencies] of Object.entries({
     const gain = name === 'precision-pulse' ? 0.12 + Math.exp(-beat * 5) : 0.3 + Math.exp(-beat);
     return sum + mode(noise() * gain);
   }, 0));
+}
+
+if (process.argv[2]) {
+  const sources = JSON.parse(fs.readFileSync(new URL('uisfx.json', dir), 'utf8'));
+  const cues = [];
+  for (const { file, source, sha256 } of sources.cues) {
+    const input = path.resolve(process.argv[2], 'packages/uisfx/sounds', source);
+    const digest = createHash('sha256').update(fs.readFileSync(input)).digest('hex');
+    if (digest !== sha256) throw new Error('Unexpected UI SFX source for ' + file);
+    const { samples } = await decodeAudio(input, { sampleRate: rate, channels: 1 });
+    const peak = samples.reduce((max, x) => Math.max(max, Math.abs(x)), 0);
+    if (!(peak > 0 && peak < 1)) throw new Error('Invalid peak in ' + file);
+    // Keep the attack. Gently ramp both endpoints and preserve the full decay.
+    const pcm = samples.map((v, i) => v * 0.8 / peak * Math.min(1, i / 12, (samples.length - 1 - i) / 240));
+    cues.push([file, pcmToWav(pcm)]);
+  }
+  for (const [file, wav] of cues) fs.writeFileSync(new URL(file, dir), wav);
 }

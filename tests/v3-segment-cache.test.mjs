@@ -48,12 +48,14 @@ test('independent renders preserve frame boundaries, reuse intact shots and prod
   const render = (frameDriver = 'auto') =>
     renderMaster({ timeline, workspaceDir: dir, segmentCache: true, encoder: 'libx264', frameDriver });
   const first = await render();
+  assert.equal(first.audioCacheHit, false);
   assert.equal(first.frameDriver, 'cdp', first.frameDriverFallback);
   assert.deepEqual(first.cache.misses, ['one', 'two', 'three']);
   assert.ok(first.concurrency >= 1 && first.concurrency <= Math.min(8, physicalCpuCount()));
   assert.deepEqual(frameRanges(timeline).map((j) => j.end - j.start), [8, 7, 7]);
   timeline.segments[1].narration = 'changed narration';
   const second = await render();
+  assert.equal(second.audioCacheHit, true);
   assert.deepEqual(second.cache.hits, ['one', 'three']);
   assert.deepEqual(second.cache.misses, ['two']);
   const warm = await render();
@@ -70,7 +72,7 @@ test('independent renders preserve frame boundaries, reuse intact shots and prod
   const params = { encoder: 'libx264', crf: 18,
     preset: 'medium', lossless: false, pixFmt: 'yuv420p', frameDriver: 'cdp' };
   assert.ok((await planSegments(timeline, cache, params)).every((j) => j.hit));
-  const files = fs.readdirSync(cache);
+  const files = fs.readdirSync(cache).filter((name) => name !== 'audio.json');
   assert.ok(files.every((name) => /^[a-f0-9]{64}\.mp4(\.sha256)?$/.test(name)));
   // Inspect the individual PNG and JPEG shots too. Concat may expose only
   // the first segment's color metadata when probing the final container.

@@ -77,7 +77,7 @@ export async function mixMasterAudio({
     }
   }
 
-  // Smooth ducking envelope (120ms attack/release moving box)
+  // Smooth ducking envelope (80ms attack/release moving box)
   const smoothWin = Math.round(sampleRate * 0.08);
   let acc = smoothWin;
   const smoothed = new Float32Array(totalFrames);
@@ -95,8 +95,11 @@ export async function mixMasterAudio({
     stereo[i * 2 + 1] += (scoreBed[i * 2 + 1] || 0) * duck;
   }
 
+  const effects = new Map();
   for (const tr of scorePreset === 'silent' ? [] : transitions) {
-    const sfx = synthesizeTransitionSfx(tr.mechanism || 'camera-pan', sampleRate);
+    const mechanism = tr.mechanism || 'camera-pan';
+    if (!effects.has(mechanism)) effects.set(mechanism, synthesizeTransitionSfx(mechanism, sampleRate));
+    const sfx = effects.get(mechanism);
     const startFrame = Math.max(0, Math.round(((tr.atMs || 0) / 1000) * sampleRate));
     for (let i = 0; i < sfx.length; i += 1) {
       const f = startFrame + i;

@@ -1,5 +1,15 @@
 # ClickMotion M2-2 开发与验证记录
 
+## 2026-12-15 转场选音与母带复用
+
+从 [UI SFX 的固定版本](https://github.com/romainsimon/uisfx/tree/9950fe66f993a6660dab9c2651dcbcd899ffd83b/packages/uisfx/sounds) 比较 22 个候选的起音、衰减与频谱，选入 4 个 CC0 合成短音。仅引入处理后的 PCM，不引入播放库。硬切使用 studio/snap，终端衔接使用频率较低的 mechanical/press，代码变形使用 glass/snap，横移使用 studio/swipe。缩放和深度桥接保留原有空气声和低频重音。三套背景铺底保持原文件。完整音库约 3.08 MB，[授权和复现说明](../../apps/motion-engine/assets/audio/README.md) 随库保存。
+
+新音效在混音前按实际增益测得最响连续 100 ms RMS 介于 −40.19 与 −38.13 dBFS，首尾采样为零。将四种转场分别置于 260、1310、2360、3410 ms，配合已有 4320 ms 百炼旁白和默认铺底，输出 4680 ms 立体声 WAV。FFmpeg 独立复测为 −14.00 LUFS、−1.43 dBTP。这是单个样本的电平验证，实际混音仍需结合口播试听。
+
+启用分镜缓存时，渲染会校验 `audio/master.wav` 与 `.clickmotion-cache/audio.json`。命中时跳过解码、混音和双遍响度调整，返回 `audioCacheHit: true`。仅保存一份母带。校验覆盖实际旁白内容、时间、增益、转场、用到的音效与铺底、时长、响度、FFmpeg 版本和混音代码。静音预设忽略转场，保留人声。关闭分镜缓存也会关闭母带复用。改变标题、分辨率或帧率不影响音频。回归覆盖损坏文件、残缺校验信息、就地替换旁白与参数修改。
+
+复现命令为 `node --test --test-concurrency=1 tests/v3-audio.test.mjs tests/v3-segment-cache.test.mjs`。
+
 ## 2026-12-15 七原语渲染基准与并发预算
 
 ### 运行方法

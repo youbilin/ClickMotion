@@ -308,6 +308,22 @@ pub(crate) fn inflate_rows(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> 
     Ok((rgba, width, height))
 }
 
+fn check_filter(mode: u8) -> Result<(), String> {
+    if !matches!(mode, 0 | 1 | 2 | 4) {
+        return Err(format!("Unsupported ZPNG row filter {mode}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn validate_rows(bytes: &[u8]) -> Result<(), String> {
+    let (filtered, width, _) = inflate_rows(bytes)?;
+    for row in filtered.chunks_exact(width as usize * 4 + 1) {
+        check_filter(row[0])?;
+    }
+    Ok(())
+}
+
 pub(crate) fn restore_rows(
     (mut rgba, width, height): (Vec<u8>, u32, u32),
 ) -> Result<(Vec<u8>, u32, u32), String> {
@@ -317,9 +333,7 @@ pub(crate) fn restore_rows(
         let dst = y * row_bytes;
         let src = dst + y;
         let mode = rgba[src];
-        if !matches!(mode, 0 | 1 | 2 | 4) {
-            return Err(format!("Unsupported ZPNG row filter {mode}"));
-        }
+        check_filter(mode)?;
         rgba.copy_within(src + 1..src + 1 + row_bytes, dst);
         let (decoded, rest) = rgba.split_at_mut(dst);
         let previous = (y > 0).then(|| &decoded[dst - row_bytes..]);

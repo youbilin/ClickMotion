@@ -296,6 +296,62 @@ mod tests {
     }
 
     #[test]
+    fn cold_seek_keeps_last_tile_and_checks_covered_payloads() {
+        for encoding in [TileEncoding::Zpng, TileEncoding::Lz4] {
+            let dir = make_temp_dir("cold-deltas");
+            let mut writer = CvcapWriter::create(
+                &dir,
+                CvcapWriterConfig {
+                    width: 257,
+                    height: 33,
+                    encoding,
+                    tile_size: 32,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut pixels = vec![0; 257 * 33 * 4];
+            let bottom = 257 * 32 * 4;
+            writer.write_frame_rgba(0, &pixels).unwrap();
+            // Nine cells, including the 1x1 bottom right. Later only the
+            // first eight change, so the oldest partial cell must survive.
+            pixels[bottom..].fill(17);
+            writer.write_frame_rgba(10, &pixels).unwrap();
+            let first = pixels.clone();
+            writer.write_frame_rgba(20, &pixels).unwrap();
+            pixels[bottom..bottom + 256 * 4].fill(33);
+            writer.write_frame_rgba(30, &pixels).unwrap();
+            pixels[bottom..bottom + 32 * 4].fill(55);
+            writer.write_frame_rgba(40, &pixels).unwrap();
+            writer.finish(None, false).unwrap();
+
+            let mut reader = CvcapReader::open(&dir, 4).unwrap();
+            let delta = reader.entries()[1];
+            assert_eq!(delta.kind, FrameKind::DeltaTiles);
+            let last = reader.get_frame_shared_at(40).unwrap();
+            assert_eq!(*last, pixels);
+            assert_eq!(reader.get_frame_at(20).unwrap(), first);
+            assert!(reader.get_frame_at(0).unwrap().iter().all(|&b| b == 0));
+            assert!(std::sync::Arc::ptr_eq(&last, &reader.get_frame_shared_at(40).unwrap()));
+            drop(reader);
+
+            // Break only the Zstd magic / LZ4 output length of an overwritten
+            // tile. Neither the newer delta nor its private base may leak out.
+            let stream = dir.join("screen/screen.cvf");
+            let mut data = fs::read(&stream).unwrap();
+            data[delta.offset as usize + 8 + 8 + 8] ^= 0xff;
+            fs::write(stream, data).unwrap();
+            let mut reader = CvcapReader::open(&dir, 4).unwrap();
+            assert!(reader.get_frame_shared_at(40).is_err());
+            let key = reader.get_frame_shared_at(0).unwrap();
+            assert!(reader.get_frame_shared_at(40).is_err());
+            assert!(key.iter().all(|&b| b == 0));
+            drop(reader);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn invalid_delta_does_not_damage_the_cached_reference() {
         for codec in [TileEncoding::Zpng, TileEncoding::Lz4] {
             let dir = make_temp_dir("invalid-delta");

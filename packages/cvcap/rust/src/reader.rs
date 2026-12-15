@@ -7,7 +7,7 @@ use crate::webp::decode_webp_rgba;
 use crate::zpng::decode_zpng;
 use crate::lz4::decode_lz4;
 use rayon::prelude::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -264,19 +264,31 @@ impl CvcapReader {
         let cached = (kf_idx..render_idx)
             .rev()
             .find_map(|i| self.cache.get(i).map(|frame| (i, frame)));
+        let independent_tiles = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));
         let (start_idx, mut buf) = match cached {
             Some(base) => base,
             None => {
                 let frame = Arc::new(self.decode_keyframe(self.entries[kf_idx])?);
-                self.cache.insert(kf_idx, Arc::clone(&frame));
-                if kf_idx == render_idx {
-                    return Ok(frame);
+                // Keep a private cold base until the requested snapshot is ready.
+                // Caching this intermediate frame forces a full copy on the first
+                // delta. Retain the historical cache policy for slower V2 codecs.
+                if !independent_tiles && kf_idx != render_idx {
+                    self.cache.insert(kf_idx, Arc::clone(&frame));
                 }
                 (kf_idx, frame)
             }
         };
 
-        for i in (start_idx + 1)..=render_idx {
+        // Every tile replaces a whole grid cell. Visit newer deltas first so
+        // repeated scrolling only writes each cell once. Fall back to ordered
+        // replay if an older index points across an intervening keyframe.
+        let depth = render_idx - start_idx;
+        let reverse = independent_tiles && depth > 1
+            && !self.entries[start_idx + 1..render_idx].iter().any(|e| e.kind == FrameKind::Keyframe);
+        let mut covered = reverse.then(HashSet::new);
+        let mut chunk = Vec::new();
+        for step in 0..depth {
+            let i = if reverse { render_idx - step } else { start_idx + 1 + step };
             let cur = self.entries[i];
             match cur.kind {
                 FrameKind::Skip => {}
@@ -285,12 +297,12 @@ impl CvcapReader {
                     self.cache.insert(i, Arc::clone(&buf));
                 }
                 FrameKind::DeltaTiles => {
-                    let chunk = timed!(self, delta_read, self.read_chunk(cur.offset, cur.length))?;
+                    timed!(self, delta_read, self.read_chunk(cur, &mut chunk))?;
                     if chunk.len() < 8 || chunk[0] != FrameKind::DeltaTiles as u8 {
                         return Err(format!("Corrupt delta chunk at index {i}"));
                     }
                     let frame = timed!(self, base_copy, Arc::make_mut(&mut buf));
-                    timed!(self, delta_apply, self.apply_delta(frame, &chunk))?;
+                    timed!(self, delta_apply, self.apply_delta(frame, &chunk, covered.as_mut()))?;
                 }
             }
         }
@@ -299,7 +311,12 @@ impl CvcapReader {
         Ok(buf)
     }
 
-    fn apply_delta(&self, frame: &mut [u8], chunk: &[u8]) -> Result<(), String> {
+    fn apply_delta(
+        &self,
+        frame: &mut [u8],
+        chunk: &[u8],
+        covered: Option<&mut HashSet<(u32, u32)>>,
+    ) -> Result<(), String> {
         let video = &self.manifest.video;
         let (width, height, size) = (video.width, video.height, video.tile_size.max(16));
         let count = u16::from_le_bytes([chunk[1], chunk[2]]) as usize;
@@ -317,11 +334,16 @@ impl CvcapReader {
             if col >= width.div_ceil(size) || row >= height.div_ceil(size) {
                 return Err("Delta tile outside frame".into());
             }
-            tiles.push((col * size, row * size, data));
+            tiles.push((col * size, row * size, data, true));
         }
 
+        if let Some(cells) = covered {
+            for (x, y, _, visible) in tiles.iter_mut().rev() {
+                *visible = cells.insert((*x, *y));
+            }
+        }
         let fixed_header = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));
-        let decode = |&(x, y, data): &(u32, u32, &[u8])| {
+        let decode = |&(x, y, data, visible): &(u32, u32, &[u8], bool)| {
             let (w, h) = (size.min(width - x), size.min(height - y));
             // Check declared dimensions before allocating in parallel workers.
             if fixed_header
@@ -331,11 +353,16 @@ impl CvcapReader {
             {
                 return Err("Tile size mismatch".into());
             }
+            // Covered data must still pass all format and compression checks.
+            if !visible && self.encoding == Some(TileEncoding::Zpng) {
+                crate::zpng::validate_rows(data)?;
+                return Ok(None);
+            }
             let (rgba, tw, th) = self.decode_tile(data)?;
             if (tw, th) != (w, h) {
                 return Err(format!("Tile size mismatch {tw}x{th} != {w}x{h}"));
             }
-            Ok((rgba, x, y, w, h))
+            Ok(visible.then_some((rgba, x, y, w, h)))
         };
         // At most 8 MiB of decoded RGBA per parallel batch. Preserve wire order
         // when applying results, including duplicate tiles in older packages.
@@ -347,12 +374,13 @@ impl CvcapReader {
         for group in tiles.chunks(batch) {
             if group.len() < 8 {
                 for tile in group {
-                    let (rgba, x, y, w, h) = decode(tile)?;
-                    blit_tile_rgba(frame, width, &rgba, x, y, w, h);
+                    if let Some((rgba, x, y, w, h)) = decode(tile)? {
+                        blit_tile_rgba(frame, width, &rgba, x, y, w, h);
+                    }
                 }
             } else {
                 let decoded: Result<Vec<_>, String> = group.par_iter().map(decode).collect();
-                for (rgba, x, y, w, h) in decoded? {
+                for (rgba, x, y, w, h) in decoded?.into_iter().flatten() {
                     blit_tile_rgba(frame, width, &rgba, x, y, w, h);
                 }
             }
@@ -360,19 +388,17 @@ impl CvcapReader {
         Ok(())
     }
 
-    fn read_chunk(&mut self, offset: u64, length: u32) -> Result<Vec<u8>, String> {
-        self.cvf_file.as_mut().ok_or_else(|| "CVF stream is unavailable for this reader".to_string())?
-            .seek(SeekFrom::Start(offset))
+    fn read_chunk(&mut self, entry: IndexRecord, buf: &mut Vec<u8>) -> Result<(), String> {
+        let file = self.cvf_file.as_mut().ok_or("CVF stream is unavailable for this reader")?;
+        file.seek(SeekFrom::Start(entry.offset))
             .map_err(|e| format!("Seek screen.cvf failed: {e}"))?;
-        let mut buf = vec![0u8; length as usize];
-        self.cvf_file.as_mut().ok_or_else(|| "CVF stream is unavailable for this reader".to_string())?
-            .read_exact(&mut buf)
-            .map_err(|e| format!("Read chunk failed: {e}"))?;
-        Ok(buf)
+        buf.resize(entry.length as usize, 0);
+        file.read_exact(buf).map_err(|e| format!("Read chunk failed: {e}"))
     }
 
     fn decode_keyframe(&mut self, entry: IndexRecord) -> Result<Vec<u8>, String> {
-        let chunk = timed!(self, key_read, self.read_chunk(entry.offset, entry.length))?;
+        let mut chunk = Vec::new();
+        timed!(self, key_read, self.read_chunk(entry, &mut chunk))?;
         if chunk.len() < 8 || chunk[0] != FrameKind::Keyframe as u8 {
             return Err("Corrupt keyframe chunk".to_string());
         }

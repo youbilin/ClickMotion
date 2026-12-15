@@ -1,6 +1,39 @@
 import { openCvcapFromBaseUrl } from '../../../../packages/cvcap/browser.js';
 import { easeInOutCubic, lerp, resolvePalette } from './palette.js';
 
+// The source surface contains only captured pixels. Cursor, ripple and zoom
+// are recomposited even when the CVF stream has no new tiles for this time.
+export function createSourceSurface(reader, canvas) {
+  const { width, height } = reader.manifest.video;
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  let presented = null;
+  let lastTime = null;
+  return async (time) => {
+    if (lastTime === time) return;
+    const update = await reader.getFrameUpdateAt(time, presented);
+    try {
+      // If a write fails, the next seek must reconstruct the complete surface.
+      presented = lastTime = null;
+      const { data, regions } = update;
+      for (const { x, y, w, h, offset } of regions) {
+        const length = w * h * 4;
+        // ImageData accepts transferable ArrayBuffers. Copy only the requested
+        // region for isolated hosts that lend a SharedArrayBuffer instead.
+        const rgba = data.buffer instanceof ArrayBuffer
+          ? new Uint8ClampedArray(data.buffer, data.byteOffset + offset, length)
+          : new Uint8ClampedArray(data.subarray(offset, offset + length));
+        context.putImageData(new ImageData(rgba, w, h), x, y);
+      }
+      presented = update.frameIndex;
+      lastTime = time;
+    } finally {
+      update.release();
+    }
+  };
+}
+
 /**
  * Primitive 1: CVCap Cinema Stage
  * - Mounts lossless `.cvcap` packages via `@clickvideo/cvcap/browser` (or static hi-res image)
@@ -54,7 +87,7 @@ export async function mount(container, spec, ctx = {}) {
   let events = [];
 
   if (props.cvcapUrl) {
-    reader = await openCvcapFromBaseUrl(props.cvcapUrl);
+    reader = await openCvcapFromBaseUrl(props.cvcapUrl, { cacheFrames: 4 });
     events = await reader.getEvents();
   } else if (props.imageUrl) {
     staticImg = await new Promise((resolve, reject) => {
@@ -66,7 +99,12 @@ export async function mount(container, spec, ctx = {}) {
   }
 
   const offscreen = document.createElement('canvas');
-  const offCtx = offscreen.getContext('2d');
+  const updateSource = reader && createSourceSurface(reader, offscreen);
+  if (staticImg) {
+    offscreen.width = staticImg.naturalWidth || staticImg.width;
+    offscreen.height = staticImg.naturalHeight || staticImg.height;
+    offscreen.getContext('2d').drawImage(staticImg, 0, 0);
+  }
   const ctx2d = canvas.getContext('2d');
 
   // Determine focus bbox from events.jsonl UIA bbox or explicit props.focusBbox
@@ -78,30 +116,10 @@ export async function mount(container, spec, ctx = {}) {
 
   return {
     async render(localTimeMs) {
-      let srcW = 1920;
-      let srcH = 1080;
-
-      if (reader) {
-        const srcTime = Math.min(Math.max(0, Math.round(localTimeMs * (props.playbackRate || 1))), reader.durationMs);
-        const frame = await reader.getFrameAt(srcTime);
-        srcW = frame.width;
-        srcH = frame.height;
-        if (offscreen.width !== srcW || offscreen.height !== srcH) {
-          offscreen.width = srcW;
-          offscreen.height = srcH;
-        }
-        const imgData = offCtx.createImageData(srcW, srcH);
-        imgData.data.set(frame.data);
-        offCtx.putImageData(imgData, 0, 0);
-      } else if (staticImg) {
-        srcW = staticImg.naturalWidth || staticImg.width;
-        srcH = staticImg.naturalHeight || staticImg.height;
-        if (offscreen.width !== srcW || offscreen.height !== srcH) {
-          offscreen.width = srcW;
-          offscreen.height = srcH;
-        }
-        offCtx.drawImage(staticImg, 0, 0);
-      }
+      const srcW = reader || staticImg ? offscreen.width : 1920;
+      const srcH = reader || staticImg ? offscreen.height : 1080;
+      const srcTime = reader && Math.min(Math.max(0, Math.round(localTimeMs * (props.playbackRate || 1))), reader.durationMs);
+      if (reader) await updateSource(srcTime);
 
       // Compute macro zoom progress
       let zoomW = 0;
@@ -147,8 +165,8 @@ export async function mount(container, spec, ctx = {}) {
 
       // Draw spring-damped vector cursor from cursor.jsonl
       if (reader) {
-        const cur = reader.getCursorAt(localTimeMs);
-        const lagged = reader.getCursorAt(Math.max(0, localTimeMs - 36));
+        const cur = reader.getCursorAt(srcTime);
+        const lagged = reader.getCursorAt(Math.max(0, srcTime - 36));
         if (cur.visible) {
           const sx = (cur.nx * 0.65 + lagged.nx * 0.35) * srcW;
           const sy = (cur.ny * 0.65 + lagged.ny * 0.35) * srcH;
@@ -158,8 +176,8 @@ export async function mount(container, spec, ctx = {}) {
           ctx2d.save();
           // Click ripple
           for (const ev of events) {
-            if ((ev.kind === 'click' || ev.kind === 'dblclick') && localTimeMs >= ev.t && localTimeMs <= ev.t + 420) {
-              const p = (localTimeMs - ev.t) / 420;
+            if ((ev.kind === 'click' || ev.kind === 'dblclick') && srcTime >= ev.t && srcTime <= ev.t + 420) {
+              const p = (srcTime - ev.t) / 420;
               const rx = ((ev.nx * srcW - vx0) / viewW) * canvas.width;
               const ry = ((ev.ny * srcH - vy0) / viewH) * canvas.height;
               ctx2d.beginPath();

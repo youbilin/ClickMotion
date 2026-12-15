@@ -8,13 +8,14 @@ import { captureWeb } from '../apps/motion-engine/src/web-capture/index.mjs';
 import { isGpuRenderEnabled } from '../apps/motion-engine/src/render/browser.mjs';
 import { layoutCanvases } from '../apps/motion-engine/src/render/canvas-layout.mjs';
 import { compileCodeSteps } from '../apps/motion-engine/src/render/compile-code.mjs';
-import { composeTimeline, renderMaster } from '../apps/motion-engine/src/render/master-renderer.mjs';
+import { composeTimeline, renderMaster, resolveCanvasDimensions } from '../apps/motion-engine/src/render/master-renderer.mjs';
 import { defaultFfmpegBinary, detectMediaBinaries, probeMedia, runMediaCommand } from '../apps/motion-engine/src/render/media.mjs';
 import { frameRanges, physicalCpuCount } from '../apps/motion-engine/src/render/segment-cache.mjs';
 import { startSampler } from './motion-memory.mjs';
+import { writeMotionSource } from './motion-source.mjs';
 
 const defaults = { resolution: '720p', fps: 30, workers: 2, driver: 'cdp', format: 'jpeg', grain: 0,
-  cycles: 1, shotMs: 900, encoder: 'libx264' };
+  cycles: 1, shotMs: 900, encoder: 'libx264', source: 'web' };
 const matrix = [
   {}, { resolution: '1080p', fps: 60 }, { workers: 1 }, { driver: 'seek' }, { format: 'png' },
   { driver: 'seek', workers: 1, format: 'png' }, { grain: 0.025 },
@@ -33,19 +34,19 @@ export function casesFor(args) {
     config[name] = typeof defaults[name] === 'number' ? Number(value) : value;
   }
   for (const [name, allowed] of Object.entries({ resolution: ['720p', '1080p', '4k'], driver: ['cdp', 'seek'],
-    format: ['jpeg', 'png'], encoder: ['auto', 'libx264'], fps: [30, 60] })) {
+    source: ['web', 'dynamic', 'screen'], format: ['jpeg', 'png'], encoder: ['auto', 'libx264'], fps: [30, 60] })) {
     if (!allowed.includes(config[name])) throw new Error('Invalid ' + name);
   }
   for (const [key, min, max] of [['workers', 1, 8], ['cycles', 1, 100], ['shotMs', 800, 60000]]) {
     if (!Number.isInteger(config[key]) || config[key] < min || config[key] > max) throw new Error('Invalid ' + key);
   }
   if (!(config.grain >= 0 && config.grain <= 0.03)) throw new Error('Invalid grain');
-  if (config.shotMs * config.cycles * 7 > 600000) throw new Error('Benchmark duration exceeds 10 minutes');
+  if (config.shotMs * config.cycles * (config.source === 'screen' ? 1 : 7) > 600000) throw new Error('Benchmark duration exceeds 10 minutes');
   return [config];
 }
 
 // Fixed scene data independent of changes to the user-facing skills and examples.
-export function shots({ cycles, shotMs }) {
+export function shots({ cycles, shotMs, source }) {
   const sequence = [
     ['title', 'editorial-statement', { statement: 'Where did the time go?' }],
     ['screen', 'cvcap-stage', { zoomScale: 2.2, zoomWindow: { startMs: 100, endMs: 700 } }],
@@ -67,7 +68,8 @@ export function shots({ cycles, shotMs }) {
         { kind: 'block', lane: 'encoder', atMs: 5, durationMs: 8, label: 'Encode' },
       ] }, 'camera-pan'],
   ];
-  return Array.from({ length: cycles }, (_, i) => sequence.map(([id, primitive, props, mechanism]) => ({
+  const selected = source === 'screen' ? sequence.filter(([id]) => id === 'screen') : sequence;
+  return Array.from({ length: cycles }, (_, i) => selected.map(([id, primitive, props, mechanism]) => ({
     id: id + '-' + i, primitive, props: structuredClone(props), durationMs: shotMs,
     ...(mechanism ? { carryOver: { mechanism } } : {}),
     ...(id === 'screen' ? { webCapture: { shotId: 'export' } } : {}),
@@ -128,11 +130,15 @@ async function runCase(config, workspaceDir, capture, save) {
   await layoutCanvases(timeline);
   await compileCodeSteps(timeline);
   const ranges = frameRanges(timeline);
-  const edited = ranges.find((r) => r.segment.id === 'title-' + Math.floor(config.cycles / 2));
+  const screen = config.source === 'screen';
+  const edited = ranges.find((r) => r.segment.id === (screen ? 'screen-' : 'title-') + Math.floor(config.cycles / 2));
   const runs = [];
   let baseline;
   for (const phase of ['cold', 'warm', 'edit']) {
-    if (phase === 'edit') edited.segment.props.statement = 'What changed?';
+    if (phase === 'edit') {
+      if (screen) edited.segment.props.zoomScale = 1.25;
+      else edited.segment.props.statement = 'What changed?';
+    }
     const expected = phase === 'cold' ? ranges : phase === 'warm' ? [] : [edited];
     const captures = [];
     const writes = [];
@@ -169,6 +175,7 @@ async function runCase(config, workspaceDir, capture, save) {
       rss = await stop();
     }
     assert.equal(result.frameDriver, config.driver);
+    assert.equal(result.audioCacheHit, phase !== 'cold');
     assert.ok(result.concurrency <= config.workers);
     assert.deepEqual(result.cache.misses, expected.map((r) => r.segment.id));
     assert.deepEqual(result.cache.hits, ranges.filter((r) => !expected.includes(r)).map((r) => r.segment.id));
@@ -193,7 +200,7 @@ async function runCase(config, workspaceDir, capture, save) {
     }
     const changedFrames = compareFrames(baseline, hashes, phase === 'edit' ? edited : null);
     const run = { phase, elapsedMs: round(elapsedMs), encoder: result.encoder, workers: result.concurrency,
-      workerPlan: result.workerPlan,
+      workerPlan: result.workerPlan, audioCacheHit: result.audioCacheHit,
       hits: result.cache.hits.length, misses: result.cache.misses.length, captured: captures.length,
       captureMs: timings(captures), writeMs: timings(writes), transferBytes,
       captureSha256: ordered.length ? hash(ordered.join('')) : null, shotHashes, changedFrames,
@@ -218,14 +225,21 @@ export async function benchmark(configs, parent = '.tmp') {
     physicalCores: physicalCpuCount(), totalBytes: os.totalmem(), gpu: isGpuRenderEnabled(),
     ffmpeg: media.ffmpeg.versionLine, cases: [] };
   const save = () => fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
-  const capture = await captureWeb({ shotId: 'export', outputDir: dir, width: 960, height: 540, deviceScaleFactor: 1,
-    html: '<body style="background:#192032;display:grid;place-items:center"><button style="font:32px sans-serif;padding:18px 40px">Export</button></body>',
-    selectors: ['button'] });
-  assert.ok(capture.cvcapDir);
+  const sources = new Map();
   const references = new Map();
   for (const [index, config] of configs.entries()) {
     console.log(config);
-    const item = { config, runs: [] };
+    const params = { ...resolveCanvasDimensions('16:9', config.resolution), fps: config.fps, shotMs: config.shotMs };
+    const sourceKey = config.source === 'web' ? 'web' : JSON.stringify(params);
+    if (!sources.has(sourceKey)) {
+      sources.set(sourceKey, config.source === 'web' ? await captureWeb({ shotId: 'export', outputDir: dir,
+        width: 960, height: 540, deviceScaleFactor: 1,
+        html: '<body style="background:#192032;display:grid;place-items:center"><button style="font:32px sans-serif;padding:18px 40px">Export</button></body>',
+        selectors: ['button'] }) : await writeMotionSource(path.join(dir, 'screen-' + index + '.cvcap'), params));
+    }
+    const capture = sources.get(sourceKey);
+    assert.ok(capture.cvcapDir);
+    const item = { config, sourceStats: capture.stats, runs: [] };
     report.cases.push(item);
     save();
     const summary = await runCase(config, path.join(dir, String(index)), capture, (run) => { item.runs.push(run); save(); });
@@ -253,7 +267,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'node scripts/benchmark-motion.mjs [--smoke | --matrix | options]',
       '  --resolution 720p|1080p|4k  --fps 30|60  --workers 1..8  --driver cdp|seek',
       '  --format jpeg|png  --grain 0..0.03  --encoder libx264|auto',
-      '  --cycles 1..100  --shot-ms 800..60000  (seven shots per cycle, up to 10 minutes)',
+      '  --source web|dynamic|screen  (static web shot, moving screen in seven shots, moving screen only)',
+      '  --cycles 1..100  --shot-ms 800..60000  (up to 10 minutes)',
       'Each case writes a report and three validated exports under .tmp/motion-bench-*/.',
     ].join('\n'));
   } else {

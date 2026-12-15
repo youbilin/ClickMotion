@@ -43,3 +43,7 @@ Use `mode: "split-take"` with `audioPath` for a continuous recording. Supply `tr
 ### Delivery
 
 In `render_master` set `scorePreset` to `editorial-minimal`, `warm-documentary`, `precision-pulse` or `silent`. Silent disables the bed and transition sounds and retains speech. Use `targetLufs` of -14 (default) or -16. Check the returned `loudness` and audition the stereo master for intelligibility and clipped endings.
+
+Choose each required `carryOver` for visual continuity. Listen for the switch press on `trace-continuation`, the short glass tone on `token-morph`, the soft swipe on `camera-pan` and the edit snap on `hard-contrast-cut`. Check `audioCacheHit` after a visual edit to see whether the existing master was reused.
+
+When sourcing new material, start with well-maintained, widely used open-source collections. Verify the license for each audio file, keep the exact source revision and check the cue under speech. Exclude unclear rights, redundant variants, clipped transients and distracting tails. Keep the bundled bank CC0 and under 5 MB.

@@ -125,7 +125,7 @@ node scripts/benchmark-motion.mjs --resolution 1080p --fps 60 --driver seek --fo
 
 在启动 CLI 或 MCP 服务的进程环境中配置地址和密钥。将表中的前缀与 `_BASE_URL`、`_API_KEY`、`_MODEL`、`_VOICE` 或 `_TIMEOUT_MS` 拼接。命令行和 MCP 的 `model`、`voice`、`speed`、`language`、`instructions`、`responseFormat`、`timeoutMs` 参数可覆盖相应默认设置。不要把密钥写入命令参数、脚本或工作区文件。服务使用独立配置，本地默认不发送鉴权头。底层 Node 函数保留原有 `baseUrl` 与 `apiKey` 参数。
 
-以下 PowerShell 示例分别运行，工作目录应已包含 `script.json`。百炼需提前在进程中设置对应地域密钥。默认北京公共地址为 `https://dashscope.aliyuncs.com/api/v1`。使用业务空间专属地址时，请替换示例中的空间 ID 和地域。
+以下 PowerShell 示例分别运行，工作目录应已包含 `script.json`。百炼需提前在进程中设置对应地域密钥。默认北京公共地址为 `https://dashscope.aliyuncs.com/api/v1`。使用业务空间专属地址时，请替换示例中的空间 ID 和地域。控制台给出的 `/compatible-mode/v1` 也可以直接使用。`bailian` 和 `dashscope` 会将这个根路径转换为同一主机的 `/api/v1`，保留地域、工作空间和查询参数。其他提供商的地址保持原样。
 
 ```powershell
 $env:CLICKMOTION_DASHSCOPE_BASE_URL = "https://<workspace-id>.cn-beijing.maas.aliyuncs.com/api/v1"
@@ -144,7 +144,27 @@ node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider opena
 
 ### 语音验证
 
-`node --test tests/v3-tts-providers.test.mjs` 运行 10 项测试。使用本地 HTTP 夹具和真实 FFmpeg 验证请求格式、配置隔离、下载、音频转换、CLI/MCP、字幕及异常中止。Windows 生产构建、静态检查和全量 90 项测试通过。没有访问真实计费服务、下载模型或验收音质。词级对齐验证见下节。
+`node --test tests/v3-tts-providers.test.mjs` 使用本地 HTTP 夹具和真实 FFmpeg 验证请求格式、配置隔离、下载、音频转换、CLI/MCP、字幕及异常中止。CI 不调用真实计费服务。
+
+`node scripts/check-voice.mjs` 默认只生成合成测试音。显式传入 `--live --provider <id>` 后，调用所选服务一次，可能产生费用。脚本使用固定中英短句，检查 WAV、字幕和 API 动画锚点，产物与 `report.json` 放在独立的 `.tmp/voice-check-*/` 目录。耗时覆盖配音、转码、对齐和字幕写入，排除事后验证。验收脚本要求 RMS 高于 −60 dBFS，满幅样本占比低于 0.1%。这两项用于筛查静音和严重削波，不能代替听感评价。
+
+```powershell
+node scripts/check-voice.mjs --live --provider bailian
+node scripts/check-voice.mjs --live --provider qwen-audio-local --aligner estimated
+node scripts/check-voice.mjs --live --provider qwen3-tts-local
+node scripts/check-voice.mjs --live --provider openai-compatible
+```
+
+#### 2026-12-15 北京业务空间实测
+
+使用控制台的兼容根地址，通过两种原生接口分别请求同一句台词。两份音频均通过签名下载、48 kHz 单声道 PCM16 转换、两条 SRT 字幕回读和锚点检查。每次响应的 `usage.characters` 均为 40，清单按分镜汇总服务报告的字符数，不据此推算价格。下表为 Windows 单次结果。
+
+| 非流式模型 / 音色 | 耗时 | 音频时长 | 峰值 / RMS（dBFS） | 满幅样本 | API 锚点（能量估算） |
+|---|---:|---:|---:|---:|---:|
+| qwen-audio-3.0-tts-flash / longanfengyue | 1268 ms | 4320 ms | −4.32 / −20.46 | 0 | 3094 ms |
+| qwen3-tts-flash / Cherry | 1835 ms | 4160 ms | −6.86 / −22.43 | 0 | 3030 ms |
+
+真实 Qwen Audio 3.0 的已完成文件也可能带有流式 WAV 占位长度。原版 FFmpeg 严格解码遇到该头会报损坏。现仅在完整响应中匹配 24 kHz 单声道 PCM16 头和特定占位值，按实际字节数回填 RIFF 和 data 长度。拒绝空载荷和半个采样，普通 WAV 仍走严格解码。仅凭占位长度无法判断是否丢失了整数个末尾采样。自部署 Qwen、通用网关和本地模型仍需各自环境实测。
 
 ## 本地词级对齐
 

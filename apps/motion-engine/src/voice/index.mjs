@@ -9,7 +9,7 @@ import {
   restorePunctuationFromScript,
   stripCueMarkup,
 } from '../captions/captions.js';
-import { alignNarration, matchScript, validateWords } from '../captions/forced-aligner.mjs';
+import { ALIGNERS, alignNarration, matchScript, validateWords } from '../captions/forced-aligner.mjs';
 import { decodeAudio, defaultFfmpegBinary, probeMedia } from '../render/media.mjs';
 import { sliceTakeToWavFiles, splitVoiceTakeToBlocks } from './split-take.mjs';
 import { resolveTtsConfig } from './providers/index.mjs';
@@ -45,6 +45,7 @@ export async function voiceAndCaptions({
   if (!script || !Array.isArray(script.segments) || script.segments.length === 0) {
     throw new Error('voice_and_captions requires a valid script with at least 1 segment.');
   }
+  if (!ALIGNERS.includes(aligner)) throw new Error('Unknown aligner. Choose ' + ALIGNERS.join(', ') + '.');
 
   const outRoot = path.resolve(workspaceDir || process.cwd());
   const voiceDir = path.join(outRoot, 'audio', 'voice');
@@ -190,10 +191,9 @@ export async function voiceAndCaptions({
         });
 
         if (speech.usage) {
-          usage ??= { utf8Bytes: 0 };
-          usage.utf8Bytes += speech.usage.utf8Bytes;
-          if (speech.usage.estimatedUsd != null) {
-            usage.estimatedUsd = (usage.estimatedUsd || 0) + speech.usage.estimatedUsd;
+          usage ??= {};
+          for (const field of ['characters', 'utf8Bytes', 'estimatedUsd']) {
+            if (Number.isFinite(speech.usage[field])) usage[field] = (usage[field] ?? 0) + speech.usage[field];
           }
         }
         const decoded = await decodeAudio(stagedPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });

@@ -9,6 +9,7 @@ import { pcmToWav, probeMedia, runMediaCommand } from '../apps/motion-engine/src
 import { voiceAndCaptions } from '../apps/motion-engine/src/voice/index.mjs';
 import { synthesizeSpeech } from '../apps/motion-engine/src/voice/tts.mjs';
 import { resolveTtsConfig, TTS_PROVIDER_IDS } from '../apps/motion-engine/src/voice/providers/index.mjs';
+import { checkVoice, levels } from '../scripts/check-voice.mjs';
 
 const wav = pcmToWav(Float32Array.from({ length: 12000 }, (_, i) => Math.sin(i / 20) / 2), { sampleRate: 24000 });
 const script = { segments: [{ id: 'intro', narration: '你好 [cue:api] **API** [pause:200ms]。' }] };
@@ -134,6 +135,69 @@ test('Bailian selects the native 3.0 endpoint and downloads the signed result wi
   for (const file of [result.voiceManifestPath, result.scriptPath, result.srtPath]) {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /test-only-credential|signature=|127\.0\.0\.1/);
   }
+});
+
+test('Bailian finalizes only the observed PCM streaming header and rejects incomplete samples', async t => {
+  const stream = Buffer.from(wav);
+  stream.writeUInt32LE(0x7fffffbf, 4);
+  stream.writeUInt32LE(0x7fffff9b, 40);
+  const { speak, outputPath } = await fixture(t, (res, i, body, url) => {
+    if (i === 1) return res.end(JSON.stringify({ output: { audio: { url: url + '/audio' } } }));
+    if (i === 2) return res.end(stream);
+    const data = i === 3 ? stream.subarray(0, -1) : i === 4 ? stream.subarray(0, 44) : wav.subarray(0, -100);
+    res.end(JSON.stringify({ output: { audio: { data: data.toString('base64') } } }));
+  });
+  const opts = { provider: 'bailian', apiKey: fakeKey };
+  assert.equal((await speak(opts)).durationMs, 500);
+  const previous = fs.readFileSync(outputPath);
+  await assert.rejects(speak(opts), /Incomplete DashScope PCM/);
+  await assert.rejects(speak(opts), /Incomplete DashScope PCM/);
+  await assert.rejects(speak(opts), /decode TTS audio/);
+  assert.deepEqual(fs.readFileSync(outputPath), previous);
+});
+
+test('Bailian accepts a workspace chat base, counts reported characters and leaves other providers alone', async t => {
+  const { baseUrl, workspaceDir, requests, speak } = await fixture(t, (res, i) => {
+    if (i === 5) return res.end(wav);
+    res.end(JSON.stringify({ output: { audio: { data: wav.toString('base64') } },
+      usage: { characters: i === 3 ? 'invalid' : i, internal: fakeKey } }));
+  });
+  const base = baseUrl + '/compatible-mode/v1/';
+  environment(t, { CLICKMOTION_DASHSCOPE_BASE_URL: base + '?region=test', CLICKMOTION_DASHSCOPE_API_KEY: fakeKey });
+  const args = { workspaceDir, provider: 'dashscope', script: { segments: [...script.segments, { id: 'end', narration: '完成。' }] } };
+  await assert.rejects(voiceAndCaptions({ ...args, aligner: 'typo' }), /Unknown aligner/);
+  await assert.rejects(voiceAndCaptions({ ...args, baseUrl: base }), /DASHSCOPE_API_KEY/);
+  assert.equal(requests.length, 0);
+  const result = await voiceAndCaptions(args);
+  assert.deepEqual(result.usage, { characters: 3 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(result.voiceManifestPath)).usage, result.usage);
+  assert.equal(requests[0].path, '/api/v1/services/audio/tts/SpeechSynthesizer?region=test');
+  assert.equal(requests[0].headers.authorization, 'Bearer ' + fakeKey);
+  const flash = await speak({ provider: 'bailian', baseUrl: base, apiKey: fakeKey, model: 'qwen3-tts-flash' });
+  assert.equal(flash.usage, undefined);
+  assert.equal(requests[2].path, '/api/v1/services/aigc/multimodal-generation/generation');
+  await speak({ provider: 'qwen-audio-local', baseUrl: base });
+  await speak({ provider: 'openai-compatible', baseUrl: base });
+  assert.equal(requests[3].path, '/compatible-mode/v1/services/audio/tts/SpeechSynthesizer');
+  assert.equal(requests[4].path, '/compatible-mode/v1/audio/speech');
+  assert.ok(requests.slice(3).every(r => !r.headers.authorization));
+});
+
+test('voice check requires opt-in, checks PCM levels and round-trips the mixed-language cue', async t => {
+  const { baseUrl, requests, workspaceDir } = await fixture(t);
+  environment(t, { CLICKMOTION_QWEN_BASE_URL: baseUrl, CLICKMOTION_QWEN_API_KEY: fakeKey });
+  const args = ['--provider', 'qwen3-tts-local', '--aligner', 'estimated'];
+  await assert.rejects(checkVoice(args, workspaceDir), /--live/);
+  await assert.rejects(checkVoice([...args, '--apiKey', fakeKey], workspaceDir), /environment/);
+  assert.equal(requests.length, 0);
+  const result = await checkVoice([...args, '--live'], workspaceDir);
+  assert.equal(requests.length, 1);
+  assert.equal(result.report.durationMs, 500);
+  assert.equal(result.report.fullScaleSamples, 0);
+  assert.ok(result.report.cueMs > 0 && result.report.cueMs < 500);
+  assert.doesNotMatch(fs.readFileSync(path.join(result.workspaceDir, 'report.json'), 'utf8'), /test-only-credential|127\.0\.0\.1/);
+  for (const samples of [[], [0], [NaN], [0.0001]]) assert.throws(() => levels(samples), /silent/);
+  assert.throws(() => levels([-1, 0, 32767 / 32768]), /full scale/);
 });
 
 test('Qwen3 Flash and a self-hosted native Qwen Audio endpoint support inline audio and distinct wire formats', async t => {

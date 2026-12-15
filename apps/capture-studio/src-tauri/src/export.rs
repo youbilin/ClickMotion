@@ -737,7 +737,7 @@ fn pipe_frames(
         let output_ms = index as f64 * 1000.0 / fps as f64;
         let span = &spans[spans.partition_point(|s| s.out_end_ms as f64 <= output_ms)];
         let src_ms = span.source_time_ms(output_ms);
-        let raw = reader.get_frame_at(src_ms as u32)?;
+        let raw = reader.get_frame_shared_at(src_ms as u32)?;
         let pose = motion.sample(src_ms, |t| reader.get_cursor_at(t));
         if span.src_start_ms > previous_end {
             previous = None;
@@ -794,7 +794,8 @@ pub fn export_cvcap_to_mp4(
     let ffmpeg = resolve_ffmpeg_binary().ok_or_else(|| {
         "FFmpeg not found. Install FFmpeg or set CLICKVIDEO_FFMPEG_PATH.".to_string()
     })?;
-    let mut reader = CvcapReader::open(cvcap_dir, 64)?;
+    // Exports advance in timeline order. A 64-frame cache would retain ~2 GiB at 4K.
+    let mut reader = CvcapReader::open(cvcap_dir, 4)?;
     let recipe = reader.get_edit_recipe()?;
     let (out_w, out_h) = target_dimensions(&recipe.aspect_ratio, &opts.resolution);
     let fps = if opts.fps == 60 { 60 } else { 30 };
@@ -903,7 +904,7 @@ pub fn export_cvcap_to_mp4(
 pub fn export_cvcap_to_gif(cvcap_dir: &Path, output_gif: &Path) -> Result<PathBuf, String> {
     let ffmpeg =
         resolve_ffmpeg_binary().ok_or_else(|| "FFmpeg not found for GIF export.".to_string())?;
-    let mut reader = CvcapReader::open(cvcap_dir, 32)?;
+    let mut reader = CvcapReader::open(cvcap_dir, 4)?;
     let recipe = reader.get_edit_recipe()?;
     let (out_w, out_h) = match recipe.aspect_ratio.as_str() {
         "9:16" => (540, 960),

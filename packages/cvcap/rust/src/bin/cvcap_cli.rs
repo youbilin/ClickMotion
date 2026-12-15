@@ -8,7 +8,7 @@ use std::path::PathBuf;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        eprintln!("Usage: cvcap_cli <generate|verify> <dir> [encoding]");
+        eprintln!("Usage: cvcap_cli <generate|verify> <dir> [encoding] [--4k]");
         std::process::exit(1);
     }
     let cmd = args[1].as_str();
@@ -18,7 +18,8 @@ fn main() {
         "generate" => {
             let enc_name = args.get(3).map(String::as_str).unwrap_or("cvf-tile-webp");
             let encoding = TileEncoding::from_str(enc_name).expect("valid encoding");
-            let (w, h) = (320u32, 180u32);
+            let large = args.get(4).is_some_and(|arg| arg == "--4k");
+            let (w, h) = if large { (3840u32, 2160u32) } else { (320, 180) };
             let mut writer = CvcapWriter::create(
                 &dir,
                 CvcapWriterConfig {
@@ -35,7 +36,7 @@ fn main() {
                     nominal_fps: 30,
                     encoding,
                     tile_size: 64,
-                    keyframe_interval_ms: 1000,
+                    keyframe_interval_ms: if large { 400 } else { 1000 },
                 },
             )
             .expect("create writer");
@@ -52,6 +53,10 @@ fn main() {
                     }
                 }
                 if f >= 3 {
+                    if large {
+                        let end = rgba.len();
+                        rgba[end - 4..].copy_from_slice(&[17, 34, 51, f as u8]);
+                    }
                     for y in 40..90 {
                         for x in 80..130 {
                             let i = ((y * w + x) * 4) as usize;

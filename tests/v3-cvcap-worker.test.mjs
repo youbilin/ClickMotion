@@ -604,6 +604,39 @@ for (const codec of ['qoi', 'lz4', 'zpng']) {
   });
 }
 
+test('V3 4K Rust ZPNG keyframes and bottom-edge deltas match original RGBA in Node and WASM', async (t) => {
+  const pkg = mkdtempSync(join(tmpdir(), 'cvcap-zpng-4k-'));
+  t.after(() => rmSync(pkg, { recursive: true, force: true }));
+  const result = runCargo('run', 'packages/cvcap/rust/Cargo.toml',
+    ['--locked', '--bin', 'cvcap_cli', '--', 'generate', pkg, 'cvf-tile-zpng', '--4k'], { stdio: 'pipe' });
+  assert.equal(result.status, 0, result.stderr?.toString());
+  const reference = await openCvcap(pkg, { cacheFrames: 4 });
+  t.after(() => reference.close());
+  const worker = new InlineDecodeWorker({ loadDecoder: () => createWasmTileDecoder(wasmBytes()) });
+  const reader = openCvcapFromBuffers({
+    manifest: readFileSync(join(pkg, 'manifest.json'), 'utf8'),
+    framesIdx: readFileSync(join(pkg, 'screen/frames.idx')),
+    screenCvf: readFileSync(join(pkg, 'screen/screen.cvf')),
+    workerFactory: () => worker,
+    cacheFrames: 4,
+  });
+  t.after(() => reader.close());
+  const rgba = Buffer.alloc(3840 * 2160 * 4);
+  for (const f of [5, 2, 4, 3, 1, 0]) {
+    rgba.fill(Buffer.from([24, 32, 48, 255]));
+    if (f >= 3) {
+      const pixel = Buffer.from([240, 90 + f * 20, 60, 255]);
+      for (let y = 40; y < 90; y++) rgba.fill(pixel, (3840 * y + 80) * 4, (3840 * y + 130) * 4);
+      rgba.set([17, 34, 51, f], rgba.length - 4);
+    }
+    for (const source of [reference, reader]) {
+      const frame = await source.getFrameAt(f * 100);
+      assert.equal(Buffer.compare(frame.data, rgba), 0, `4K frame ${f}`);
+    }
+  }
+  assert.equal(worker.backend, 'rust-wasm');
+});
+
 test('V3 4K WASM seek keeps independent snapshots with an eight-frame browser cache', async (t) => {
   const pkg = mkdtempSync(join(tmpdir(), 'cvcap-4k-'));
   t.after(() => rmSync(pkg, { recursive: true, force: true }));

@@ -140,6 +140,8 @@ fn measure(dir: &Path, width: u32, height: u32, frames: u32, encoding: TileEncod
     // Cold = empty frame LRU (OS page cache untouched). Hot = immediate repeat.
     let mut cold = Timing::default();
     let mut hot = Timing::default();
+    let mut shared_cold = Timing::default();
+    let mut shared_hot = Timing::default();
     for sample in 0..CYCLE {
         let i = (sample * 45 + 17) % frames;
         let mut reader = open();
@@ -153,9 +155,19 @@ fn measure(dir: &Path, width: u32, height: u32, frames: u32, encoding: TileEncod
             samples.0.push(start.elapsed());
             assert!(actual == rgba, "seek frame {i}");
         }
+        drop(reader);
+        let mut reader = open();
+        for samples in [&mut shared_cold, &mut shared_hot] {
+            let start = Instant::now();
+            let actual = reader.get_frame_shared_at(t).unwrap();
+            samples.0.push(start.elapsed());
+            assert!(*actual == rgba, "shared seek frame {i}");
+        }
     }
     cold.report("cold");
     hot.report("hot");
+    shared_cold.report("shared_cold");
+    shared_hot.report("shared_hot");
 }
 
 fn main() {

@@ -61,6 +61,7 @@ pub struct CvcapWriter {
     idx_writer: BufWriter<File>,
     cvf_offset: u64,
     prev_rgba: Option<Vec<u8>>,
+    zpng_keyframe: crate::zpng::Encoder,
     frame_count: usize,
     last_keyframe_idx: u32,
     last_keyframe_ms: Option<u32>,
@@ -103,7 +104,8 @@ impl CvcapWriter {
 
         let cvf_path = package_dir.join("screen/screen.cvf");
         let idx_path = package_dir.join("screen/frames.idx");
-        let mut cvf_writer = BufWriter::new(
+        let mut cvf_writer = BufWriter::with_capacity(
+            256 * 1024,
             File::create(&cvf_path).map_err(|e| format!("Failed to create screen.cvf: {e}"))?,
         );
         let idx_writer = BufWriter::new(
@@ -129,6 +131,7 @@ impl CvcapWriter {
             idx_writer,
             cvf_offset: header.len() as u64,
             prev_rgba: None,
+            zpng_keyframe: Default::default(),
             frame_count: 0,
             last_keyframe_idx: 0,
             last_keyframe_ms: None,
@@ -220,7 +223,16 @@ impl CvcapWriter {
                 };
 
             if needs_kf {
-                let payload = self.encode_tile(curr, self.config.width, self.config.height)?;
+                let (w, h) = (self.config.width, self.config.height);
+                let owned;
+                // Keep at most a 4K pair of scratch buffers for this recording.
+                let payload =
+                    if self.config.encoding == TileEncoding::Zpng && expected <= 32 * 1024 * 1024 {
+                        self.zpng_keyframe.encode(curr, w, h, true)?
+                    } else {
+                        owned = self.encode_tile(curr, w, h)?;
+                        &owned
+                    };
                 let payload_len = payload.len() as u32;
                 let mut header = [0u8; 8];
                 header[0] = FrameKind::Keyframe as u8;
@@ -231,32 +243,40 @@ impl CvcapWriter {
                     .write_all(&header)
                     .map_err(|e| format!("Write keyframe header failed: {e}"))?;
                 self.cvf_writer
-                    .write_all(&payload)
+                    .write_all(payload)
                     .map_err(|e| format!("Write keyframe payload failed: {e}"))?;
                 let off = self.cvf_offset;
                 let total_len = 8 + payload_len;
                 self.cvf_offset += total_len as u64;
                 self.last_keyframe_idx = frame_idx;
                 self.last_keyframe_ms = Some(t_ms);
-                self.prev_rgba = Some(curr.to_vec());
+                if let Some(prev) = &mut self.prev_rgba {
+                    prev.copy_from_slice(curr);
+                } else {
+                    self.prev_rgba = Some(curr.to_vec());
+                }
                 (FrameKind::Keyframe, off, total_len)
             } else {
                 let encoded_tiles: Result<Vec<(u16, u16, Vec<u8>)>, String> = dirty_tiles
                     .par_iter()
                     .map(|tile| {
-                        let tile_rgba = extract_tile_rgba(curr, self.config.width, tile.x, tile.y, tile.w, tile.h);
+                        let tile_rgba = extract_tile_rgba(
+                            curr,
+                            self.config.width,
+                            tile.x,
+                            tile.y,
+                            tile.w,
+                            tile.h,
+                        );
                         let encoded = self.encode_tile(&tile_rgba, tile.w, tile.h)?;
                         Ok((tile.col, tile.row, encoded))
                     })
                     .collect();
-                let mut body = Vec::new();
-                for (col, row, encoded) in encoded_tiles? {
-                    body.extend_from_slice(&col.to_le_bytes());
-                    body.extend_from_slice(&row.to_le_bytes());
-                    body.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
-                    body.extend_from_slice(&encoded);
-                }
-                let payload_len = body.len() as u32;
+                let encoded_tiles = encoded_tiles?;
+                let payload_len = encoded_tiles
+                    .iter()
+                    .map(|(_, _, data)| 8 + data.len())
+                    .sum::<usize>() as u32;
                 let tile_count = dirty_tiles.len() as u16;
                 let mut header = [0u8; 8];
                 header[0] = FrameKind::DeltaTiles as u8;
@@ -266,9 +286,16 @@ impl CvcapWriter {
                 self.cvf_writer
                     .write_all(&header)
                     .map_err(|e| format!("Write delta header failed: {e}"))?;
-                self.cvf_writer
-                    .write_all(&body)
-                    .map_err(|e| format!("Write delta body failed: {e}"))?;
+                for (col, row, encoded) in encoded_tiles {
+                    let mut tile_header = [0u8; 8];
+                    tile_header[..2].copy_from_slice(&col.to_le_bytes());
+                    tile_header[2..4].copy_from_slice(&row.to_le_bytes());
+                    tile_header[4..].copy_from_slice(&(encoded.len() as u32).to_le_bytes());
+                    self.cvf_writer
+                        .write_all(&tile_header)
+                        .and_then(|_| self.cvf_writer.write_all(&encoded))
+                        .map_err(|e| format!("Write delta body failed: {e}"))?;
+                }
                 let off = self.cvf_offset;
                 let total_len = 8 + payload_len;
                 self.cvf_offset += total_len as u64;

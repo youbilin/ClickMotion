@@ -1,21 +1,23 @@
 use crate::format::{
     CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord, FrameKind, IndexRecord,
-    TileEncoding, CVCF_HEADER_BYTES, DEFAULT_TILE_SIZE, INDEX_RECORD_BYTES,
+    TileEncoding, CVCF_HEADER_BYTES, INDEX_RECORD_BYTES,
 };
 use crate::qoi::decode_qoi_rgba;
 use crate::webp::decode_webp_rgba;
 use crate::zpng::decode_zpng;
 use crate::lz4::decode_lz4;
+use rayon::prelude::*;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 struct FrameLru {
     cap: usize,
     order: VecDeque<usize>,
-    map: HashMap<usize, Vec<u8>>,
+    map: HashMap<usize, Arc<Vec<u8>>>,
 }
 
 impl FrameLru {
@@ -27,18 +29,16 @@ impl FrameLru {
         }
     }
 
-    fn get(&mut self, idx: usize) -> Option<&Vec<u8>> {
-        if self.map.contains_key(&idx) {
-            if let Some(pos) = self.order.iter().position(|&k| k == idx) {
-                self.order.remove(pos);
-                self.order.push_back(idx);
-            }
-            return self.map.get(&idx);
+    fn get(&mut self, idx: usize) -> Option<Arc<Vec<u8>>> {
+        let hit = self.map.get(&idx)?;
+        if let Some(pos) = self.order.iter().position(|&k| k == idx) {
+            self.order.remove(pos);
+            self.order.push_back(idx);
         }
-        None
+        Some(Arc::clone(hit))
     }
 
-    fn insert(&mut self, idx: usize, buf: Vec<u8>) {
+    fn insert(&mut self, idx: usize, buf: Arc<Vec<u8>>) {
         if let Some(pos) = self.order.iter().position(|&k| k == idx) {
             self.order.remove(pos);
         }
@@ -192,8 +192,13 @@ impl CvcapReader {
     }
 
     pub fn get_frame_at(&mut self, time_ms: u32) -> Result<Vec<u8>, String> {
+        self.get_frame_shared_at(time_ms).map(Arc::unwrap_or_clone)
+    }
+
+    /// Immutable RGBA snapshot. It remains valid across seeks and cache evictions.
+    pub fn get_frame_shared_at(&mut self, time_ms: u32) -> Result<Arc<Vec<u8>>, String> {
         if self.manifest.video.encoding == "mkv-ffv1" {
-            return self.decode_ffv1_frame(time_ms);
+            return self.decode_ffv1_frame(time_ms).map(Arc::new);
         }
         if self.entries.is_empty() {
             return Err("frames.idx is empty".to_string());
@@ -206,7 +211,7 @@ impl CvcapReader {
         }
 
         if let Some(hit) = self.cache.get(render_idx) {
-            return Ok(hit.clone());
+            return Ok(hit);
         }
 
         let entry = self.entries[render_idx];
@@ -216,75 +221,107 @@ impl CvcapReader {
             entry.keyframe_index as usize
         };
 
-        let mut base_idx = None;
-        let mut work_buf: Option<Vec<u8>> = None;
-        for j in (kf_idx..=render_idx).rev() {
-            if let Some(hit) = self.cache.get(j) {
-                base_idx = Some(j);
-                work_buf = Some(hit.clone());
-                break;
-            }
+        if kf_idx > render_idx || self.entries[kf_idx].kind != FrameKind::Keyframe {
+            return Err(format!(
+                "Invalid keyframe index {kf_idx} for frame {render_idx}"
+            ));
         }
-
-        let (start_idx, mut buf) = match (base_idx, work_buf) {
-            (Some(b), Some(w)) => (b, w),
-            _ => {
-                let kf_entry = self.entries[kf_idx];
-                let kf_buf = self.decode_keyframe(kf_entry)?;
-                self.cache.insert(kf_idx, kf_buf.clone());
-                (kf_idx, kf_buf)
+        let cached = (kf_idx..render_idx)
+            .rev()
+            .find_map(|i| self.cache.get(i).map(|frame| (i, frame)));
+        let (start_idx, mut buf) = match cached {
+            Some(base) => base,
+            None => {
+                let frame = Arc::new(self.decode_keyframe(self.entries[kf_idx])?);
+                self.cache.insert(kf_idx, Arc::clone(&frame));
+                if kf_idx == render_idx {
+                    return Ok(frame);
+                }
+                (kf_idx, frame)
             }
         };
-
-        let width = self.manifest.video.width;
-        let height = self.manifest.video.height;
-        let tile_size = self.manifest.video.tile_size.max(16).max(DEFAULT_TILE_SIZE.min(16));
 
         for i in (start_idx + 1)..=render_idx {
             let cur = self.entries[i];
             match cur.kind {
                 FrameKind::Skip => {}
                 FrameKind::Keyframe => {
-                    buf = self.decode_keyframe(cur)?;
-                    self.cache.insert(i, buf.clone());
+                    buf = Arc::new(self.decode_keyframe(cur)?);
+                    self.cache.insert(i, Arc::clone(&buf));
                 }
                 FrameKind::DeltaTiles => {
                     let chunk = self.read_chunk(cur.offset, cur.length)?;
                     if chunk.len() < 8 || chunk[0] != FrameKind::DeltaTiles as u8 {
                         return Err(format!("Corrupt delta chunk at index {i}"));
                     }
-                    let tile_count = u16::from_le_bytes([chunk[1], chunk[2]]) as usize;
-                    let payload_len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
-                    let mut p = 8usize;
-                    let end = (8 + payload_len).min(chunk.len());
-                    for _ in 0..tile_count {
-                        if p + 8 > end {
-                            return Err("Corrupt delta tile header".to_string());
-                        }
-                        let col = u16::from_le_bytes([chunk[p], chunk[p + 1]]) as u32;
-                        let row = u16::from_le_bytes([chunk[p + 2], chunk[p + 3]]) as u32;
-                        let tlen = u32::from_le_bytes([chunk[p + 4], chunk[p + 5], chunk[p + 6], chunk[p + 7]]) as usize;
-                        p += 8;
-                        if p + tlen > end {
-                            return Err("Corrupt delta tile payload".to_string());
-                        }
-                        let (tile_rgba, tw, th) = self.decode_tile(&chunk[p..p + tlen])?;
-                        p += tlen;
-                        let x = col * tile_size;
-                        let y = row * tile_size;
-                        let expected_w = tile_size.min(width.saturating_sub(x));
-                        let expected_h = tile_size.min(height.saturating_sub(y));
-                        if tw != expected_w || th != expected_h {
-                            return Err(format!("Tile size mismatch {tw}x{th} != {expected_w}x{expected_h}"));
-                        }
-                        blit_tile_rgba(&mut buf, width, &tile_rgba, x, y, tw, th);
-                    }
+                    self.apply_delta(Arc::make_mut(&mut buf).as_mut_slice(), &chunk)?;
                 }
             }
         }
 
-        self.cache.insert(render_idx, buf.clone());
+        self.cache.insert(render_idx, Arc::clone(&buf));
         Ok(buf)
+    }
+
+    fn apply_delta(&self, frame: &mut [u8], chunk: &[u8]) -> Result<(), String> {
+        let video = &self.manifest.video;
+        let (width, height, size) = (video.width, video.height, video.tile_size.max(16));
+        let count = u16::from_le_bytes([chunk[1], chunk[2]]) as usize;
+        let len = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
+        let mut bytes = chunk[8..].get(..len).ok_or("Corrupt delta length")?;
+        let mut tiles = Vec::with_capacity(count.min(bytes.len() / 8));
+        for _ in 0..count {
+            let header = bytes.get(..8).ok_or("Corrupt delta tile header")?;
+            let col = u16::from_le_bytes([header[0], header[1]]) as u32;
+            let row = u16::from_le_bytes([header[2], header[3]]) as u32;
+            let n = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+            bytes = &bytes[8..];
+            let data = bytes.get(..n).ok_or("Corrupt delta tile payload")?;
+            bytes = &bytes[n..];
+            if col >= width.div_ceil(size) || row >= height.div_ceil(size) {
+                return Err("Delta tile outside frame".into());
+            }
+            tiles.push((col * size, row * size, data));
+        }
+
+        let fixed_header = matches!(self.encoding, Some(TileEncoding::Zpng | TileEncoding::Lz4));
+        let decode = |&(x, y, data): &(u32, u32, &[u8])| {
+            let (w, h) = (size.min(width - x), size.min(height - y));
+            // Check declared dimensions before allocating in parallel workers.
+            if fixed_header
+                && (data.len() < 4
+                    || u16::from_le_bytes([data[0], data[1]]) as u32 != w
+                    || u16::from_le_bytes([data[2], data[3]]) as u32 != h)
+            {
+                return Err("Tile size mismatch".into());
+            }
+            let (rgba, tw, th) = self.decode_tile(data)?;
+            if (tw, th) != (w, h) {
+                return Err(format!("Tile size mismatch {tw}x{th} != {w}x{h}"));
+            }
+            Ok((rgba, x, y, w, h))
+        };
+        // At most 8 MiB of decoded RGBA per parallel batch. Preserve wire order
+        // when applying results, including duplicate tiles in older packages.
+        let batch = if fixed_header && size <= 256 && count >= 8 {
+            (8 * 1024 * 1024 / (size * size * 4)) as usize
+        } else {
+            1
+        };
+        for group in tiles.chunks(batch) {
+            if group.len() < 8 {
+                for tile in group {
+                    let (rgba, x, y, w, h) = decode(tile)?;
+                    blit_tile_rgba(frame, width, &rgba, x, y, w, h);
+                }
+            } else {
+                let decoded: Result<Vec<_>, String> = group.par_iter().map(decode).collect();
+                for (rgba, x, y, w, h) in decoded? {
+                    blit_tile_rgba(frame, width, &rgba, x, y, w, h);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_chunk(&mut self, offset: u64, length: u32) -> Result<Vec<u8>, String> {

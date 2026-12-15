@@ -33,3 +33,12 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.capture.package.cvcap]
+opt-level = 3
+
+[profile.capture.package.zstd-sys]
+opt-level = 3
+
+[profile.capture.package.lz4_flex]
+opt-level = 3

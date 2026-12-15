@@ -86,70 +86,98 @@ fn unfilter_row(row: &mut [u8], previous: Option<&[u8]>, mode: u8) {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-struct Encoder {
+pub(crate) struct Encoder {
     compressor: Option<zstd::bulk::Compressor<'static>>,
     filtered: Vec<u8>,
     compressed: Vec<u8>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn encode_zpng(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let expected = crate::checked_rgba_len(width, height)?;
-    if width > u16::MAX as u32
-        || height > u16::MAX as u32
-        || rgba.len() < expected
-        || expected + height as usize > crate::MAX_DECODE_BYTES
-    {
-        return Err("Invalid ZPNG RGBA input".into());
-    }
-    thread_local! {
-        static ENCODER: RefCell<Encoder> = RefCell::default();
-    }
-    ENCODER.with_borrow_mut(|encoder| {
-        let Encoder {
+impl Encoder {
+    // A recording owns one encoder. The payload can be written straight to CVF
+    // before the next call, without copying it out of the compression buffer.
+    pub(crate) fn encode(
+        &mut self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        parallel: bool,
+    ) -> Result<&[u8], String> {
+        let expected = crate::checked_rgba_len(width, height)?;
+        let len = expected + height as usize;
+        if width > u16::MAX as u32
+            || height > u16::MAX as u32
+            || rgba.len() < expected
+            || len > crate::MAX_DECODE_BYTES
+        {
+            return Err("Invalid ZPNG RGBA input".into());
+        }
+        let Self {
             compressor,
             filtered,
             compressed,
-        } = encoder;
+        } = self;
         if compressor.is_none() {
             *compressor = Some(zstd::bulk::Compressor::new(1).map_err(|e| e.to_string())?);
         }
-        let row_bytes = width as usize * 4;
-        let len = expected + height as usize;
+        let stride = width as usize * 4;
+        let pitch = stride + 1;
         if filtered.len() < len {
             filtered.reserve_exact(len - filtered.len());
             filtered.resize(len, 0);
         }
-        let mut previous = None;
-        for (row, dest) in rgba[..expected]
-            .chunks_exact(row_bytes)
-            .zip(filtered.chunks_exact_mut(row_bytes + 1))
-        {
-            dest[0] = filter_row(row, previous, &mut dest[1..]);
-            previous = Some(row);
+        // Read predictors from the original RGBA, including the row above each
+        // band. Boundaries must not reset Up or introduce extra zstd frames.
+        let filter_band = |first: usize, band: &mut [u8]| {
+            let mut src = first * stride;
+            for dest in band.chunks_exact_mut(pitch) {
+                let prev = (src != 0).then(|| &rgba[src - stride..src]);
+                dest[0] = filter_row(&rgba[src..src + stride], prev, &mut dest[1..]);
+                src += stride;
+            }
+        };
+        if parallel && len >= 4 * 1024 * 1024 && rayon::current_num_threads() > 1 {
+            use rayon::prelude::*;
+            let rows = (256 * 1024 / pitch).max(1);
+            filtered[..len]
+                .par_chunks_mut(rows * pitch)
+                .enumerate()
+                .for_each(|(i, band)| filter_band(i * rows, band));
+        } else {
+            filter_band(0, &mut filtered[..len]);
         }
-        compressed.clear();
-        compressed.reserve_exact(zstd::zstd_safe::compress_bound(len));
-        let result = compressor
+        let bound = 8 + zstd::zstd_safe::compress_bound(len);
+        if compressed.len() < bound {
+            compressed.reserve_exact(bound - compressed.len());
+            compressed.resize(bound, 0);
+        }
+        compressed[..2].copy_from_slice(&(width as u16).to_le_bytes());
+        compressed[2..4].copy_from_slice(&(height as u16).to_le_bytes());
+        compressed[4..8].copy_from_slice(&[0, 1, 0, 0]);
+        let written = compressor
             .as_mut()
             .unwrap()
-            .compress_to_buffer(&filtered[..len], compressed)
-            .map_err(|e| format!("ZPNG zstd encode failed: {e}"))
-            .map(|_| {
-                let mut out = Vec::with_capacity(8 + compressed.len());
-                out.extend_from_slice(&(width as u16).to_le_bytes());
-                out.extend_from_slice(&(height as u16).to_le_bytes());
-                out.extend_from_slice(&[0, 1, 0, 0]);
-                out.extend_from_slice(compressed);
-                out
-            });
-        // The recording thread can reuse 1080p keyframe buffers. Limit per-worker
-        // retention to tile sizes and never retain 4K scratch across calls.
-        if filtered.capacity() > 9 * 1024 * 1024
-            || (filtered.capacity() > 512 * 1024 && rayon::current_thread_index().is_some())
+            .compress_to_buffer(&filtered[..len], &mut compressed[8..])
+            .map_err(|e| format!("ZPNG zstd encode failed: {e}"))?;
+        Ok(&compressed[..8 + written])
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn encode_zpng(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    thread_local! {
+        static ENCODER: RefCell<Encoder> = RefCell::default();
+    }
+    ENCODER.with_borrow_mut(|encoder| {
+        // Tile workers and the serial codec benchmark keep their own bounded scratch.
+        let result = encoder
+            .encode(rgba, width, height, false)
+            .map(<[u8]>::to_vec);
+        if encoder.filtered.capacity() > 9 * 1024 * 1024
+            || (encoder.filtered.capacity() > 512 * 1024 && rayon::current_thread_index().is_some())
         {
-            *filtered = Vec::new();
-            *compressed = Vec::new();
+            encoder.filtered = Vec::new();
+            encoder.compressed = Vec::new();
         }
         result
     })
@@ -215,6 +243,25 @@ pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_keyframes_match_serial_payload_across_band_edges() {
+        let (w, h) = (1025u32, 1027u32);
+        let mut rgba = vec![0; (w * h * 4) as usize];
+        let mut encoder = Encoder::default();
+        for phase in [1, 0, 3] {
+            // Repeated rows, horizontal gradients and alpha across band edges.
+            for (y, row) in rgba.chunks_exact_mut(w as usize * 4).enumerate() {
+                for (x, byte) in row.iter_mut().enumerate() {
+                    *byte = ((x * 7 + y / 5) * phase) as u8;
+                }
+            }
+            let serial = encode_zpng(&rgba, w, h).unwrap();
+            let parallel = encoder.encode(&rgba, w, h, true).unwrap();
+            assert!(serial == parallel);
+            assert!(decode_zpng(parallel).unwrap().0 == rgba);
+        }
+    }
 
     #[test]
     fn zpng_reuses_scratch_across_dimensions_and_preserves_alpha() {

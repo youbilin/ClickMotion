@@ -235,6 +235,113 @@ mod tests {
     }
 
     #[test]
+    fn shared_frames_survive_skips_deltas_eviction_and_owned_mutation() {
+        use std::sync::Arc;
+
+        let dir = make_temp_dir("snapshots");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                width: 257,
+                height: 65,
+                encoding: TileEncoding::Zpng,
+                tile_size: 32,
+                keyframe_interval_ms: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut pixels = vec![0u8; 257 * 65 * 4];
+        writer.write_frame_rgba(0, &pixels).unwrap();
+        writer.write_frame_rgba(10, &pixels).unwrap();
+        for i in 2..=12 {
+            // Nine tiles, including a partial tile at the bottom-right edge.
+            pixels[64 * 257 * 4..].fill(i);
+            let kind = writer.write_frame_rgba(i as u32 * 10, &pixels).unwrap();
+            assert_eq!(
+                kind,
+                if i == 10 {
+                    FrameKind::Keyframe
+                } else {
+                    FrameKind::DeltaTiles
+                }
+            );
+        }
+        writer.finish(None, false).unwrap();
+        let mut reader = CvcapReader::open(&dir, 4).unwrap();
+        let first = reader.get_frame_shared_at(0).unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &reader.get_frame_shared_at(10).unwrap()
+        ));
+        let second = reader.get_frame_shared_at(20).unwrap();
+        let mut owned = reader.get_frame_at(20).unwrap();
+        owned.fill(255);
+        assert!(Arc::ptr_eq(
+            &second,
+            &reader.get_frame_shared_at(20).unwrap()
+        ));
+        for i in 3..=12 {
+            let snapshot = reader.get_frame_shared_at(i * 10).unwrap();
+            assert_eq!(snapshot.last(), Some(&(i as u8)));
+        }
+        assert!(first.iter().all(|&b| b == 0));
+        assert!(second[64 * 257 * 4..].iter().all(|&b| b == 2));
+        let reloaded = reader.get_frame_shared_at(20).unwrap();
+        assert!(!Arc::ptr_eq(&reloaded, &second));
+        assert_eq!(reloaded, second);
+        assert_eq!(*reader.get_frame_shared_at(120).unwrap(), pixels);
+        drop(reader);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_delta_does_not_damage_the_cached_reference() {
+        for codec in [TileEncoding::Zpng, TileEncoding::Lz4] {
+            let dir = make_temp_dir("invalid-delta");
+            let mut writer = CvcapWriter::create(
+                &dir,
+                CvcapWriterConfig {
+                    width: 256,
+                    height: 32,
+                    encoding: codec,
+                    tile_size: 16,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut pixels = vec![0u8; 256 * 32 * 4];
+            writer.write_frame_rgba(0, &pixels).unwrap();
+            pixels[..256 * 4].fill(255);
+            writer.write_frame_rgba(17, &pixels).unwrap();
+            writer.finish(None, false).unwrap();
+            let stream = dir.join("screen/screen.cvf");
+            let mut data = fs::read(&stream).unwrap();
+            let reader = CvcapReader::open(&dir, 4).unwrap();
+            let delta = reader.entries()[1];
+            drop(reader);
+            assert_eq!(delta.kind, FrameKind::DeltaTiles);
+            let start = delta.offset as usize;
+            // Make the first tile claim the wrong width before parallel decode.
+            data[start + 16] = 15;
+            fs::write(&stream, &data).unwrap();
+            let mut reader = CvcapReader::open(&dir, 4).unwrap();
+            let original = reader.get_frame_shared_at(0).unwrap();
+            assert!(reader
+                .get_frame_at(17)
+                .unwrap_err()
+                .contains("Tile size mismatch"));
+            assert!(original.iter().all(|&b| b == 0));
+            assert!(std::sync::Arc::ptr_eq(
+                &original,
+                &reader.get_frame_shared_at(0).unwrap()
+            ));
+            drop(reader);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn dirty_region_hints_map_to_tiles_and_preserve_pixels() {
         let dir = make_temp_dir("dirty-hints");
         let (w, h) = (256u32, 128u32);

@@ -15,7 +15,7 @@ use crate::uia::{
 use crate::wgc_capture::WgcSession;
 use crossbeam_channel::Receiver;
 use cvcap::{
-    CursorSample, CvcapWriter, CvcapWriterConfig, DirtyRect, EventRecord, EventTarget, TileEncoding,
+    CursorSample, CvcapWriter, CvcapWriterConfig, DirtyRect, EventRecord, EventTarget, FrameKind, TileEncoding,
     DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
 };
 use std::fs;
@@ -23,11 +23,34 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const WGC_VIDEO_FPS: u32 = 60;
 pub const GDI_VIDEO_FPS: u32 = 30;
 pub const CURSOR_POLL_INTERVAL_MS: u64 = 8; // 120Hz cursor sampling
+
+/// Opt-in diagnostics. Keep counters only, without storing samples or user content.
+#[derive(Default)]
+struct CaptureStats {
+    keyframes: usize,
+    skips: usize,
+    write: Duration,
+    longest_keyframe: Duration,
+}
+
+impl CaptureStats {
+    fn record(&mut self, kind: FrameKind, elapsed: Duration) {
+        self.write += elapsed;
+        match kind {
+            FrameKind::Keyframe => {
+                self.keyframes += 1;
+                self.longest_keyframe = self.longest_keyframe.max(elapsed);
+            }
+            FrameKind::Skip => self.skips += 1,
+            FrameKind::DeltaTiles => {}
+        }
+    }
+}
 
 enum VideoSource {
     #[cfg(windows)]
@@ -346,6 +369,8 @@ where
         .ok();
 
     let frame_interval = Duration::from_secs(1) / target_fps;
+    let mut stats = (std::env::var("CLICKCAPTURE_CAPTURE_STATS").as_deref() == Ok("1"))
+        .then(CaptureStats::default);
     let mut frame_count = 0usize;
     let mut next_frame = Duration::ZERO;
     let mut pending = None;
@@ -501,14 +526,22 @@ where
         };
         if let Ok(dirty_regions) = video.next_frame(&target, (out_w, out_h), &mut last_frame) {
             used_regions |= dirty_regions.is_some();
-            if let Err(error) = writer.write_frame_rgba_with_dirty_regions(
+            let started = stats.as_ref().map(|_| Instant::now());
+            match writer.write_frame_rgba_with_dirty_regions(
                 if frame_count == 0 { 0 } else { timestamp },
                 &last_frame,
                 dirty_regions.as_deref(),
             ) {
-                // Stop cursor and audio workers on encoder or disk errors too.
-                write_error = Some(error);
-                break;
+                Ok(kind) => {
+                    if let (Some(stats), Some(started)) = (&mut stats, started) {
+                        stats.record(kind, started.elapsed());
+                    }
+                }
+                Err(error) => {
+                    // Stop cursor and audio workers on encoder or disk errors too.
+                    write_error = Some(error);
+                    break;
+                }
             }
             frame_count += 1;
             let sec = at.as_secs() as usize;
@@ -518,11 +551,11 @@ where
                 on_tick(sec);
             }
         }
-
     }
 
     clock.set_paused(true);
-    let duration_ms = (clock.elapsed().as_millis() as u64).max(200);
+    let elapsed = clock.elapsed();
+    let duration_ms = (elapsed.as_millis() as u64).max(200);
     cursor_stop.store(true, Ordering::SeqCst);
     if let Some(handle) = cursor_thread {
         let _ = handle.join();
@@ -563,6 +596,22 @@ where
     }
 
     writer.finish(Some(duration_ms), true)?;
+    if let Some(stats) = stats {
+        let slots = elapsed.as_nanos().div_ceil(frame_interval.as_nanos());
+        let size = fs::metadata(package_dir.join("screen/screen.cvf")).ok().map(|m| m.len());
+        eprintln!(
+            "Capture {initial_backend}->{capture_backend} {out_w}x{out_h}: target={target_fps} \
+             frames={frame_count} fps={:.2} missed_slots={} skip={} keyframes={} \
+             mean_write_ms={:.3} max_keyframe_ms={:.3} cvf_bytes={}",
+            frame_count as f64 / elapsed.as_secs_f64().max(0.001),
+            slots.saturating_sub(frame_count as u128),
+            stats.skips,
+            stats.keyframes,
+            stats.write.as_secs_f64() * 1000.0 / frame_count as f64,
+            stats.longest_keyframe.as_secs_f64() * 1000.0,
+            size.map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        );
+    }
 
     Ok(Some(CvcapFinishResult {
         package_id,
@@ -585,6 +634,18 @@ fn next_frame_deadline(now: Duration, interval: Duration) -> Duration {
 mod tests {
     use super::*;
     use cvcap::{CvcapReader, EventTarget, NormRect};
+
+    #[test]
+    fn capture_counters_include_skips_but_only_time_keyframes_for_the_peak() {
+        let mut stats = CaptureStats::default();
+        for (kind, ms) in [(FrameKind::Keyframe, 30), (FrameKind::Skip, 1),
+                           (FrameKind::DeltaTiles, 42), (FrameKind::Keyframe, 17)] {
+            stats.record(kind, Duration::from_millis(ms));
+        }
+        assert_eq!((stats.keyframes, stats.skips), (2, 1));
+        assert_eq!(stats.write.as_millis(), 90);
+        assert_eq!(stats.longest_keyframe.as_millis(), 30);
+    }
 
     #[test]
     fn missed_slots_do_not_shorten_a_4k_recording() {

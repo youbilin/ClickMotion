@@ -5,11 +5,12 @@
 use crate::capture::PhysicalRect;
 use crate::capture_capabilities::{checked_rect, scale_dirty_regions};
 use cvcap::DirtyRect;
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+    D3D11CreateDevice, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
@@ -59,6 +60,8 @@ pub(crate) struct DxgiSession {
     dst: Size,
     separate_pointer: bool,
     initial: Vec<u8>,
+    force_full_copy: bool,
+    stats: Option<ReadbackStats>,
 }
 
 impl DxgiSession {
@@ -114,6 +117,9 @@ impl DxgiSession {
             dst,
             separate_pointer: false,
             initial: Vec::new(),
+            force_full_copy: std::env::var("CLICKCAPTURE_DXGI_COPY").as_deref() == Ok("full"),
+            stats: (std::env::var("CLICKCAPTURE_CAPTURE_STATS").as_deref() == Ok("1"))
+                .then(ReadbackStats::default),
         };
         let mut first = Vec::new();
         session.acquire(&mut first)?;
@@ -195,16 +201,103 @@ impl DxgiSession {
             .ok_or("Missing desktop texture")?
             .cast()
             .map_err(|e| e.to_string())?;
-        read_desktop_texture(
+        let read = read_desktop_texture(
             &self.context,
             &self.staging,
             &texture,
             self.dst,
             damage.as_deref(),
             rgba,
+            self.force_full_copy,
         )?;
+        if let Some(stats) = &mut self.stats {
+            stats.record(read);
+        }
         Ok(damage)
     }
+}
+
+struct Readback {
+    regions: usize,
+    bytes: u64,
+    copy_and_map: Duration,
+}
+
+#[derive(Default)]
+struct ReadbackStats {
+    full: u64,
+    partial: u64,
+    regions: u64,
+    bytes: u64,
+    copy_and_map: Duration,
+}
+
+impl ReadbackStats {
+    fn record(&mut self, read: Readback) {
+        if read.regions == 0 {
+            self.full += 1;
+        } else {
+            self.partial += 1;
+            self.regions += read.regions as u64;
+        }
+        self.bytes += read.bytes;
+        self.copy_and_map += read.copy_and_map;
+    }
+}
+
+impl Drop for ReadbackStats {
+    fn drop(&mut self) {
+        eprintln!(
+            "DXGI readback: full={} partial={} regions={} pixels={} bytes={} copy_map_ms={:.3}",
+            self.full,
+            self.partial,
+            self.regions,
+            self.bytes / 4,
+            self.bytes,
+            self.copy_and_map.as_secs_f64() * 1000.0
+        );
+    }
+}
+
+const MAX_COPY_REGIONS: usize = 64;
+
+/// The CPU consumes outward-rounded destination damage. Project its first and
+/// last *samples* back to source space using the same nearest-neighbour grid as
+/// update_rgba. Copying these bounds keeps every sampled pixel current even
+/// when rounding includes a pixel outside the original DXGI rectangle.
+fn copy_boxes(src: Size, dst: Size, damage: &[DirtyRect]) -> Option<(Vec<D3D11_BOX>, u64)> {
+    if damage.is_empty() || damage.len() > MAX_COPY_REGIONS || src.0 == 0 || src.1 == 0 {
+        return None;
+    }
+    let axis = |start: u32, count: u32, from: u32, to: u32| {
+        let end = start.checked_add(count)?;
+        if count == 0 || end > to {
+            return None;
+        }
+        let sample = |v| (u64::from(v) * u64::from(from) / u64::from(to)) as u32;
+        Some((sample(start), sample(end - 1) + 1))
+    };
+    let mut boxes = Vec::with_capacity(damage.len());
+    let mut pixels = 0_u64;
+    let limit = (u64::from(src.0) * u64::from(src.1)).div_ceil(2);
+    for r in damage {
+        let (left, right) = axis(r.x, r.width, src.0, dst.0)?;
+        let (top, bottom) = axis(r.y, r.height, src.1, dst.1)?;
+        // Count overlapping copies separately, as submitted to the driver.
+        pixels = pixels.checked_add(u64::from(right - left) * u64::from(bottom - top))?;
+        if pixels >= limit {
+            return None;
+        }
+        boxes.push(D3D11_BOX {
+            left,
+            top,
+            front: 0,
+            right,
+            bottom,
+            back: 1,
+        });
+    }
+    Some((boxes, pixels))
 }
 
 fn read_desktop_texture(
@@ -214,7 +307,8 @@ fn read_desktop_texture(
     dst: Size,
     damage: Option<&[DirtyRect]>,
     rgba: &mut Vec<u8>,
-) -> Result<(), String> {
+    force_full_copy: bool,
+) -> Result<Readback, String> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     let mut expected = D3D11_TEXTURE2D_DESC::default();
     unsafe {
@@ -230,13 +324,39 @@ fn read_desktop_texture(
     {
         return Err("DXGI display changed mode".into());
     }
+    let damage = damage.filter(|regions| {
+        rgba.len() == dst.0 as usize * dst.1 as usize * 4
+            && regions.iter().all(|r| {
+                r.width > 0
+                    && r.height > 0
+                    && r.x.checked_add(r.width).is_some_and(|x| x <= dst.0)
+                    && r.y.checked_add(r.height).is_some_and(|y| y <= dst.1)
+            })
+    });
+    let partial = damage
+        .filter(|_| !force_full_copy)
+        .and_then(|r| copy_boxes(src, dst, r));
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    let start = Instant::now();
+    let (regions, pixels) = if let Some((boxes, pixels)) = partial.as_ref() {
+        // Both ends of a move come from the final desktop image. Never copy
+        // within staging: moves may overlap each other and subsequent repaints.
+        for b in boxes {
+            unsafe {
+                context.CopySubresourceRegion(staging, 0, b.left, b.top, 0, texture, 0, Some(b));
+            }
+        }
+        (boxes.len(), *pixels)
+    } else {
+        unsafe { context.CopyResource(staging, texture) };
+        (0, u64::from(src.0) * u64::from(src.1))
+    };
     unsafe {
-        context.CopyResource(staging, texture);
         context
             .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(|e| e.to_string())?;
     }
+    let copy_and_map = start.elapsed();
     let pitch = mapped.RowPitch as usize;
     let row_bytes = src.0 as usize * 4;
     let valid = !mapped.pData.is_null() && pitch >= row_bytes;
@@ -250,7 +370,11 @@ fn read_desktop_texture(
     if !valid {
         return Err("Invalid DXGI row pitch or mapping".into());
     }
-    Ok(())
+    Ok(Readback {
+        regions,
+        bytes: pixels * 4,
+        copy_and_map,
+    })
 }
 
 fn pointer_only(info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
@@ -348,6 +472,14 @@ fn update_rgba<'a>(
             let bgra = row((y as usize * src.1 as usize) / dst.1 as usize);
             let start = (y as usize * dst.0 as usize + r.x as usize) * 4;
             let pixels = &mut rgba[start..start + r.width as usize * 4];
+            if src.0 == dst.0 {
+                let offset = r.x as usize * 4;
+                let input = &bgra[offset..offset + pixels.len()];
+                for (pixel, p) in pixels.chunks_exact_mut(4).zip(input.chunks_exact(4)) {
+                    pixel.copy_from_slice(&[p[2], p[1], p[0], 255]);
+                }
+                continue;
+            }
             for (x, pixel) in (r.x..).zip(pixels.chunks_exact_mut(4)) {
                 let i = (x as usize * src.0 as usize / dst.0 as usize) * 4;
                 pixel.copy_from_slice(&[bgra[i + 2], bgra[i + 1], bgra[i], 255]);
@@ -362,6 +494,10 @@ mod tests {
     use crate::wgc_capture::bgra_to_rgba_crop_scale;
     use cvcap::{CvcapReader, CvcapWriter, CvcapWriterConfig, FrameKind, TileEncoding};
     use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+    };
+    use windows::Win32::Graphics::Direct3D11::{ID3D11Device, D3D11_SUBRESOURCE_DATA};
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
@@ -379,16 +515,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn warp_reads_pitched_bgra_rows_and_reuses_staging_for_partial_updates() {
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
-        use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+    struct Fixture {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        desc: D3D11_TEXTURE2D_DESC,
+        staging: ID3D11Texture2D,
+    }
 
+    fn fixture(driver: D3D_DRIVER_TYPE, (width, height): Size) -> Fixture {
         let (mut device, mut context) = (None, None);
         unsafe {
             D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_WARP,
+                driver,
                 Default::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
@@ -401,8 +540,8 @@ mod tests {
         }
         let (device, context) = (device.unwrap(), context.unwrap());
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: 37,
-            Height: 13,
+            Width: width,
+            Height: height,
             ArraySize: 1,
             MipLevels: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -419,7 +558,38 @@ mod tests {
             ..desc
         };
         unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }.unwrap();
-        let staging = staging.unwrap();
+        Fixture {
+            device,
+            context,
+            desc,
+            staging: staging.unwrap(),
+        }
+    }
+
+    impl Fixture {
+        fn texture(&self, bgra: &[u8]) -> ID3D11Texture2D {
+            assert_eq!(
+                bgra.len(),
+                (self.desc.Width * self.desc.Height * 4) as usize
+            );
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: bgra.as_ptr().cast(),
+                SysMemPitch: self.desc.Width * 4,
+                SysMemSlicePitch: 0,
+            };
+            let mut texture = None;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&self.desc, Some(&data), Some(&mut texture))
+            }
+            .unwrap();
+            texture.unwrap()
+        }
+    }
+
+    #[test]
+    fn warp_reads_pitched_bgra_rows_and_reuses_staging_for_partial_updates() {
+        let gpu = fixture(D3D_DRIVER_TYPE_WARP, (37, 13));
         let mut bgra: Vec<u8> = (0..37 * 13 * 4).map(|i| (i % 251) as u8).collect();
         let mut rgba = Vec::new();
         let damage = [DirtyRect {
@@ -429,24 +599,152 @@ mod tests {
             height: 1,
         }];
         for regions in [None, Some(&damage[..])] {
-            let data = D3D11_SUBRESOURCE_DATA {
-                pSysMem: bgra.as_ptr().cast(),
-                SysMemPitch: 37 * 4,
-                SysMemSlicePitch: 0,
-            };
-            let mut texture = None;
-            unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }.unwrap();
-            read_desktop_texture(
-                &context,
-                &staging,
-                &texture.unwrap(),
+            let read = read_desktop_texture(
+                &gpu.context,
+                &gpu.staging,
+                &gpu.texture(&bgra),
                 (37, 13),
                 regions,
                 &mut rgba,
+                false,
             )
             .unwrap();
+            assert_eq!(read.regions, usize::from(regions.is_some()));
+            assert_eq!(read.bytes, if regions.is_some() { 4 } else { 37 * 13 * 4 });
             assert_eq!(rgba, bgra_to_rgba_crop_scale(&bgra, 37, 13, None, 37, 13));
             bgra[(37 * 13 - 1) * 4] ^= 0xff;
+        }
+    }
+
+    #[test]
+    fn large_fragmented_or_invalid_copy_batches_use_full_readback() {
+        let size = (3840, 2160);
+        let tile = DirtyRect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        };
+        let plan = |rs: &[DirtyRect]| copy_boxes(size, size, rs);
+        assert_eq!(
+            plan(&[tile; MAX_COPY_REGIONS]).unwrap().1,
+            64 * 64 * MAX_COPY_REGIONS as u64
+        );
+        assert!(plan(&[tile; MAX_COPY_REGIONS + 1]).is_none());
+        assert!(plan(&[DirtyRect {
+            width: 3840,
+            height: 1080,
+            ..tile
+        }])
+        .is_none());
+        assert!(plan(&[DirtyRect {
+            x: u32::MAX,
+            ..tile
+        }])
+        .is_none());
+        assert!(plan(&[DirtyRect { height: 0, ..tile }]).is_none());
+        assert!(plan(&[DirtyRect { y: 2159, ..tile }]).is_none());
+        assert!(plan(&[]).is_none());
+    }
+
+    #[test]
+    fn warp_scaled_moves_and_repaints_match_full_readback() {
+        let src = (201, 101);
+        let dst = (128, 64);
+        let gpu = fixture(D3D_DRIVER_TYPE_WARP, src);
+        let mut bgra = vec![0; 201 * 101 * 4];
+        let mut rgba = Vec::new();
+        read_desktop_texture(
+            &gpu.context,
+            &gpu.staging,
+            &gpu.texture(&bgra),
+            dst,
+            None,
+            &mut rgba,
+            false,
+        )
+        .unwrap();
+        let moves = [movement(5, 4, rect(5, 12, 37, 36))];
+        let dirty = [rect(10, 15, 11, 16), rect(199, 99, 201, 101)];
+        let damage = map_damage(&moves, &dirty, src, dst).unwrap();
+        for n in 1..=3 {
+            for y in 4..36 {
+                for x in 5..37 {
+                    bgra[(y * 201 + x) * 4] = (x + y + n) as u8;
+                }
+            }
+            bgra[(15 * 201 + 10) * 4 + 1] = n as u8;
+            bgra[(99 * 201 + 199) * 4 + 2] = n as u8;
+            let read = read_desktop_texture(
+                &gpu.context,
+                &gpu.staging,
+                &gpu.texture(&bgra),
+                dst,
+                Some(&damage),
+                &mut rgba,
+                n == 2,
+            )
+            .unwrap();
+            assert_eq!(read.regions, if n == 2 { 0 } else { damage.len() });
+            assert_eq!(
+                rgba,
+                bgra_to_rgba_crop_scale(&bgra, src.0, src.1, None, dst.0, dst.1)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a hardware D3D11 device, uses synthetic desktop textures only"]
+    fn benchmark_dxgi_4k_readback() {
+        let size = (3840, 2160);
+        let gpu = fixture(D3D_DRIVER_TYPE_HARDWARE, size);
+        let dirty = [rect(128, 64, 256, 192), rect(3776, 2112, 3840, 2160)];
+        let damage = map_damage(&[], &dirty, size, size).unwrap();
+        let mut bgra = vec![255; 3840 * 2160 * 4];
+        let a = gpu.texture(&bgra);
+        let mut rgba = Vec::new();
+        read_desktop_texture(&gpu.context, &gpu.staging, &a, size, None, &mut rgba, false).unwrap();
+        let initial = rgba.clone();
+        for r in dirty {
+            for y in r.top..r.bottom {
+                for x in r.left..r.right {
+                    bgra[((y * 3840 + x) * 4) as usize] = 37;
+                }
+            }
+        }
+        let b = gpu.texture(&bgra);
+        let changed = bgra_to_rgba_crop_scale(&bgra, 3840, 2160, None, 3840, 2160);
+        let mut times = [Vec::new(), Vec::new()];
+        for round in 0..34 {
+            // Swap order on each round so both modes see both images.
+            for (index, (tex, expected)) in [(&b, &changed), (&a, &initial)].into_iter().enumerate()
+            {
+                let full = (round + index) % 2 == 0;
+                let read = read_desktop_texture(
+                    &gpu.context,
+                    &gpu.staging,
+                    tex,
+                    size,
+                    Some(&damage),
+                    &mut rgba,
+                    full,
+                )
+                .unwrap();
+                assert_eq!(read.bytes, if full { 33_177_600 } else { 77_824 });
+                assert!(rgba == *expected);
+                if round >= 3 {
+                    times[usize::from(full)].push(read.copy_and_map.as_secs_f64() * 1000.0);
+                }
+            }
+        }
+        for (name, mut samples) in ["regions", "full"].into_iter().zip(times) {
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "{name} copy+map n={} p50={:.3}ms p95={:.3}ms",
+                samples.len(),
+                samples[15],
+                samples[29]
+            );
         }
     }
 

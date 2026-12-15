@@ -29,10 +29,24 @@
 - ClickCapture 使用 `RtlGetVersion` 精确读取 Windows build。只有 `BuildNumber >= 26100` 且 WGC 成功启用 `ReportOnly` 时才消费 `Direct3D11CaptureFrame.DirtyRegions`，确保编码器拿到完整帧。
 - 脏矩形会按裁剪、缩放后的输出尺寸映射到 CVF tile 网格，并在采集帧到达快于编码循环时合并。`Some(&[])` 保留静止帧的零字节 `FRAME_SKIP` 语义。元数据缺失或无效时自动退回像素 diff，不会把旧系统的空脏区误判为静止。
 - Windows 10 和 Windows 11 23H2 及更早版本的全屏录制优先尝试 DXGI Desktop Duplication。24H2 及以上版本若 WGC 无法启动或启用 `ReportOnly`，也会尝试 DXGI。只匹配目标显示器的物理坐标、尺寸与所属适配器，旋转屏、首帧超时和不支持的格式回退到 WGC 或 GDI。窗口和区域采集始终跳过 DXGI。
-- `dxgi_capture.rs` 在录制线程按帧获取桌面，复用一张 D3D11 暂存纹理和上一帧 RGBA。第一帧完整读取，之后合并 `GetFrameMoveRects` 的源区与目标区及 `GetFrameDirtyRects` 的重绘区。向外取整映射到录制尺寸后，从系统给出的最终画面更新这些区域，避免重叠滚动覆盖旧像素。CVF v1 继续写入标准瓦片。桌面变化时仍有一次整张纹理的 GPU 复制。
+- `dxgi_capture.rs` 在录制线程按帧获取桌面，复用一张 D3D11 暂存纹理和上一帧 RGBA。第一帧完整读取，之后合并 `GetFrameMoveRects` 的源区与目标区及 `GetFrameDirtyRects` 的重绘区。向外取整映射到录制尺寸后，按最近邻采样公式反推每个输出矩形实际读取的首末源像素。通过 `CopySubresourceRegion` 从最终画面复制到暂存纹理的同一位置，再统一映射一次。这样能覆盖非整数缩放和重叠滚动。CVF v1 继续写入标准瓦片。
+- 超过 64 个矩形或合计复制面积达到源画面一半时，GPU 整帧复制，有效脏区仍用于 CPU 更新。重叠部分按提交次数计入面积。设置 `CLICKCAPTURE_DXGI_COPY=full` 可强制整帧复制进行对照。上述阈值是初始策略，后续用真实录制数据校准。
 - 首帧之后的等待超时或仅指针更新会复用上一帧并写入零负载 SKIP。桌面发生变化但元数据缺失、越界或长度异常时，重新读取完整画面并比较像素。设备丢失、分辨率变化、无法确认当前显示器上的可见指针已分离时，释放 DXGI 并切换到 WGC 或 GDI，沿用本次录制的时间基准。WGC 若不能关闭指针则放弃该会话。
 - WGC 裁剪框越过屏幕右侧或下边界时，脏区映射与采样共用实际裁剪尺寸。读取纹理失败、尺寸改变、脏区无效或积压过多时，下一张有效画面会走像素比较。写入失败也会停止光标和音频线程。
-- ClickCapture 实时录制默认写入 `cvf-tile-zpng`，保留原有最大宽度 1920 和已有包的读取方式。写入器只比较候选瓦片，排除移动源区和合并矩形中的未变化瓦片，增量帧只更新已写入的参考瓦片。单一后端的录制包增加可选的 `source.compositor` 与 `video.dirtySource`，中途切换后端时省略这两个字段。
+- ClickCapture 实时录制默认写入 `cvf-tile-zpng`，保留已有包的读取方式。写入器只比较候选瓦片，排除移动源区和合并矩形中的未变化瓦片，增量帧只更新已写入的参考瓦片。单一后端的录制包增加可选的 `source.compositor` 与 `video.dirtySource`，中途切换后端时省略这两个字段。
+
+### 2026-12-15 D3D11 4K 合成回读
+
+Windows GNU 调试构建用默认硬件 D3D11 设备交替读取两张 3840×2160 BGRA 纹理。变化区为 128×128 和右下角 64×48。两种路径轮换顺序，各预热 3 次再测量 31 次。每次按相同的脏区更新 RGBA，并在计时外和完整参考图逐字节比较，两轮测试均通过。
+
+| 复制方式 | 每次请求字节 | 第一轮 P50 / P95（ms） | 第二轮 P50 / P95（ms） |
+|---|---:|---:|---:|
+| 完整纹理 | 33,177,600 | 3.340 / 3.527 | 2.772 / 2.979 |
+| 两个矩形 | 77,824 | 0.201 / 0.292 | 0.206 / 0.465 |
+
+字节数按提交给 D3D11 的矩形计算。计时从提交复制到 `Map` 返回，包含同步等待，排除桌面获取、CPU 颜色转换和编码写盘。WARP 另测 37×13 的末端像素及 201×101 到 128×64 的移动、重绘和整帧回退。
+
+实际录制时可在启动进程前设置 `CLICKCAPTURE_CAPTURE_STATS=1`，从标准错误输出读取汇总。DXGI 会话报告整帧和局部次数、区域数、累计请求像素与字节、复制到映射总耗时。录制结束报告首尾后端、实际采样帧率、错过的采样点、SKIP 数、关键帧数、平均写帧耗时、最长关键帧耗时和 CVF 文件字节数。帧率包含静止帧，错过的采样点按有效时长和目标间隔推算，和驱动丢帧数含义不同。写帧耗时包含编码及缓冲写入，排除关闭文件时的刷新。
 
 ## 浏览器 CVF 预览的 Web Worker 解码
 
@@ -81,10 +95,10 @@
 - `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 7 项 Rust 测试通过，新增跨尺寸复用、透明通道及旧版 Paeth 和 Up 行解码验证。
-- ClickCapture Rust 测试共 41 项通过，3 项按需测试跳过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
+- ClickCapture Rust 常规测试 44 项，另有 4 项按需测试。本机运行常规测试和 D3D11 硬件回读基准共 45 项通过。独立素材服务另有 4 项，覆盖超过 4 GiB 的偏移计算、WebSocket 握手、二进制读取以及本地 HTTP 服务的完整读取、区间和越界响应。
 - DXGI 合成测试覆盖多个重叠的移动矩形、源区露出、目标区重绘、非整数缩放、末端像素、无效元数据、SKIP 与 ZPNG 包乱序回读。测试将增量 RGBA 和解码结果分别与完整画面采样逐字节比对。Windows D3D11 WARP 使用 37×13 合成纹理验证行间距、重复映射和最后一个像素的局部更新。后端选择测试覆盖 WGC 能力不足和 DXGI 启动失败。
 - `npm run check`：通过。
-- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 72 项通过。
+- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 73 项通过。
 - `node --test tests/v3-cvcap-worker.test.mjs` 共 23 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、跨帧脏区合并、共享缓冲区占用与拒绝共享、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。
 - Chromium 在生产构建中检查四种编码的实际 Worker 后端，逐字节验证首帧和 366 ms 跳转结果。拦截 WASM 下载后，对三种编码重复相同检查。仅 ZPNG 回退请求旧 Zstandard 模块。离开工作台后逐一确认 Worker 释放。
 
@@ -140,5 +154,6 @@ node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
 node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --release --locked --features codec-bench --example codec_bench
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/asset-server/Cargo.toml --locked
 node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml --locked --lib benchmark_dxgi_4k_readback -- --ignored --nocapture
 npm test
 ```

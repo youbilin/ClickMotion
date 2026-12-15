@@ -12,6 +12,7 @@ import {
 } from '../captions/captions.js';
 import { decodeAudio, defaultFfmpegBinary, probeMedia } from '../render/media.mjs';
 import { sliceTakeToWavFiles, splitVoiceTakeToBlocks } from './split-take.mjs';
+import { resolveTtsConfig } from './providers/index.mjs';
 import { synthesizeSpeech } from './tts.mjs';
 
 /**
@@ -26,13 +27,17 @@ export async function voiceAndCaptions({
   provider = 'synthetic',
   audioPath = null,
   transcriptWords = null,
-  voice = 'zh-CN-YunxiNeural',
+  voice,
   speed = 1,
   captionStyle = null,
   aspectRatio = null,
   baseUrl,
   apiKey,
   model,
+  language,
+  instructions,
+  responseFormat,
+  timeoutMs,
   ffmpeg = defaultFfmpegBinary(),
   signal,
 } = {}) {
@@ -46,6 +51,7 @@ export async function voiceAndCaptions({
 
   const resolvedAspect = aspectRatio || script.aspectRatio || '16:9';
   const resolvedCaptionStyle = captionStyle || script.captionStyle || 'editorial-serif';
+  let usage;
   const voiceovers = [];
   const captions = [];
   const resolvedCues = {};
@@ -124,67 +130,91 @@ export async function voiceAndCaptions({
       timelineCursorMs += durationMs;
     }
   } else {
-    let timelineCursorMs = 0;
-    for (const seg of script.segments) {
-      const parsed = parseNarrationMarkup(seg.narration || '');
-      const cleanPlain = stripCueMarkup(parsed.plainText);
-      const startMs = timelineCursorMs;
+    provider = resolveTtsConfig(provider, { model, voice, speed, responseFormat, timeoutMs }).provider;
+    // Do not replace any previous take when a later segment fails or is cancelled.
+    const staging = fs.mkdtempSync(path.join(voiceDir, '.take-'));
+    try {
+      let timelineCursorMs = 0;
+      for (const seg of script.segments) {
+        const parsed = parseNarrationMarkup(seg.narration || '');
+        const cleanPlain = stripCueMarkup(parsed.plainText);
+        const startMs = timelineCursorMs;
 
-      if (!cleanPlain) {
-        const durationMs = Math.max(1200, Number(seg.durationMs) || 3000);
-        updatedSegments.push({ ...seg, startMs, durationMs, endMs: startMs + durationMs, resolvedCues: [] });
-        timelineCursorMs += durationMs;
-        continue;
+        if (!cleanPlain) {
+          const durationMs = Math.max(1200, Number(seg.durationMs) || 3000);
+          updatedSegments.push({ ...seg, startMs, durationMs, endMs: startMs + durationMs, resolvedCues: [] });
+          timelineCursorMs += durationMs;
+          continue;
+        }
+
+        const wavPath = path.join(voiceDir, `${seg.id}.wav`);
+        const stagedPath = path.join(staging, voiceovers.length + '.wav');
+        const speech = await synthesizeSpeech({
+          text: seg.narration,
+          outputPath: stagedPath,
+          provider,
+          voice,
+          speed,
+          baseUrl,
+          apiKey,
+          model,
+          language,
+          instructions,
+          responseFormat,
+          timeoutMs,
+          ffmpeg,
+          signal,
+        });
+
+        if (speech.usage) {
+          usage ??= { utf8Bytes: 0 };
+          usage.utf8Bytes += speech.usage.utf8Bytes;
+          if (speech.usage.estimatedUsd != null) {
+            usage.estimatedUsd = (usage.estimatedUsd || 0) + speech.usage.estimatedUsd;
+          }
+        }
+        const decoded = await decodeAudio(stagedPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });
+        const aligned = alignKnownScript(parsed.withoutCues, decoded.samples, decoded.sampleRate);
+        const segDurationMs = Math.max(seg.durationMs || 1500, decoded.durationMs + 350);
+        const segCues = resolveCuesFromWords(parsed.cues, aligned.words, decoded.durationMs).map((c) => ({
+          ...c,
+          absoluteAtMs: startMs + c.atMs,
+        }));
+        resolvedCues[seg.id] = segCues;
+
+        const vo = {
+          id: `vo_${seg.id}`,
+          segmentId: seg.id,
+          startMs,
+          durationMs: decoded.durationMs,
+          wavPath,
+          provider: speech.provider,
+          model: speech.model,
+          voice: speech.voice,
+          alignment: aligned.alignment,
+        };
+        voiceovers.push(vo);
+        captions.push(
+          ...captionsForVoiceover(
+            { id: vo.id, sceneId: seg.id, startMs },
+            aligned.words,
+            { aspectRatio: resolvedAspect, alignment: aligned.alignment },
+          ),
+        );
+
+        updatedSegments.push({
+          ...seg,
+          startMs,
+          durationMs: segDurationMs,
+          endMs: startMs + segDurationMs,
+          resolvedCues: segCues,
+        });
+        timelineCursorMs += segDurationMs;
       }
-
-      const wavPath = path.join(voiceDir, `${seg.id}.wav`);
-      await synthesizeSpeech({
-        text: seg.narration,
-        outputPath: wavPath,
-        provider,
-        voice,
-        speed,
-        baseUrl,
-        apiKey,
-        model,
-        ffmpeg,
-        signal,
-      });
-
-      const decoded = await decodeAudio(wavPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });
-      const aligned = alignKnownScript(parsed.withoutCues, decoded.samples, decoded.sampleRate);
-      const segDurationMs = Math.max(seg.durationMs || 1500, decoded.durationMs + 350);
-      const segCues = resolveCuesFromWords(parsed.cues, aligned.words, decoded.durationMs).map((c) => ({
-        ...c,
-        absoluteAtMs: startMs + c.atMs,
-      }));
-      resolvedCues[seg.id] = segCues;
-
-      const vo = {
-        id: `vo_${seg.id}`,
-        segmentId: seg.id,
-        startMs,
-        durationMs: decoded.durationMs,
-        wavPath,
-        alignment: aligned.alignment,
-      };
-      voiceovers.push(vo);
-      captions.push(
-        ...captionsForVoiceover(
-          { id: vo.id, sceneId: seg.id, startMs },
-          aligned.words,
-          { aspectRatio: resolvedAspect, alignment: aligned.alignment },
-        ),
-      );
-
-      updatedSegments.push({
-        ...seg,
-        startMs,
-        durationMs: segDurationMs,
-        endMs: startMs + segDurationMs,
-        resolvedCues: segCues,
-      });
-      timelineCursorMs += segDurationMs;
+      signal?.throwIfAborted();
+      voiceovers.forEach(({ wavPath }, index) => fs.renameSync(path.join(staging, index + '.wav'), wavPath));
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 
@@ -202,6 +232,7 @@ export async function voiceAndCaptions({
   fs.writeFileSync(voiceManifestPath, JSON.stringify({
     mode,
     provider,
+    usage,
     captionStyle: resolvedCaptionStyle,
     totalDurationMs: updatedSegments.at(-1)?.endMs || 0,
     voiceovers,
@@ -210,6 +241,8 @@ export async function voiceAndCaptions({
   }, null, 2), 'utf8');
 
   return {
+    provider,
+    usage,
     voiceovers,
     captions,
     resolvedCues,

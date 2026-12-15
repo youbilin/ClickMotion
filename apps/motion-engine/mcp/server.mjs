@@ -11,6 +11,7 @@ import { layoutCanvases } from '../src/render/canvas-layout.mjs';
 import { auditGeometry } from '../src/render/geometry-audit.mjs';
 import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
+import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
 import { voiceAndCaptions } from '../src/voice/index.mjs';
 
 export const SERVER_INFO = Object.freeze({
@@ -124,11 +125,16 @@ export const TOOLS = Object.freeze([
         scriptPath: { type: 'string' },
         script: { type: 'object' },
         mode: { type: 'string', enum: ['tts', 'split-take'] },
-        provider: { type: 'string', enum: ['synthetic', 'edge-tts', 'openai-compatible'] },
+        provider: { type: 'string', enum: TTS_PROVIDER_IDS, description: 'Default synthetic. Configure endpoints and keys in the server environment.' },
         audioPath: { type: 'string' },
         transcriptWords: { type: 'array', items: { type: 'object' } },
         voice: { type: 'string' },
-        speed: { type: 'number' },
+        speed: { type: 'number', minimum: 0.25, maximum: 4 },
+        model: { type: 'string' },
+        language: { type: 'string' },
+        instructions: { type: 'string' },
+        responseFormat: { type: 'string', enum: SPEECH_FORMATS, description: 'OpenAI-compatible endpoints only.' },
+        timeoutMs: { type: 'integer', minimum: 1, maximum: 600000 },
         captionStyle: { type: 'string' },
         aspectRatio: { type: 'string' },
       },
@@ -260,6 +266,9 @@ export async function handleToolCall(name, args = {}, context = {}) {
     case 'voice_and_captions': {
       const script = readJsonIfPath(args.script, args.scriptPath, path.join(wsDir, 'script.json'));
       if (!script) throw new Error('voice_and_captions could not locate script.json.');
+      if (args.apiKey !== undefined || args.baseUrl !== undefined) {
+        throw new Error('Configure the TTS endpoint and API key in the server environment.');
+      }
 
       const res = await voiceAndCaptions({
         script,
@@ -272,6 +281,11 @@ export async function handleToolCall(name, args = {}, context = {}) {
         speed: args.speed,
         captionStyle: args.captionStyle,
         aspectRatio: args.aspectRatio,
+        model: args.model,
+        language: args.language,
+        instructions: args.instructions,
+        responseFormat: args.responseFormat,
+        timeoutMs: args.timeoutMs,
         signal: context.signal,
       });
 
@@ -283,6 +297,8 @@ export async function handleToolCall(name, args = {}, context = {}) {
         scriptPath: scriptOut,
         srtPath: res.srtPath,
         voiceManifestPath: res.voiceManifestPath,
+        provider: res.provider,
+        usage: res.usage,
         voiceoverCount: res.voiceovers.length,
         captionCount: res.captions.length,
         totalDurationMs: res.updatedScript.segments.at(-1)?.endMs || 0,

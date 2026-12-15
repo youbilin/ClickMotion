@@ -221,8 +221,12 @@ V3 废除强制 DeepSeek/Claude 手算 `1920x1080` 绝对像素坐标的脆弱�
 
 ### 5.1 插件化 `TtsProvider` 体系（`apps/motion-engine/src/voice/providers/`）
 
+已接入的模型、环境变量和复现命令见 [M2-2 语音配置与验证](./CLICKMOTION_M2_PROGRESS.md#语音提供商)。下表也包括后续规划。
+
 | Provider ID | 部署形态与底层 | 费用与限制 | 适用场景与中英混读适配要点 |
 |---|---|---|---|
+| `bailian` / `dashscope` | 阿里云百炼原生 HTTP | 使用对应地域的密钥和服务地址 | 按模型选择 Qwen-Audio 3.0/3.1 或 Qwen3-TTS Flash 接口 |
+| `qwen-audio-local` / `qwen3-tts-local` | 自托管原生 HTTP / vLLM-Omni 等语音服务 | 需已有推理服务，可免密 | 部署采用哪种请求格式就选择对应入口，可替换模型与声音 |
 | `kokoro-local` | 本地 CPU/GPU (`Kokoro-82M-v1.1-zh`, Apache-2.0) | `$0`（中文 ~165 MB，英文 GGUF ~270 MB） | **V3 默认离线升级**：24kHz 输出；借鉴 `Kokoro-FastAPI-zh` 的 `en_callable` 按语种切分中英文片段，术语音素支持自定义词典 |
 | `cosyvoice` / `fish-speech-local` | 本地自托管 GPU 服务 | `$0`（需消费级独显如 RTX 4090） | CosyVoice 2 MOS 实测 `4.46`，支持长文本与音色克隆；Fish Open S2 支持开源部署 |
 | `fish-audio` | 云端 API (`s3-pro` / `s2.1-pro`) | `$15 / 1M UTF-8 字节`（另有 `$0` `s3-pro-free` 开发档） | 中文技术播客自然度极高；注意纯汉字按 UTF-8 计费实付约 `$45 / 1M 汉字`，在工具日志中主动估算字数成本 |

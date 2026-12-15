@@ -1,5 +1,45 @@
 # ClickMotion M2-2 开发与验证记录
 
+## 语音提供商
+
+`voice_and_captions` 和 `clickmotion voice` 共用注册表。省略 `provider` 时仍使用离线测试音 `synthetic`。显式选择的服务失败时会报错，不会换成测试音或改用其他云服务。每个有台词的分镜发起一次合成请求，发送前移除强调、停顿标记和动画锚点。工作台无需安装语音模型。
+
+| provider | 服务与默认配置 | 环境变量前缀 |
+|---|---|---|
+| `bailian`（别名 `dashscope`） | 百炼，默认 `qwen-audio-3.0-tts-flash` + `longanfengyue`。可选 `qwen-audio-3.1-tts-flash` + `longanhuan_v3.1` 或 `qwen3-tts-flash` + `Cherry` | `CLICKMOTION_DASHSCOPE`，也读取 `DASHSCOPE_API_KEY` |
+| `qwen-audio-local` | 自建的原生 DashScope 兼容服务，默认 `http://127.0.0.1:8000/api/v1`，模型和音色同百炼 | `CLICKMOTION_QWEN_AUDIO` |
+| `qwen3-tts-local`（别名 `qwen3-tts`） | vLLM-Omni 等，默认 `http://127.0.0.1:8091/v1`，模型 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`，音色 `vivian` | `CLICKMOTION_QWEN` |
+| `openai-compatible` | 通用 `/audio/speech`，默认 `https://api.openai.com/v1`，模型 `gpt-4o-mini-tts`，音色 `alloy` | `CLICKMOTION_TTS`，仅官方地址可回退到 `OPENAI_API_KEY` |
+| `kokoro-local` | 已部署的 Kokoro-FastAPI-zh，默认 `http://127.0.0.1:8880/v1`，模型别名 `kokoro`，音色 `zf_094`。中英混读由服务端处理 | `CLICKMOTION_KOKORO` |
+| `fish-audio` | 默认 `s3-pro`，需要用 `voice` 指定参考音色 ID。返回清理后文本的 UTF-8 字节数及已知模型的费用估算，实际费用以账单为准 | `CLICKMOTION_FISH`，也读取 `FISH_AUDIO_API_KEY` |
+| `minimax` | 默认国际站 `https://api.minimax.io/v1`，模型 `speech-2.8-turbo`，非流式十六进制音频 | `CLICKMOTION_MINIMAX`，也读取 `MINIMAX_API_KEY` |
+| `edge-tts` / `synthetic` | 原有 Python Edge TTS 或纯 JS 合成测试音 | Edge 可用 `PYTHON_BIN` |
+
+### 选择服务
+
+在启动 CLI 或 MCP 服务的进程环境中配置地址和密钥。将表中的前缀与 `_BASE_URL`、`_API_KEY`、`_MODEL`、`_VOICE` 或 `_TIMEOUT_MS` 拼接。命令行和 MCP 的 `model`、`voice`、`speed`、`language`、`instructions`、`responseFormat`、`timeoutMs` 参数可覆盖相应默认设置。不要把密钥写入命令参数、脚本或工作区文件。服务使用独立配置，本地默认不发送鉴权头。底层 Node 函数保留原有 `baseUrl` 与 `apiKey` 参数。
+
+以下 PowerShell 示例分别运行，工作目录应已包含 `script.json`。百炼需提前在进程中设置对应地域密钥。默认北京公共地址为 `https://dashscope.aliyuncs.com/api/v1`。使用业务空间专属地址时，请替换示例中的空间 ID 和地域。
+
+```powershell
+$env:CLICKMOTION_DASHSCOPE_BASE_URL = "https://<workspace-id>.cn-beijing.maas.aliyuncs.com/api/v1"
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider bailian --language Chinese --speed 1.1
+
+$env:CLICKMOTION_QWEN_BASE_URL = "http://127.0.0.1:8091/v1"
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider qwen3-tts-local --voice vivian --language Auto --instructions "自然地讲解"
+
+$env:CLICKMOTION_TTS_BASE_URL = "http://127.0.0.1:8000/v1"
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider openai-compatible --model my-tts --voice reader --responseFormat wav
+```
+
+- 本地部署按服务协议选择入口。原生 Qwen-Audio 用 `/services/audio/tts/SpeechSynthesizer`，支持 `input.rate`、`language_hints` 和 `instruction`。Qwen3-TTS Flash 走 `/services/aigc/multimodal-generation/generation`，使用 `language_type`，语速由 FFmpeg 调整。支持同源或阿里云签名音频下载，也支持内联 Base64。下载时不转发密钥。
+- 自建服务若提供 OpenAI 兼容的二进制接口，可用通用入口指定实际模型名和音色。地址支持主机、带路径前缀的 API 根地址以及完整的 `/audio/speech` 路径。支持 WAV、MP3、FLAC、Opus、AAC 和 24 kHz 单声道 16 位小端裸 PCM。Qwen3 本地入口额外发送 `language`。部署方负责加载模型和提供 HTTP 服务。
+- 每段最多读取 64 MiB 响应。超时和主动取消均生效。音频验证通过后统一转换为单声道 48 kHz WAV，全部分镜合成和对齐成功后才替换原音轨。清单记录模型、音色和实际时长。字幕、SRT 和动画锚点沿用既有时间线。
+
+### 语音验证
+
+`node --test tests/v3-tts-providers.test.mjs` 运行 10 项测试。使用本地 HTTP 夹具和真实 FFmpeg 验证请求格式、配置隔离、下载、音频转换、CLI/MCP、字幕及异常中止。Windows 生产构建、静态检查和全量 90 项测试通过。没有访问真实计费服务、下载模型或验收音质。强制对齐另行跟踪。
+
 ## 导出驱动
 
 `render_master` 的整片和分镜导出共用 `FrameDriver`。用环境变量 `CLICKMOTION_FRAME_DRIVER` 选择驱动。直接调用 `renderMaster` 时也可传入 `frameDriver`，该参数优先。审片截图和几何检查保留原来的任意时间跳转路径。MCP 仍提供 6 个工具，舞台仍支持 7 个原语。

@@ -65,7 +65,7 @@ Every segment's `primitive` must be one of these 5 (keep primary visual content 
 - **`scorePreset`** (`render_master`): `editorial-minimal`, `warm-documentary`, `precision-pulse`, `silent`.
 - **Narration markup**: wrap emphasis words in `**word**` and place `[cue:id]` anchors to sync visual transitions.
 - **Voiceover options (`voice_and_captions`)**:
-  - `mode: "tts"` with `provider`: `synthetic` (offline CI/preview), `edge-tts`, or `openai-compatible` (reads `CLICKMOTION_TTS_BASE_URL` and `CLICKMOTION_TTS_API_KEY` or `OPENAI_API_KEY`).
+  - `mode: "tts"` uses `synthetic` for offline CI/preview by default. Choose `bailian` (DashScope), `qwen-audio-local` (native JSON), `qwen3-tts-local` (vLLM-Omni), `openai-compatible` (generic speech gateway), `kokoro-local`, `fish-audio`, `minimax` or `edge-tts` for speech. Set endpoints and credentials in the server environment. Pass `model`, `voice`, `speed`, and supported language or style options via the tool. Only use cloud synthesis when the user intends to send narration to that service.
   - `mode: "split-take"` with `audioPath` (one-take human `.wav`/`.mp3`) and optional `transcriptWords` (automatically keeps the latest clean retake per segment).
 - **CLI parity** (when debugging outside MCP):
   - `node apps/motion-engine/src/cli.mjs doctor`

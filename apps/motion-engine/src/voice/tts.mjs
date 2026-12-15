@@ -1,105 +1,57 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultFfmpegBinary, pcmToWav, runMediaCommand } from '../render/media.mjs';
-import { parseNarrationMarkup, scriptWords, stripCueMarkup } from '../captions/captions.js';
+import { defaultFfmpegBinary, probeMedia, runMediaCommand } from '../render/media.mjs';
+import { parseNarrationMarkup, stripCueMarkup } from '../captions/captions.js';
+import { resolveTtsConfig } from './providers/index.mjs';
 
-function cleanSpeakText(raw) {
-  return stripCueMarkup(parseNarrationMarkup(raw).plainText).replace(/\s+/g, ' ').trim();
-}
-
-/**
- * Generates deterministic speech-cadence 48kHz mono WAV with clear syllable energy envelopes
- * so `speechRegions` and `alignKnownScript` compute realistic word timestamps offline & in CI.
- */
-function synthesizeCadenceWav(text, { speed = 1, sampleRate = 48000 } = {}) {
-  const clean = cleanSpeakText(text) || 'ClickMotion';
-  const words = scriptWords(clean);
-  const wordCount = Math.max(1, words.length);
-  const charCount = clean.replace(/\s+/g, '').length;
-  const estMs = Math.max(1200, Math.round(((charCount * 145 + wordCount * 90) / Math.max(0.5, speed))));
-  const totalSamples = Math.round((estMs / 1000) * sampleRate);
-  const samples = new Float32Array(totalSamples);
-
-  const slot = Math.floor(totalSamples / wordCount);
-  for (let w = 0; w < wordCount; w += 1) {
-    const start = w * slot + Math.round(sampleRate * 0.02);
-    const end = Math.min(totalSamples, (w + 1) * slot - Math.round(sampleRate * 0.035));
-    const len = Math.max(1, end - start);
-    const f0 = 148 + (w % 5) * 14;
-    for (let i = 0; i < len; i += 1) {
-      const t = i / sampleRate;
-      const env = Math.sin((Math.PI * i) / len);
-      const voice = (Math.sin(2 * Math.PI * f0 * t) * 0.6 + Math.sin(2 * Math.PI * f0 * 2.02 * t) * 0.25) * env;
-      samples[start + i] = voice * 0.42;
-    }
+async function convertToWav({ audio, tempo = 1, pcm = false }, wavPath, ffmpeg, signal) {
+  if (!Buffer.isBuffer(audio) || !audio.length || (pcm && audio.length % 2)) {
+    throw new Error('TTS provider returned invalid audio bytes.');
   }
-  return {
-    wavBuffer: pcmToWav(samples, { sampleRate, channels: 1 }),
-    durationMs: estMs,
-  };
+  // Only read the supplied bytes. Headerless speech PCM is signed 16-bit, 24 kHz mono.
+  const input = pcm ? ['-f', 's16le', '-ar', '24000', '-ac', '1'] : [];
+  const filters = tempo === 1 ? [] : ['-af', 'atempo=' + tempo];
+  try {
+    await runMediaCommand(ffmpeg, [
+      '-v', 'error', '-xerror', '-protocol_whitelist', 'pipe', ...input, '-i', 'pipe:0',
+      '-map', '0:a:0', ...filters, '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', wavPath,
+    ], { input: audio, signal, timeoutMs: 0 });
+  } catch (err) {
+    signal.throwIfAborted();
+    if (err.code) throw err;
+    throw new Error('Cannot decode TTS audio. Check the response format and FFmpeg support.');
+  }
+  const media = await probeMedia(wavPath, { signal });
+  if (!media.durationMs) throw new Error('TTS response has no playable audio.');
+  return media.durationMs;
 }
 
 export async function synthesizeSpeech({
-  text,
-  outputPath,
-  provider = 'synthetic',
-  voice = 'zh-CN-YunxiNeural',
-  speed = 1,
-  baseUrl = process.env.CLICKMOTION_TTS_BASE_URL || 'https://api.openai.com/v1',
-  apiKey = process.env.CLICKMOTION_TTS_API_KEY || process.env.OPENAI_API_KEY || '',
-  model = 'gpt-4o-mini-tts',
-  ffmpeg = defaultFfmpegBinary(),
-  signal,
+  text, outputPath, provider = 'synthetic', ffmpeg = defaultFfmpegBinary(), signal, ...options
 } = {}) {
-  const clean = cleanSpeakText(text);
-  if (!clean) {
-    throw new Error('TTS narration text is empty.');
+  signal?.throwIfAborted();
+  const clean = stripCueMarkup(parseNarrationMarkup(text).plainText).replace(/\s+/g, ' ').trim();
+  if (!clean) throw new Error('TTS narration text is empty.');
+  const { profile, ...config } = resolveTtsConfig(provider, options);
+  const deadline = AbortSignal.timeout(config.timeoutMs);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const wavPath = path.resolve(outputPath);
+  fs.mkdirSync(path.dirname(wavPath), { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(path.dirname(wavPath), '.tts-'));
+  const staged = path.join(workDir, 'output.wav');
+  try {
+    const result = await profile.synthesize({ ...config, text: clean, signal: active, workDir });
+    active.throwIfAborted();
+    let durationMs = result.durationMs;
+    if (result.wavBuffer) fs.writeFileSync(staged, result.wavBuffer);
+    else durationMs = await convertToWav(result, staged, ffmpeg, active);
+    active.throwIfAborted();
+    fs.renameSync(staged, wavPath);
+    return { wavPath, provider: profile.id, model: config.model, voice: config.voice, durationMs, usage: result.usage };
+  } catch (error) {
+    active.throwIfAborted();
+    throw error;
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 3 });
   }
-  const absOut = path.resolve(outputPath);
-  fs.mkdirSync(path.dirname(absOut), { recursive: true });
-
-  if (provider === 'openai-compatible') {
-    if (!apiKey) {
-      throw new Error('openai-compatible TTS requires CLICKMOTION_TTS_API_KEY or OPENAI_API_KEY.');
-    }
-    const res = await fetch(`${String(baseUrl).replace(/\/+$/, '')}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({ model, voice, input: clean, speed }),
-      signal: signal || AbortSignal.timeout(45000),
-    });
-    if (!res.ok) {
-      throw new Error(`TTS provider returned HTTP ${res.status}`);
-    }
-    const rawBuf = Buffer.from(await res.arrayBuffer());
-    const tmpRaw = `${absOut}.raw`;
-    fs.writeFileSync(tmpRaw, rawBuf);
-    try {
-      await runMediaCommand(ffmpeg, ['-v', 'error', '-y', '-i', tmpRaw, '-ac', '1', '-ar', '48000', absOut], { signal });
-    } finally {
-      if (fs.existsSync(tmpRaw)) fs.unlinkSync(tmpRaw);
-    }
-    return { wavPath: absOut, provider: 'openai-compatible' };
-  }
-
-  if (provider === 'edge-tts') {
-    const tmpMp3 = `${absOut}.mp3`;
-    const ratePct = `${speed >= 1 ? '+' : ''}${Math.round((speed - 1) * 100)}%`;
-    try {
-      await runMediaCommand(process.env.PYTHON_BIN || 'python', [
-        '-m', 'edge_tts', '--text', clean, '--voice', voice, `--rate=${ratePct}`, '--write-media', tmpMp3,
-      ], { signal, timeoutMs: 45000 });
-      await runMediaCommand(ffmpeg, ['-v', 'error', '-y', '-i', tmpMp3, '-ac', '1', '-ar', '48000', absOut], { signal });
-    } finally {
-      if (fs.existsSync(tmpMp3)) fs.unlinkSync(tmpMp3);
-    }
-    return { wavPath: absOut, provider: 'edge-tts' };
-  }
-
-  const { wavBuffer, durationMs } = synthesizeCadenceWav(clean, { speed });
-  fs.writeFileSync(absOut, wavBuffer);
-  return { wavPath: absOut, provider: 'synthetic', durationMs };
 }

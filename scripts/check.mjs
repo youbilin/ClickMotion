@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { disallowedMedia, mediaNoticesErrors, sameNames } from './capture-compliance.mjs';
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'dist-web', '.tmp']);
@@ -93,10 +94,39 @@ for (const unit of ['apps/motion-engine', 'apps/capture-studio', 'packages/cvcap
     }
   }
   if (motion) continue;
-  for (const file of walk(path.join(ROOT, unit), (_, name) => /\.(?:m?js|tsx?|rs|toml)$/.test(name))) {
-    if (/\belkjs\b/.test(fs.readFileSync(file, 'utf8'))) {
+  for (const file of walk(path.join(ROOT, unit), (_, name) => /\.(?:[cm]?[jt]sx?|rs|toml|json|html|css|wasm\.wat|c|cpp|h|wgsl)$/i.test(name))) {
+    if (/elkjs/i.test(fs.readFileSync(file, 'utf8'))) {
       errors.push(`Unexpected elkjs reference in ${path.relative(ROOT, file)}`);
     }
+  }
+}
+
+const desktop = path.join(ROOT, 'apps/capture-studio/src-tauri');
+const readText = (file) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+const packaging = [
+  ...walk(desktop, (_, n) => /\.(?:nsh|nsi|ps1|sh|toml|json|ya?ml|bat|cmd|m?js)$/i.test(n) || n === 'build.rs'),
+  path.join(ROOT, '.github/workflows/release.yml'),
+  ...walk(path.join(ROOT, 'scripts'), (_, n) => /^(?:build|prepare|package|bundle|release)-capture/.test(n)),
+];
+for (const file of packaging) {
+  if (disallowedMedia(readText(file))) errors.push(`Forbidden desktop media build in ${path.relative(ROOT, file)}`);
+}
+for (const dir of ['resources', 'bundle']) {
+  for (const file of walk(path.join(desktop, dir), () => true)) {
+    if (disallowedMedia(path.relative(desktop, file))) errors.push(`Forbidden desktop media file ${file}`);
+  }
+}
+errors.push(...mediaNoticesErrors(readText(path.join(desktop, 'THIRD_PARTY_NOTICES.md')),
+  readText(path.join(desktop, 'licenses/LGPL-2.1.txt'))));
+const release = JSON.parse(readText(path.join(desktop, 'tauri.release.conf.json')));
+if (!sameNames(release.bundle?.resources, ['THIRD_PARTY_NOTICES.md', 'licenses/', 'resources/bin/'])) {
+  errors.push('Unexpected ClickCapture NSIS resource list');
+}
+if (process.platform === 'win32' && fs.existsSync(path.join(desktop, 'resources/bin'))) {
+  try {
+    execFileSync(process.execPath, ['scripts/verify-capture-media.mjs', desktop], { stdio: 'inherit' });
+  } catch {
+    errors.push('Staged ClickCapture media verification failed');
   }
 }
 
@@ -108,10 +138,15 @@ for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|h
   }
 }
 const { TOOLS } = await import(pathToFileURL(path.join(ROOT, 'apps/motion-engine/mcp/server.mjs')).href);
-if (!Array.isArray(TOOLS) || TOOLS.length !== 6) {
-  errors.push(`ClickMotion MCP must expose strictly 6 tools, got ${TOOLS?.length}`);
+const { PRIMITIVES } = await import(pathToFileURL(path.join(ROOT, 'apps/motion-engine/src/script/choreography.mjs')).href);
+if (!sameNames(TOOLS.map((tool) => tool.name), ['research_and_script', 'export_shotlist', 'capture_web',
+  'compose_scenes', 'voice_and_captions', 'render_master'])) {
+  errors.push('ClickMotion MCP must expose the six documented tools');
+} else if (!sameNames(PRIMITIVES, ['cvcap-stage', 'continuous-canvas', 'code-magic-move', 'terminal-trace',
+  'editorial-statement', 'benchmark-motion', 'sequence-lane'])) {
+  errors.push('ClickMotion must support exactly the seven V3 primitives');
 } else {
-  console.log(`✔ ClickMotion Visual Constitution & ${TOOLS.length}-tool MCP verified`);
+  console.log(`✔ ClickMotion Visual Constitution, ${PRIMITIVES.length} primitives and ${TOOLS.length}-tool MCP verified`);
 }
 
 // 5. ClickCapture minimalism & >=12px overlay typography

@@ -155,6 +155,7 @@ pub enum CaptureWorkerMsg {
 
 #[derive(Debug, Clone)]
 pub struct CvcapFinishResult {
+    pub camera_failed: bool,
     pub package_id: String,
     pub package_dir: PathBuf,
     pub shot_id: Option<String>,
@@ -252,6 +253,7 @@ pub fn run_cvcap_capture_worker<F>(
     (out_w, out_h): (u32, u32),
     capture_mic: bool,
     capture_system_audio: bool,
+    camera: Option<crate::camera_capture::CameraRequest>,
     clock: Arc<RecordingClock>,
     seconds_atomic: Arc<AtomicUsize>,
     rx: Receiver<CaptureWorkerMsg>,
@@ -299,6 +301,8 @@ where
         },
     )?;
 
+    let camera_requested = camera.is_some();
+    let camera = camera.and_then(|request| request.prepare(&package_dir, &clock));
     let mic_rec = if capture_mic {
         WasapiAudioRecorder::start(
             package_dir.join("audio/mic.wav"),
@@ -553,7 +557,7 @@ where
         }
     }
 
-    clock.set_paused(true);
+    clock.finish();
     let elapsed = clock.elapsed();
     let duration_ms = (elapsed.as_millis() as u64).max(200);
     cursor_stop.store(true, Ordering::SeqCst);
@@ -577,12 +581,14 @@ where
     drop(video);
     let mic_res = mic_rec.and_then(|r| r.stop().ok().flatten());
     let sys_res = sys_rec.and_then(|r| r.stop().ok().flatten());
+    let camera_file = camera.and_then(|worker| worker.join().ok().flatten());
 
     if let Some(error) = write_error {
         return Err(error);
     }
 
     if retake_requested || frame_count == 0 {
+        drop(camera_file);
         drop(writer);
         let _ = fs::remove_dir_all(&package_dir);
         return Ok(None);
@@ -595,6 +601,9 @@ where
         writer.set_system_audio_rel(Some("audio/system.wav".to_string()));
     }
 
+    let camera_failed = camera_requested && !camera_file.is_some_and(|path| {
+        crate::camera_capture::attach(path, &package_dir, &mut writer).is_ok()
+    });
     writer.finish(Some(duration_ms), true)?;
     if let Some(stats) = stats {
         let slots = elapsed.as_nanos().div_ceil(frame_interval.as_nanos());
@@ -614,6 +623,7 @@ where
     }
 
     Ok(Some(CvcapFinishResult {
+        camera_failed,
         package_id,
         package_dir,
         shot_id,

@@ -152,4 +152,5 @@ body.mode-display { cursor: default; }
 .display-card:hover { border-color: #3b82f6; background: #1b1e26; }
 .display-card strong { display: block; font-size: 15px; font-weight: 600; margin-bottom: 8px; }
 .display-card span { display: block; font-size: 12px; color: #94a3b8; }
-@media (max-width: 1120px) { .toolbar-hint { display: none; } }
+@media (max-width: 1280px) { .toolbar-hint { display: none; } }
+@media (max-width: 960px) { .toolbar { flex-wrap: wrap; justify-content: center; } }

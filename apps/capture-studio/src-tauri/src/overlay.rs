@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 
 pub const SELECTOR_WINDOW_PREFIX: &str = "selector-";
 pub const HUD_WINDOW_LABEL: &str = "hud";
-const HUD_LOGICAL_WIDTH: f64 = 356.0;
+const HUD_LOGICAL_WIDTH: f64 = 428.0;
 const HUD_LOGICAL_HEIGHT: f64 = 52.0;
 
 fn apply_exclude_from_capture(window: &tauri::WebviewWindow) {

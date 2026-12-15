@@ -70,6 +70,7 @@ pub struct CvcapWriter {
     events: Vec<EventRecord>,
     mic_audio_rel: Option<String>,
     system_audio_rel: Option<String>,
+    camera_rel: Option<String>,
     edit_recipe: EditRecipe,
     finished: bool,
 }
@@ -140,6 +141,7 @@ impl CvcapWriter {
             events: Vec::new(),
             mic_audio_rel: None,
             system_audio_rel: None,
+            camera_rel: None,
             edit_recipe: EditRecipe::default(),
             finished: false,
         })
@@ -353,6 +355,11 @@ impl CvcapWriter {
         self.system_audio_rel = rel;
     }
 
+    /// Only advertise a camera file after its recorder has finalized it.
+    pub fn set_camera_rel(&mut self, rel: Option<String>) {
+        self.camera_rel = rel;
+    }
+
     pub fn edit_recipe_mut(&mut self) -> &mut EditRecipe {
         &mut self.edit_recipe
     }
@@ -458,7 +465,7 @@ impl CvcapWriter {
                         .is_file()
                         .then(|| "audio/system.wav".to_string())
                 }),
-                camera: None,
+                camera: self.camera_rel.take(),
                 edit: Some("edit.json".to_string()),
             },
         };

@@ -3,6 +3,7 @@ import { exportGif, exportMp4, handoffCvcap, isTauriRuntime, revealPath } from '
 
 interface ExportModalProps {
   packageDir: string;
+  hasCamera: boolean;
   isShotlistMode: boolean;
   onApproveShotlist?: () => Promise<void>;
   onClose: () => void;
@@ -10,6 +11,7 @@ interface ExportModalProps {
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   packageDir,
+  hasCamera,
   isShotlistMode,
   onApproveShotlist,
   onClose,
@@ -131,7 +133,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </button>
           </div>
           <div className="export-option-desc">
-            零转码秒级交回无损分层素材，供动画引擎原生挂载与二次运镜。
+            {hasCamera ? '素材包包含摄像头原片和完整背景，即使已关闭出镜画面。只想分享成片时，请导出 MP4 或 GIF。'
+              : '保留无损分层素材，供动画引擎挂载与二次运镜。'}
           </div>
         </div>
 

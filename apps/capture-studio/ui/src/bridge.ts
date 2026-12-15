@@ -72,6 +72,7 @@ export async function openSelectorForRecording(opts: {
   resolution: CaptureResolution;
   mic: boolean;
   systemAudio: boolean;
+  camera?: boolean;
   shotId?: string | null;
 }) {
   if (!isTauriRuntime()) {
@@ -82,6 +83,7 @@ export async function openSelectorForRecording(opts: {
     resolution: opts.resolution,
     mic: opts.mic,
     systemAudio: opts.systemAudio,
+    camera: opts.camera ?? false,
     shotId: opts.shotId || null,
   });
 }
@@ -158,16 +160,30 @@ export async function openCvcapFromFileList(files: FileList): Promise<OpenedPack
   const eventsFile = manifest.tracks.events ? byRel.get(manifest.tracks.events) : null;
   const editFile = manifest.tracks.edit ? byRel.get(manifest.tracks.edit) : null;
 
-  const reader = await openCvcapFromBlob({
-    manifest,
-    framesIdx: new Uint8Array(await idxFile.arrayBuffer()),
-    screenCvf: cvfFile,
-    cursorJsonl: cursorFile ? await cursorFile.text() : '',
-    eventsJsonl: eventsFile ? await eventsFile.text() : '',
-    editJson: editFile ? await editFile.text() : null,
-  }) as unknown as CvcapReaderHandle;
-
-  return { packageId: manifest.id, packageDir: pkgName, reader };
+  const cameraFile = manifest.tracks.camera && byRel.get(manifest.tracks.camera);
+  const camera = cameraFile ? URL.createObjectURL(cameraFile) : null;
+  try {
+    const reader = await openCvcapFromBlob({
+      manifest,
+      framesIdx: new Uint8Array(await idxFile.arrayBuffer()),
+      screenCvf: cvfFile,
+      cursorJsonl: cursorFile ? await cursorFile.text() : '',
+      eventsJsonl: eventsFile ? await eventsFile.text() : '',
+      editJson: editFile ? await editFile.text() : null,
+      mediaUrls: { camera },
+    }) as unknown as CvcapReaderHandle;
+    if (camera) {
+      const close = reader.close.bind(reader);
+      reader.close = async () => {
+        URL.revokeObjectURL(camera);
+        await close();
+      };
+    }
+    return { packageId: manifest.id, packageDir: pkgName, reader };
+  } catch (error) {
+    if (camera) URL.revokeObjectURL(camera);
+    throw error;
+  }
 }
 
 export async function saveEditRecipe(pkg: OpenedPackage, recipe: EditRecipe): Promise<void> {

@@ -1,5 +1,6 @@
 //! One monotonic timeline for frames, input, cursor samples and the recorder HUD.
 //! Pause transitions are timed by the controller, even during a long encode.
+use crossbeam_channel::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,22 +14,52 @@ pub struct RecordingClock {
 #[derive(Default)]
 struct Timeline {
     started: bool,
+    finished: bool,
+    camera: Option<Sender<bool>>,
     running_since: Option<Instant>,
     accumulated: Duration,
 }
 
 impl Timeline {
     fn elapsed(&self, now: Instant) -> Duration {
-        self.accumulated + self.running_since.map_or(Duration::ZERO, |start| now - start)
+        self.accumulated
+            + self
+                .running_since
+                .map_or(Duration::ZERO, |start| now - start)
     }
 
     fn transition(&mut self, now: Instant, running: bool) {
+        let running = self.started && !self.finished && running;
+        if self.running_since.is_some() != running {
+            if let Some(camera) = &self.camera {
+                let _ = camera.send(running);
+            }
+        }
         self.accumulated = self.elapsed(now);
-        self.running_since = (self.started && running).then_some(now);
+        self.running_since = running.then_some(now);
     }
 }
 
 impl RecordingClock {
+    /// Register before start. Deliver every transition even while a screen
+    /// keyframe is encoding. Disconnect means stop, including during setup.
+    pub(crate) fn camera_transitions(&self) -> Receiver<bool> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut timeline = self.timeline.lock().unwrap();
+        if !timeline.finished {
+            timeline.camera = Some(tx);
+        }
+        rx
+    }
+
+    pub(crate) fn finish(&self) {
+        let mut timeline = self.timeline.lock().unwrap();
+        timeline.finished = true;
+        timeline.camera.take();
+        timeline.transition(Instant::now(), false);
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn start(&self) {
         let mut timeline = self.timeline.lock().unwrap();
         timeline.started = true;
@@ -55,6 +86,25 @@ impl RecordingClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_observes_only_active_transitions_and_never_starts_after_stop() {
+        let clock = RecordingClock::default();
+        let events = clock.camera_transitions();
+        clock.set_paused(true);
+        clock.start();
+        assert!(events.is_empty());
+        clock.set_paused(false);
+        clock.set_paused(false);
+        clock.set_paused(true);
+        clock.set_paused(true);
+        clock.set_paused(false);
+        clock.finish();
+        assert_eq!(events.iter().collect::<Vec<_>>(), [true, false, true]);
+        clock.start();
+        assert!(clock.active_time().is_none());
+        assert!(clock.camera_transitions().recv().is_err());
+    }
 
     #[test]
     fn slow_encodes_preserve_time_and_pauses_are_excluded() {

@@ -37,8 +37,13 @@ bytemuck = "1"
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 sha2 = "0.11"
+windows-future = "0.3"
 windows = { version = "0.62", features = [
   "Foundation",
+  "Media_Capture",
+  "Media_Devices",
+  "Media_MediaProperties",
+  "Storage_Streams",
   "Graphics_Capture",
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",

@@ -45,6 +45,7 @@ impl Camera {
         let child = command
             .args([
                 "-nostdin",
+                "-xerror",
                 "-v",
                 "error",
                 "-ss",
@@ -72,22 +73,26 @@ impl Camera {
         ms: u64,
         dimensions: (u32, u32),
     ) -> Result<Option<Layer<'_>>, String> {
-        let (Some(path), Some(opt)) = (
-            path,
-            edit.camera_pip.as_ref().filter(|p| p.enabled == Some(true)),
-        ) else {
+        let Some(opt) = edit.camera_pip.as_ref().filter(|p| p.enabled == Some(true)) else {
             self.stop();
             return Ok(None);
         };
-        if opt.background_removal.as_deref() == Some("onnx-portrait") {
-            return Err("Portrait masking is unavailable. Disable background removal before exporting this camera track.".into());
+        let Some(path) = path else {
+            self.stop();
+            return Err("找不到摄像头轨，请恢复文件或在镜头设置中关闭出镜画面。".into());
+        };
+        if !matches!(opt.background_removal.as_deref(), None | Some("none")) {
+            self.stop();
+            return Err("当前无法移除背景，请在镜头设置中关闭出镜画面后再导出。".into());
         }
         let target = ms.saturating_mul(30) / 1000;
+        // Once the camera ends, keep rendering the screen without probing
+        // the file again on every large forward seek.
+        if self.pixels.is_empty() && self.frame.is_some_and(|end| target >= end) {
+            return Ok(None);
+        }
         if self.frame.is_none_or(|f| target < f || target - f > 15) {
             self.start(path, target)?;
-        }
-        if self.pixels.is_empty() {
-            return Ok(None);
         }
         let mut next = self.frame.map_or(target, |f| f + 1);
         while next <= target {
@@ -101,10 +106,13 @@ impl Camera {
             {
                 let status = child.wait().map_err(|e| e.to_string())?;
                 if !status.success() {
-                    return Err(format!("Camera decode failed ({status})"));
+                    self.stop();
+                    return Err(format!(
+                        "摄像头视频解码失败（{status}），请修复文件或关闭出镜画面。"
+                    ));
                 }
                 self.pixels.clear();
-                self.frame = Some(target);
+                self.frame = Some(next);
                 return Ok(None);
             }
             self.frame = Some(next);
@@ -179,6 +187,24 @@ impl Layer<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn camera_never_falls_back_to_an_unmasked_image() {
+        let mut camera = Camera::default();
+        let mut edit = EditRecipe::default();
+        assert!(camera.layer(None, &edit, 0, (100, 100)).unwrap().is_none());
+        edit.camera_pip = Some(CameraPip {
+            enabled: Some(true),
+            ..Default::default()
+        });
+        assert!(camera.layer(None, &edit, 0, (100, 100)).is_err());
+        for mask in ["onnx-portrait", "future-mask"] {
+            edit.camera_pip.as_mut().unwrap().background_removal = Some(mask.into());
+            assert!(camera
+                .layer(Some(Path::new("unread.mp4")), &edit, 0, (100, 100))
+                .is_err());
+            assert!(camera.child.is_none());
+        }
+    }
+    #[test]
     fn camera_track_follows_source_clock() {
         let Some(ffmpeg) = crate::export::resolve_ffmpeg_binary() else {
             return;
@@ -226,5 +252,18 @@ mod tests {
             .layer(Some(&path), &edit, 470, (100, 100))
             .unwrap()
             .is_none());
+        assert!(camera
+            .layer(Some(&path), &edit, 9000, (100, 100))
+            .unwrap()
+            .is_none());
+        assert_eq!(camera.frame, Some(12));
+        assert!(
+            camera
+                .layer(Some(&path), &edit, 50, (100, 100))
+                .unwrap()
+                .unwrap()
+                .rgba[0]
+                > 220
+        );
     }
 }

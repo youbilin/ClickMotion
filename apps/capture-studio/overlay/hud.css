@@ -32,6 +32,8 @@ html, body {
   cursor: grab;
 }
 .drag-grip:active { cursor: grabbing; }
+#camera-status { font-size: 12px; white-space: nowrap; color: #93c5fd; }
+#camera-status.failed { color: #fbbf24; }
 .status-dot {
   width: 8px;
   height: 8px;

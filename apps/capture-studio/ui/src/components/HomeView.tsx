@@ -37,7 +37,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const handleStartRecording = async () => {
     setNotice('');
     try {
-      await openSelectorForRecording({ mode: scope, mic, systemAudio, resolution });
+      const result = await openSelectorForRecording({ mode: scope, mic, systemAudio, camera, resolution });
+      if (!result?.ok) throw new Error(result?.message || '无法启动录制');
     } catch (err: any) {
       setNotice(err?.message || '无法启动录制');
     }
@@ -145,6 +146,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               className={`pill-toggle ${camera ? 'is-on' : ''}`}
+              aria-pressed={camera}
               onClick={() => setCamera((v) => !v)}
             >
               出镜摄像头：{camera ? '开' : '关'}

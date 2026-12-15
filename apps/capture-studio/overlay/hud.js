@@ -5,6 +5,7 @@ const el = {
   capsule: document.getElementById('capsule'),
   dragGrip: document.getElementById('drag-grip'),
   timerLabel: document.getElementById('timer-label'),
+  camera: document.getElementById('camera-status'),
   pauseBtn: document.getElementById('pause-btn'),
   pauseLabel: document.getElementById('pause-label'),
   retakeBtn: document.getElementById('retake-btn'),
@@ -16,6 +17,7 @@ const el = {
 let lang = /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
 let paused = false;
 let elapsedSec = 0;
+let camera = 'off';
 
 function formatElapsed(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -25,6 +27,12 @@ function formatElapsed(sec) {
 }
 
 function render() {
+  const labels = lang === 'zh'
+    ? { starting: '摄像头准备中', on: '出镜', failed: '摄像头不可用' }
+    : { starting: 'Camera…', on: 'Camera', failed: 'Camera off' };
+  el.camera.hidden = !labels[camera];
+  el.camera.textContent = labels[camera] || '';
+  el.camera.classList.toggle('failed', camera === 'failed');
   el.timerLabel.textContent = formatElapsed(elapsedSec);
   el.capsule.classList.toggle('is-paused', paused);
   el.pauseLabel.textContent = paused
@@ -60,6 +68,10 @@ el.stopBtn.addEventListener('click', () => {
 });
 
 async function boot() {
+  await listen?.('clickcapture://camera-status', ({ payload }) => {
+    camera = payload;
+    render();
+  });
   const [cfgRes, statusRes] = await Promise.all([
     invoke?.('capture_get_config').catch(() => null),
     invoke?.('capture_get_status').catch(() => null),
@@ -68,6 +80,7 @@ async function boot() {
     lang = cfgRes.config.lang;
   }
   if (statusRes?.ok && statusRes.snapshot) {
+    camera = statusRes.snapshot.camera;
     paused = Boolean(statusRes.snapshot.paused);
     elapsedSec = Number(statusRes.snapshot.elapsedSec) || 0;
   }
@@ -83,6 +96,7 @@ async function boot() {
   });
   listen?.('clickcapture://recording-status', (event) => {
     const snap = event?.payload || {};
+    camera = snap.camera;
     paused = Boolean(snap.paused);
     if (Number.isFinite(Number(snap.elapsedSec))) elapsedSec = Number(snap.elapsedSec);
     render();

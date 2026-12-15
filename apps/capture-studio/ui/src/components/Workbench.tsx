@@ -4,6 +4,7 @@ import { reclusterZooms, saveEditRecipe } from '../bridge';
 import { nextOutputStepMs, framePoint } from '../renderer/motion.js';
 import { renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
 import { WebGpuPreview } from '../renderer/webGpuPreview';
+import { CameraPreview } from '../renderer/cameraPreview';
 import { Inspector } from './Inspector';
 import type { EditChange } from './useSpeech';
 import { Timeline } from './Timeline';
@@ -103,11 +104,18 @@ export const Workbench: React.FC<WorkbenchProps> = ({
 
   const preview = useRef<{ busy: boolean; next?: () => Promise<unknown> }>({ busy: false });
   const webGpu = useRef<WebGpuPreview | null>(null);
+  const camera = useRef<CameraPreview | null>(null);
+  const [cameraWarning, setCameraWarning] = useState('');
   useEffect(() => {
     const session = new WebGpuPreview(pkg.reader);
+    const face = new CameraPreview(pkg.reader.getMediaPaths().camera, setCameraWarning);
+    setCameraWarning('');
+    camera.current = face;
     webGpu.current = session;
     return () => {
       preview.current.next = undefined;
+      face.close();
+      camera.current = null;
       session.close();
       webGpu.current = null;
       if (pkg.baseUrl) {
@@ -124,6 +132,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     // result on a slow machine would leave the canvas empty during playback.
     queue.next = () => renderCvcapFrameToCanvas(canvas, pkg.reader, recipe, timeMs, {
       webGpu: webGpu.current,
+      camera: camera.current,
       selectedRedactionId,
       packageDir: pkg.baseUrl ? pkg.packageDir : undefined,
       drawFrameRectOut: frameRectRef.current,
@@ -292,6 +301,9 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               {formatTime(timeMs)} / {formatTime(durationMs)}
             </span>
             <span className="aspect-pill">{recipe.aspectRatio}</span>
+            {(pkg.cameraFailed || cameraWarning) && <span role="status" className="speech-status is-error">
+              {pkg.cameraFailed ? '摄像头录制失败，已保留录屏' : cameraWarning}
+            </span>}
           </div>
         </main>
 
@@ -372,6 +384,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
       {showExport && (
         <ExportModal
           packageDir={pkg.packageDir}
+          hasCamera={Boolean(pkg.reader.manifest.tracks.camera)}
           isShotlistMode={Boolean(shotBadge)}
           onApproveShotlist={onApproveShotlist}
           onClose={() => setShowExport(false)}

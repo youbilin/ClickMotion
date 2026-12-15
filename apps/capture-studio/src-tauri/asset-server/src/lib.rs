@@ -240,6 +240,7 @@ fn mime_for_path(path: &Path) -> &'static str {
         "json" | "jsonl" => "application/json; charset=utf-8",
         "wav" => "audio/wav",
         "webm" => "video/webm",
+        "mp4" => "video/mp4",
         _ => "application/octet-stream",
     }
 }

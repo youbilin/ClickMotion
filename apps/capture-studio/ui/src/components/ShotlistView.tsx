@@ -31,6 +31,7 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
   const [activeIdx, setActiveIdx] = useState(firstPending);
   const [mic, setMic] = useState(Boolean(shotlist.shots[firstPending]?.teleprompter));
   const [systemAudio, setSystemAudio] = useState(true);
+  const [camera, setCamera] = useState(false);
   const [resolution, setResolution] = useState<CaptureResolution>('standard');
   const [notice, setNotice] = useState('');
 
@@ -56,13 +57,15 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
     if (!currentShot) return;
     setNotice('');
     try {
-      await openSelectorForRecording({
+      const result = await openSelectorForRecording({
         mode: currentShot.captureMode,
         resolution,
         mic,
         systemAudio,
+        camera,
         shotId: currentShot.shotId,
       });
+      if (!result?.ok) throw new Error(result?.message || '无法打开录屏选择器');
     } catch (err: any) {
       setNotice(err?.message || '无法打开录屏选择器');
     }
@@ -162,6 +165,8 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
                 >
                   系统音
                 </button>
+                <button type="button" className={camera ? 'pill-toggle is-on' : 'pill-toggle'}
+                  aria-pressed={camera} onClick={() => setCamera(v => !v)}>摄像头</button>
               </div>
             </div>
 
@@ -211,6 +216,8 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
                 </>
               )}
             </div>
+            {activePackage?.cameraFailed && <div role="status" className="speech-status is-error">摄像头录制失败，已保留录屏</div>}
+            {activePackage?.reader.manifest.tracks.camera && <div className="speech-status">回填的素材包包含摄像头原片和完整背景。</div>}
             {notice && <div style={{ color: '#93c5fd', fontSize: 13 }}>{notice}</div>}
           </main>
         )}

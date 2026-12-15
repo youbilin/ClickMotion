@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,16 +80,118 @@ test('Home and shotlist pass the selected recording resolution to the desktop se
   });
   await click('开始录制');
   await click('全屏');
+  await click('出镜摄像头：关');
   await native();
   await click('开始录制');
   await click('接单 shotlist.json');
   await native();
   await click('开始本镜');
   assert.deepEqual(await page.evaluate(() => window.requests), [
-    { mode: 'window', resolution: 'standard', mic: false, systemAudio: true, shotId: null },
-    { mode: 'display', resolution: 'native', mic: false, systemAudio: true, shotId: null },
-    { mode: 'region', resolution: 'native', mic: false, systemAudio: true, shotId: 's1' },
+    { mode: 'window', resolution: 'standard', mic: false, systemAudio: true, camera: false, shotId: null },
+    { mode: 'display', resolution: 'native', mic: false, systemAudio: true, camera: true, shotId: null },
+    { mode: 'region', resolution: 'native', mic: false, systemAudio: true, camera: false, shotId: 's1' },
   ]);
+});
+
+test('Camera PiP seeks a local WebM, obeys corner, size, shape and masking, and releases the file', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cvcap-camera-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkg = join(root, 'camera.cvcap');
+  const writer = new CvcapWriter(pkg, {
+    id: 'camera', width: 160, height: 90, nominalFps: 30, encoding: 'cvf-tile-qoi',
+    edit: { frame: { padding: 0, radius: 0, shadow: 0 }, cameraPip: { enabled: true } },
+  });
+  writer.cameraRel = 'camera.webm';
+  await writer.writeFrame(0, new Uint8Array(new Uint32Array(160 * 90).fill(0xff111111).buffer));
+  const { edit } = await writer.finish({ durationMs: 1000 });
+  const track = join(pkg, writer.cameraRel);
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90:r=30:d=0.4',
+    '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=30:d=0.4', '-filter_complex',
+    'concat=n=2:v=1:a=0', '-c:v', 'libvpx', '-threads', '1', '-an', track], { windowsHide: true });
+  const ui = createRequire(new URL('../apps/capture-studio/ui/package.json', import.meta.url));
+  const { preview } = await import(pathToFileURL(ui.resolve('vite')));
+  const host = await preview({ root: 'apps/capture-studio/ui', preview: { port: 0 } });
+  t.after(() => host.close());
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await page.addInitScript(() => {
+    window.cameras = new Set();
+    window.loads = 0;
+    const create = URL.createObjectURL;
+    const release = URL.revokeObjectURL;
+    URL.createObjectURL = file => {
+      const url = create(file);
+      if (file.name === 'camera.webm') window.cameras.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = url => { window.cameras.delete(url); release(url); };
+    document.addEventListener('loadstart', event => {
+      if (event.target instanceof HTMLVideoElement && event.target.src) window.loads++;
+    }, true);
+  });
+  await page.goto(host.resolvedUrls.local[0]);
+  const open = () => page.locator('input[webkitdirectory]').setInputFiles(pkg);
+  const close = async () => {
+    await page.getByRole('button', { name: '←' }).click();
+    await page.waitForFunction(() => window.cameras.size === 0);
+  };
+  const seek = ms => page.locator('.track-lane').first().evaluate((el, ms) => {
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width * ms / 1000 }));
+  }, ms);
+  const pixel = (x, y, channel) => page.waitForFunction(([x, y, channel]) => {
+    const ctx = document.querySelector('.stage-canvas')?.getContext('2d');
+    if (!ctx) return false;
+    const rgb = ctx.getImageData(x, y, 1, 1).data;
+    return rgb[3] === 255 && (channel === -1 ? rgb[0] < 40 && rgb[2] < 40 : rgb[channel] > 210);
+  }, [x, y, channel]);
+  await open();
+  await pixel(1136, 576, 0);
+  assert.equal(await page.evaluate(() => window.cameras.size), 1);
+  await seek(610);
+  await pixel(1136, 576, 2);
+  await seek(920);
+  await pixel(1136, 576, -1);
+  await seek(90);
+  await pixel(1136, 576, 0);
+  await page.getByRole('tab', { name: '镜头' }).click();
+  const position = page.getByLabel('出镜画面位置');
+  await position.selectOption('top-left');
+  await pixel(144, 144, 0);
+  await pixel(1136, 576, -1);
+  await pixel(33, 33, -1);
+  await page.getByLabel('出镜画面形状').selectOption('square');
+  await pixel(33, 33, 0);
+  await page.getByRole('button', { name: '小', exact: true }).click();
+  await pixel(220, 100, -1);
+  await position.selectOption('off');
+  await pixel(100, 100, -1);
+  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await page.getByText(/素材包包含摄像头原片/).waitFor();
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '撤销' }).click();
+  await pixel(100, 100, 0);
+  await close();
+
+  const initialLoads = await page.evaluate(() => window.loads);
+  writeFileSync(join(pkg, 'edit.json'), JSON.stringify({ ...edit,
+    cameraPip: { enabled: true, backgroundRemoval: 'onnx-portrait' } }));
+  await open();
+  await page.getByText('当前无法移除背景，已隐藏出镜画面').waitFor();
+  await pixel(1136, 576, -1);
+  assert.equal(await page.evaluate(() => window.loads), initialLoads);
+  await close();
+  writeFileSync(join(pkg, 'edit.json'), JSON.stringify(edit));
+  writeFileSync(track, 'not a video');
+  await open();
+  await page.getByText('摄像头轨无法读取，仅预览录屏').waitFor();
+  await pixel(1136, 576, -1);
+  await close();
+  assert.deepEqual(errors, []);
 });
 
 test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and falls back safely', async (t) => {

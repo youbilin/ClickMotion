@@ -49,6 +49,7 @@ export const App: React.FC = () => {
           const p = ev?.payload;
           if (!p?.packageDir) return;
           const opened = await openPackageByDir(p.packageDir, p.baseUrl);
+          opened.cameraFailed = p.cameraFailed === true;
           refreshRecent();
           setView((prev) => {
             if (prev.kind === 'shotlist') {

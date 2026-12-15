@@ -1,4 +1,5 @@
 use crate::capture::{get_window_rect_live, CaptureResolution, PhysicalRect};
+use crate::camera_capture::CameraRequest;
 use crate::cvcap_recorder::{run_cvcap_capture_worker, CaptureWorkerMsg};
 use crate::input_hook::InputHookHandle;
 use crate::overlay::{close_hud_window, open_hud_window};
@@ -87,6 +88,7 @@ impl CaptureTarget {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingSnapshot {
+    pub camera: &'static str,
     pub status: RecordingStatus,
     pub recording: bool,
     pub paused: bool,
@@ -96,6 +98,7 @@ pub struct RecordingSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct PendingCaptureOptions {
+    pub camera: bool,
     pub resolution: CaptureResolution,
     pub mic: bool,
     pub system_audio: bool,
@@ -104,6 +107,7 @@ pub struct PendingCaptureOptions {
 }
 
 struct ActiveSession {
+    camera: Option<CameraRequest>,
     target: CaptureTarget,
     options: PendingCaptureOptions,
     clock: Arc<RecordingClock>,
@@ -156,6 +160,7 @@ impl RecordingController {
             if let Some(sess) = guard.as_ref() {
                 let paused = sess.clock.paused.load(Ordering::Relaxed);
                 return RecordingSnapshot {
+                    camera: sess.camera.as_ref().map_or("off", CameraRequest::status),
                     status: if paused {
                         RecordingStatus::Paused
                     } else {
@@ -169,6 +174,7 @@ impl RecordingController {
             }
         }
         RecordingSnapshot {
+            camera: "off",
             status: if self.selecting.load(Ordering::Relaxed) {
                 RecordingStatus::Selecting
             } else {
@@ -209,6 +215,14 @@ impl RecordingController {
             .unwrap_or_else(|_| vec!["Alt+Shift+R".to_string()]);
         opts.output_dir = Some(output_root.clone());
 
+        // Reserve the session before spawning workers. Simultaneous selector
+        // confirmations must never leave a second recorder without a handle.
+        let mut guard = self.active.lock().map_err(|e| e.to_string())?;
+        if guard.is_some() {
+            return Err("Recording is already active".to_string());
+        }
+        let camera = opts.camera.then(|| CameraRequest::new(app.clone()));
+        let worker_camera = camera.clone();
         let clock = Arc::new(RecordingClock::default());
         let seconds = Arc::new(AtomicUsize::new(0));
         let (worker_tx, worker_rx) = bounded::<CaptureWorkerMsg>(512);
@@ -250,6 +264,7 @@ impl RecordingController {
                     dimensions,
                     opts.mic,
                     opts.system_audio,
+                    worker_camera,
                     worker_clock,
                     secs_clone,
                     worker_rx,
@@ -260,21 +275,17 @@ impl RecordingController {
             })
             .map_err(|e| e.to_string())?;
 
-        {
-            let mut guard = self.active.lock().map_err(|e| e.to_string())?;
-            if guard.is_some() {
-                return Err("Recording is already active".to_string());
-            }
-            *guard = Some(ActiveSession {
-                target: target.clone(),
-                options: opts,
-                clock,
-                seconds,
-                worker_tx,
-                hook: Some(hook),
-                worker_join: Some(worker_join),
-            });
-        }
+        *guard = Some(ActiveSession {
+            camera,
+            target: target.clone(),
+            options: opts,
+            clock,
+            seconds,
+            worker_tx,
+            hook: Some(hook),
+            worker_join: Some(worker_join),
+        });
+        drop(guard);
 
         self.selecting.store(false, Ordering::SeqCst);
         let _ = open_hud_window(app, target.initial_rect());
@@ -310,7 +321,7 @@ impl RecordingController {
             let mut guard = self.active.lock().map_err(|e| e.to_string())?;
             guard.take().ok_or_else(|| "No active recording to retake".to_string())?
         };
-        old.clock.set_paused(true);
+        old.clock.finish();
         if let Some(h) = old.hook.take() {
             h.stop();
         }
@@ -330,16 +341,14 @@ impl RecordingController {
                 None => return Ok(None),
             }
         };
-        sess.clock.set_paused(true);
+        sess.clock.finish();
         if let Some(h) = sess.hook.take() {
             h.stop();
         }
         let _ = sess.worker_tx.send(CaptureWorkerMsg::Stop);
         let result = match sess.worker_join.take() {
-            Some(j) => j
-                .join()
-                .map_err(|_| "Capture worker panicked".to_string())??,
-            None => None,
+            Some(j) => j.join().unwrap_or_else(|_| Err("Capture worker panicked".into())),
+            None => Ok(None),
         };
 
         close_hud_window(app);
@@ -349,6 +358,7 @@ impl RecordingController {
         let snap = self.snapshot();
         let _ = app.emit("clickcapture://recording-status", &snap);
 
+        let result = result?;
         if let Some(ref fin) = result {
             let base_url = app
                 .state::<AppState>()
@@ -365,6 +375,7 @@ impl RecordingController {
                     "width": fin.width,
                     "height": fin.height,
                     "frameCount": fin.frame_count,
+                    "cameraFailed": fin.camera_failed,
                 }),
             );
         }

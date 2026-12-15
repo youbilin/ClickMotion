@@ -1,6 +1,7 @@
 import { blurRegion } from './blur.js';
 import { createMotionSampler } from './motion.js';
 import type { WebGpuPreview } from './webGpuPreview';
+import type { CameraPreview } from './cameraPreview';
 import type { CvcapEvent, CursorSample, CvcapReaderHandle, EditRecipe } from '../types';
 
 export interface CompositeFrameState {
@@ -216,6 +217,25 @@ function drawOverlays(ctx: CanvasRenderingContext2D, w: number, h: number, recip
   }
 }
 
+function drawCamera(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, pip: NonNullable<EditRecipe['cameraPip']>, w: number, h: number) {
+  // Mirrors gpu/pip.rs. The overlay stays pinned to the output during zooms.
+  const side = Math.min(w * Math.max(0.06, Math.min(0.45, pip.sizeRatio ?? 0.18)), h * 0.55);
+  const margin = Math.min(w, h) * 0.04;
+  const corner = pip.corner ?? 'bottom-right';
+  const x = corner.endsWith('left') ? margin : w - margin - side;
+  const y = corner.startsWith('top') ? margin : h - margin - side;
+  const radius = pip.radius == null ? side / 2 : pip.radius * w / 1280;
+  const crop = Math.min(video.videoWidth, video.videoHeight);
+  ctx.save();
+  drawRoundedRectPath(ctx, x, y, side, side, radius);
+  ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.clip();
+  ctx.drawImage(video, (video.videoWidth - crop) / 2, (video.videoHeight - crop) / 2, crop, crop, x, y, side, side);
+  ctx.restore();
+}
+
 export async function renderCvcapFrameToCanvas(
   canvas: HTMLCanvasElement,
   reader: CvcapReaderHandle,
@@ -223,6 +243,7 @@ export async function renderCvcapFrameToCanvas(
   timeMs: number,
   options: {
     webGpu?: WebGpuPreview | null;
+    camera?: CameraPreview | null;
     packageDir?: string;
     selectedRedactionId?: string | null;
     drawFrameRectOut?: { x: number; y: number; w: number; h: number; fx: number; fy: number; scale: number };
@@ -292,6 +313,7 @@ export async function renderCvcapFrameToCanvas(
       console.warn('Using browser preview', e);
     }
   }
+  const camera = options.camera?.at(recipe.cameraPip, timeMs);
   const lookback = Math.max(recipe.cursor.clickRipple ? 360 : 0,
     recipe.keystrokeHud?.enabled ? Math.min(10000, recipe.keystrokeHud.durationMs ?? 1400) : 0);
   const events = lookback ? await reader.getEvents({ startMs: Math.max(0, timeMs - lookback), endMs: timeMs }) : [];
@@ -309,6 +331,8 @@ export async function renderCvcapFrameToCanvas(
   const radius = recipe.frame.radius * (w / 1280);
   // Active redactions must be applied to the full-resolution source before sampling.
   const redacted = recipe.redactions.some((r) => timeMs >= r.startMs && timeMs <= r.endMs);
+  // A WebGPU canvas must be consumed before yielding to another media task.
+  const face = await camera;
   const surface = !redacted && await options.webGpu?.render(timeMs, {
     width: w, height: h, rect: [ox, oy, drawW, drawH],
     crop: [vx0 / width, vy0 / height, viewW / width, viewH / height],
@@ -379,6 +403,7 @@ export async function renderCvcapFrameToCanvas(
   }
   ctx.restore();
 
+  if (face && recipe.cameraPip) drawCamera(ctx, face, recipe.cameraPip, w, h);
   // 5. Captions overlay
   drawOverlays(ctx, w, h, recipe, timeMs, events);
 

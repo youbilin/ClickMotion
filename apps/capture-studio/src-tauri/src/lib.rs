@@ -1,6 +1,7 @@
 mod asr;
 pub use clickcapture_assets as asset_server;
 pub mod audio_capture;
+mod camera_capture;
 mod audio_stretch;
 pub mod capture;
 pub mod capture_capabilities;
@@ -121,7 +122,7 @@ fn capture_open_workspace_folder(state: State<'_, AppState>) -> Value {
 fn capture_list_targets(state: State<'_, AppState>) -> Value {
     let pending = state.recording.pending_options_snapshot();
     json!({ "ok": true, "targets": list_capture_targets(),
-        "mic": pending.mic, "systemAudio": pending.system_audio })
+        "mic": pending.mic, "systemAudio": pending.system_audio, "camera": pending.camera })
 }
 
 #[tauri::command]
@@ -131,10 +132,12 @@ fn capture_open_selector(
     mode: Option<String>,
     mic: Option<bool>,
     system_audio: Option<bool>,
+    camera: Option<bool>,
     resolution: Option<capture::CaptureResolution>,
     shot_id: Option<String>,
 ) -> Value {
     state.recording.set_pending_options(PendingCaptureOptions {
+        camera: camera.unwrap_or(false),
         mic: mic.unwrap_or(false),
         system_audio: system_audio.unwrap_or(true),
         resolution: resolution.unwrap_or_default(),
@@ -165,10 +168,12 @@ fn capture_confirm_target(
     target: CaptureTarget,
     mic: Option<bool>,
     system_audio: Option<bool>,
+    camera: Option<bool>,
 ) -> Value {
     close_selector_overlay(&app, false);
     let pending = state.recording.pending_options_snapshot();
     let mut opts = PendingCaptureOptions {
+        camera: camera.unwrap_or(pending.camera),
         mic: mic.unwrap_or(pending.mic),
         system_audio: system_audio.unwrap_or(pending.system_audio),
         resolution: pending.resolution,
@@ -197,10 +202,12 @@ fn capture_start(
     target: CaptureTarget,
     mic: Option<bool>,
     system_audio: Option<bool>,
+    camera: Option<bool>,
     resolution: Option<capture::CaptureResolution>,
     shot_id: Option<String>,
 ) -> Value {
     let opts = PendingCaptureOptions {
+        camera: camera.unwrap_or(false),
         mic: mic.unwrap_or(false),
         system_audio: system_audio.unwrap_or(true),
         resolution: resolution.unwrap_or_default(),
@@ -230,16 +237,18 @@ fn capture_resume(app: AppHandle, state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-fn capture_retake(app: AppHandle, state: State<'_, AppState>) -> Value {
-    match state.recording.retake(&app) {
+async fn capture_retake(app: AppHandle) -> Value {
+    let result = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().recording.retake(&app)).await;
+    match result.unwrap_or_else(|e| Err(e.to_string())) {
         Ok(s) => json!({ "ok": true, "snapshot": s }),
         Err(e) => json!({ "ok": false, "message": e }),
     }
 }
 
 #[tauri::command]
-fn capture_stop(app: AppHandle, state: State<'_, AppState>) -> Value {
-    match state.recording.stop_recording(&app) {
+async fn capture_stop(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().recording.stop_recording(&app)).await;
+    Ok(match result.unwrap_or_else(|e| Err(e.to_string())) {
         Ok(Some(fin)) => {
             let base_url = state
                 .assets
@@ -253,11 +262,12 @@ fn capture_stop(app: AppHandle, state: State<'_, AppState>) -> Value {
                 "durationMs": fin.duration_ms,
                 "width": fin.width,
                 "height": fin.height,
+                "cameraFailed": fin.camera_failed,
             })
         }
         Ok(None) => json!({ "ok": true, "empty": true }),
         Err(e) => json!({ "ok": false, "message": e }),
-    }
+    })
 }
 
 #[tauri::command]

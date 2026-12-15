@@ -231,6 +231,7 @@ export interface RecentCaptureItem {
 }
 
 export interface OpenedPackage {
+  cameraFailed?: boolean;
   packageId: string;
   packageDir: string;
   baseUrl?: string;

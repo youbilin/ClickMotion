@@ -16,6 +16,7 @@ const el = {
   toolbar: document.getElementById('toolbar'),
   toolbarHint: document.getElementById('toolbar-hint'),
   micBtn: document.getElementById('mic-btn'),
+  cameraBtn: document.getElementById('camera-btn'),
   sysaudioBtn: document.getElementById('sysaudio-btn'),
   teleprompterBtn: document.getElementById('teleprompter-btn'),
   cancelBtn: document.getElementById('cancel-btn'),
@@ -37,6 +38,8 @@ const COPY = {
     teleprompter: '提词器',
     micOn: '麦克风: 开',
     micOff: '麦克风: 关',
+    cameraOn: '摄像头: 开',
+    cameraOff: '摄像头: 关',
     sysAudioOn: '系统声音: 开',
     sysAudioOff: '系统声音: 关',
   },
@@ -55,6 +58,8 @@ const COPY = {
     teleprompter: 'Teleprompter',
     micOn: 'Mic: On',
     micOff: 'Mic: Off',
+    cameraOn: 'Camera: On',
+    cameraOff: 'Camera: Off',
     sysAudioOn: 'Sys Audio: On',
     sysAudioOff: 'Sys Audio: Off',
   },
@@ -81,6 +86,7 @@ let selectedRegion = null;
 let submitting = false;
 let teleprompterOpen = false;
 let mic = false;
+let camera = false;
 let systemAudio = true;
 
 function applyLocale() {
@@ -92,10 +98,13 @@ function applyLocale() {
   el.cancelBtn.textContent = T('cancel');
   el.regionConfirmLabel.textContent = T('start');
   el.regionReset.textContent = T('reset');
-  updateAudioButtons();
+  updateDeviceButtons();
 }
 
-function updateAudioButtons() {
+function updateDeviceButtons() {
+  el.cameraBtn.setAttribute('aria-pressed', String(camera));
+  el.cameraBtn.classList.toggle('primary', camera);
+  el.cameraBtn.textContent = camera ? T('cameraOn') : T('cameraOff');
   el.micBtn.setAttribute('aria-pressed', String(mic));
   el.micBtn.classList.toggle('primary', mic);
   el.micBtn.textContent = mic ? T('micOn') : T('micOff');
@@ -263,7 +272,7 @@ async function confirmTarget(target) {
   if (submitting) return;
   submitting = true;
   try {
-    await invoke?.('capture_confirm_target', { target, mic, systemAudio });
+    await invoke?.('capture_confirm_target', { target, mic, systemAudio, camera });
   } catch {
     submitting = false;
   }
@@ -279,12 +288,18 @@ el.toolbar.addEventListener('click', (event) => {
 
 el.micBtn.addEventListener('click', () => {
   mic = !mic;
-  updateAudioButtons();
+  updateDeviceButtons();
 });
 
 el.sysaudioBtn.addEventListener('click', () => {
   systemAudio = !systemAudio;
-  updateAudioButtons();
+  updateDeviceButtons();
+});
+
+el.cameraBtn.addEventListener('click', () => {
+  camera = !camera;
+  updateDeviceButtons();
+  emit?.('clickcapture://selector-camera', camera).catch(() => {});
 });
 
 el.teleprompterBtn.addEventListener('click', async () => {
@@ -449,11 +464,16 @@ async function boot() {
   if (targetsRes?.ok && targetsRes.targets) {
     targets = targetsRes.targets;
     mic = targetsRes.mic ?? mic;
+    camera = targetsRes.camera ?? false;
     systemAudio = targetsRes.systemAudio ?? systemAudio;
   }
   applyLocale();
   positionToolbarOnPrimaryMonitor();
   setMode(mode);
+  listen?.('clickcapture://selector-camera', ({ payload }) => {
+    camera = payload === true;
+    updateDeviceButtons();
+  });
   listen?.('clickcapture://selector-mode', (event) => {
     const next = event?.payload?.mode;
     if (['window', 'region', 'display'].includes(next) && next !== mode) setMode(next);

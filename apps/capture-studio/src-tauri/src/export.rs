@@ -1249,6 +1249,98 @@ mod tests {
     }
 
     #[test]
+    fn camera_package_follows_cuts_and_speed_without_stale_frames() {
+        let Some(ffmpeg) = resolve_ffmpeg_binary() else {
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("test.cvcap");
+        let mut writer = CvcapWriter::create(
+            &dir,
+            CvcapWriterConfig {
+                id: "camera".into(),
+                width: 160,
+                height: 90,
+                nominal_fps: 60,
+                encoding: TileEncoding::Qoi,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        writer
+            .write_frame_rgba(0, &[0, 0, 0, 255].repeat(160 * 90))
+            .unwrap();
+        *writer.edit_recipe_mut() = fixture_recipe_with_cut_and_speed_ramp();
+        let temp = || {
+            tempfile::Builder::new()
+                .suffix(".mp4")
+                .tempfile_in(&dir)
+                .unwrap()
+                .into_temp_path()
+        };
+        let invalid = temp();
+        let invalid_path = invalid.to_path_buf();
+        assert!(crate::camera_capture::attach(invalid, &dir, &mut writer).is_err());
+        assert!(!invalid_path.exists() && !dir.join("camera.mp4").exists());
+        assert!(writer.edit_recipe_mut().camera_pip.is_none());
+
+        let path = temp();
+        let encoder = select_encoder(&ffmpeg, (320, 240), 30).unwrap();
+        assert!(Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=320x240:r=30:d=0.4",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=320x240:r=30:d=0.4",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=lime:s=320x240:r=30:d=0.2",
+                "-filter_complex",
+                "concat=n=3:v=1:a=0",
+                "-an",
+            ])
+            .args(mp4_video_encoder_args(encoder, (320, 240)))
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        crate::camera_capture::attach(path, &dir, &mut writer).unwrap();
+        let manifest = writer.finish(Some(1000), false).unwrap();
+        assert_eq!(manifest.tracks.camera.as_deref(), Some("camera.mp4"));
+        let mut reader = CvcapReader::open(&dir, 4).unwrap();
+        let recipe = reader.get_edit_recipe().unwrap();
+        assert_eq!(recipe.camera_pip.as_ref().unwrap().enabled, Some(true));
+        let spans = build_timeline_spans(&recipe, 1000);
+        let raw = root.path().join("frames.rgba");
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args([
+            "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "160x90", "-r", "60", "-i",
+            "pipe:0", "-c:v", "copy", "-f", "rawvideo",
+        ])
+        .arg(&raw);
+        pipe_frames(&dir, &mut cmd, &mut reader, &recipe, &spans, 60, (160, 90)).unwrap();
+        let bytes = std::fs::read(raw).unwrap();
+        let stride = 160 * 90 * 4;
+        assert_eq!(bytes.len(), 30 * stride);
+        for (index, channel) in [(0, 0), (14, 0), (15, 2), (22, 2), (25, 1), (29, 1)] {
+            let pos = stride * index + (72 * 160 + 142) * 4;
+            assert!(
+                bytes[pos + channel] > 210,
+                "frame {index}: {:?}",
+                &bytes[pos..pos + 4]
+            );
+        }
+    }
+
+    #[test]
     fn shared_timeline_merges_cuts_maps_frames_and_keeps_audio_on_the_same_clock() {
         let spans = build_timeline_spans(&fixture_recipe_with_cut_and_speed_ramp(), 1000);
         assert_eq!(spans.len(), 2);

@@ -54,6 +54,9 @@ export const Inspector: React.FC<InspectorProps> = ({
 
   const selectedZoom: ZoomEntry | undefined = recipe.zooms.find((z) => z.id === selectedZoomId) || recipe.zooms[0];
   const autoZoomEnabled = recipe.zooms.length > 0;
+  const pip = recipe.cameraPip;
+  const updateCamera = (patch: NonNullable<EditRecipe['cameraPip']>) =>
+    onChangeRecipe(current => ({ ...current, cameraPip: { ...current.cameraPip, ...patch } }));
 
   const isBgSelected = (bg: EditRecipe['frame']['background']) => {
     if (bg.type !== recipe.frame.background.type) return false;
@@ -240,6 +243,40 @@ export const Inspector: React.FC<InspectorProps> = ({
 
         {tab === 'camera' && (
           <>
+            {(pkg.reader.manifest.tracks.camera || pip?.enabled) && (
+              <div className="control-group camera-settings" data-control-item="cameraPip">
+                <label className="control-label">出镜画面
+                  <select aria-label="出镜画面位置" value={pip?.enabled ? pip.corner ?? 'bottom-right' : 'off'}
+                    onChange={e => {
+                      const corner = e.target.value as NonNullable<typeof pip>['corner'] | 'off';
+                      updateCamera(corner === 'off' ? { enabled: false } : { enabled: true, corner });
+                    }}>
+                    <option value="off">关闭</option>
+                    <option value="top-left">左上角</option>
+                    <option value="top-right">右上角</option>
+                    <option value="bottom-left">左下角</option>
+                    <option value="bottom-right">右下角</option>
+                  </select>
+                </label>
+                {pip?.enabled && <>
+                  <div className="segmented" aria-label="出镜画面大小">
+                    {([['小', 0.12], ['中', 0.18], ['大', 0.26]] as const).map(([label, ratio]) => (
+                      <button type="button" key={label} aria-pressed={(pip.sizeRatio ?? 0.18) === ratio}
+                        className={(pip.sizeRatio ?? 0.18) === ratio ? 'seg-btn is-active' : 'seg-btn'}
+                        onClick={() => updateCamera({ sizeRatio: ratio })}>{label}</button>
+                    ))}
+                  </div>
+                  <label className="control-label">形状
+                    <select aria-label="出镜画面形状" value={pip.radius == null ? 'circle' : pip.radius === 0 ? 'square' : 'rounded'}
+                      onChange={e => updateCamera({ radius: e.target.value === 'circle' ? undefined : e.target.value === 'square' ? 0 : 24 })}>
+                      <option value="circle">圆形</option>
+                      <option value="rounded">圆角方形</option>
+                      <option value="square">方形</option>
+                    </select>
+                  </label>
+                </>}
+              </div>
+            )}
             {/* 7. 自动跟焦缩放 */}
             <div className="control-group" data-control-item="autoZoom">
               <div className="switch-row">
@@ -293,6 +330,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               >
                 {pickingFocus ? '请在画布点击目标焦点' : '在画布拾取焦点'}
               </button>
+              {selectedZoom && <button type="button" className="btn-secondary" onClick={onDeleteSelectedZoom}>删除缩放点</button>}
             </div>
 
             {/* 9. 隐私打码模式 */}
@@ -312,30 +350,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                   已添加 {recipe.redactions.length} 处打码区域，点击画布框即可选中删除。
                 </div>
               )}
-            </div>
-
-            {/* 10. 移除选中项 */}
-            <div className="control-group" data-control-item="deleteSelection">
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  style={{ flex: 1 }}
-                  disabled={!selectedZoom}
-                  onClick={onDeleteSelectedZoom}
-                >
-                  删除缩放点
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  style={{ flex: 1 }}
-                  disabled={!selectedRedactionId}
-                  onClick={onDeleteSelectedRedaction}
-                >
-                  删除打码框
-                </button>
-              </div>
+              {selectedRedactionId && <button type="button" className="btn-secondary" onClick={onDeleteSelectedRedaction}>删除打码框</button>}
             </div>
           </>
         )}

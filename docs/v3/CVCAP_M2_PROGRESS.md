@@ -14,6 +14,7 @@
 - Node `CvcapWriter` 可把 RGBA 帧流式写入 `screen/screen.mkv`，使用 FFV1 v3、GOP 1、16 slices、slice CRC 和 RGBA 像素路径。`manifest.video.encoding` 为 `mkv-ffv1`，轨道使用可选的 `screenMkv` 字段。
 - Node `CvcapReader` 与 Rust `CvcapReader` 对 FFV1 暴露相同的 `getFrameAt` 语义，并通过 `CLICKVIDEO_FFMPEG_PATH` 选择随包 FFmpeg。Rust CLI `verify` 已覆盖 MKV 包的首尾帧。
 - 回环测试覆盖 RGB 通道边界值 `0, 1, 127, 128, 254, 255`，Node 与 Rust 均逐字节比对。浏览器 buffer reader 会对 FFV1 明确返回未实现错误，避免把 MKV 误当 CVF 流读取。
+- `tests/v3-cvcap-codecs.test.mjs` 在常规 CI 中对 4 帧 13×7 的边界色样本执行 `framemd5`。原始 RGBA 和 MKV 均以 RGBA 格式逐帧输出哈希，保持输入帧序，并与 Node 直接计算的字节数、MD5 和帧数核对。本地 4 帧全部一致。该测试只验证样本的无损回环，未测量随机寻帧耗时。
 
 ## 已交付：DirtyRegions 能力探测与 tile 映射
 
@@ -77,7 +78,7 @@
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects 尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。FFV1 仍需补充 `framemd5` 验收。
+- DXGI MoveRects 尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。
 
 ## 复现
 

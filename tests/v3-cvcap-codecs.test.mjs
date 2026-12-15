@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,7 +120,24 @@ for (const encoding of ['cvf-tile-zpng', 'cvf-tile-lz4']) {
   });
 }
 
-test('V3 mkv-ffv1 writes and restores boundary RGB values exactly', async () => {
+function frameMd5(inputArgs, input) {
+  const result = spawnSync(process.env.CLICKVIDEO_FFMPEG_PATH?.trim() || 'ffmpeg', [
+    '-v', 'error', '-xerror', ...inputArgs, '-map', '0:v:0', '-fps_mode', 'passthrough',
+    '-c:v', 'rawvideo', '-pix_fmt', 'rgba', '-f', 'framemd5', 'pipe:1',
+  ], { input, windowsHide: true, encoding: 'utf8' });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim().split(/\r?\n/)
+    .filter(line => line && !line.startsWith('#'))
+    .map(line => {
+      const [stream, , , , size, hash] = line.split(',').map(field => field.trim());
+      assert.equal(stream, '0', line);
+      assert.match(hash, /^[a-f0-9]{32}$/, line);
+      return { size: Number(size), hash };
+    });
+}
+
+test('V3 mkv-ffv1 preserves boundary RGB values in every frame (framemd5 + seek)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cvcap-v3-ffv1-'));
   const pkg = join(root, 'ffv1.cvcap');
   try {
@@ -143,6 +162,16 @@ test('V3 mkv-ffv1 writes and restores boundary RGB values exactly', async () => 
     }
     await writer.finish({ durationMs: 334 });
     assert.deepEqual(await validateCvcap(pkg), { ok: true, errors: [] });
+    const expected = frames.map(frame => ({
+      size: frame.byteLength,
+      hash: createHash('md5').update(frame).digest('hex'),
+    }));
+    const raw = frameMd5([
+      '-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', `${width}x${height}`,
+      '-framerate', '12', '-i', 'pipe:0',
+    ], Buffer.concat(frames));
+    assert.deepEqual(raw, expected, 'input RGBA framemd5');
+    assert.deepEqual(frameMd5(['-i', join(pkg, 'screen', 'screen.mkv')]), raw, 'decoded FFV1 framemd5');
     const reader = await openCvcap(pkg);
     for (let i = 0; i < frames.length; i += 1) {
       const restored = await reader.getFrameAt(Math.round(i * 1000 / 12));

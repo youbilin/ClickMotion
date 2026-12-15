@@ -57,13 +57,21 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
   const { preview } = await import(pathToFileURL(ui.resolve('vite')));
   const host = await preview({ root: 'apps/capture-studio/ui', preview: { port: 0 } });
   t.after(() => host.close());
-  const browser = await launchBrowser({ args: ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader'] });
+  // Match Chromium's Vulkan SwiftShader pixel tests on headless Linux. The
+  // WebGPU adapter alone can submit draws but yield a transparent 2D readback.
+  const browser = await launchBrowser({ args: [
+    '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader',
+    ...(process.platform === 'linux'
+      ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-vulkan-surface']
+      : []),
+  ] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('console', (msg) => {
+    if (msg.type() === 'warning' && !msg.text().includes('Simulated upload failure')) t.diagnostic(msg.text());
     if (msg.text().includes('Using Canvas2D preview') && !msg.text().includes('Simulated upload failure')) {
       errors.push(msg.text());
     }
@@ -114,11 +122,12 @@ test('V3 isolated Chromium previews 4K shared tiles, restores lost textures and 
       const bytes = ctx.getImageData(0, 0, 1280, 720).data;
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       return { hash: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join(''),
-        writes: window.writes.splice(0) };
+        writes: window.writes.splice(0), lost: ctx.isContextLost(), pixel: [...bytes.slice(0, 4)] };
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(result.writes, writes, 'GPU uploads at ' + time);
-    assert.equal(result.hash, expected, 'canvas pixels at ' + time);
+    assert.equal(result.lost, false);
+    assert.equal(result.hash, expected, 'canvas pixels at ' + time + 'ms, first pixel ' + result.pixel);
   };
   const bytes = 3840 * 2160 * 4;
   const full = [[[0, 0], [3840, 2160], 0, bytes, true, bytes]];

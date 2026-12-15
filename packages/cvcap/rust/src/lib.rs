@@ -10,6 +10,16 @@ pub use format::*;
 pub use reader::CvcapReader;
 pub use writer::{CvcapWriter, CvcapWriterConfig};
 
+const MAX_DECODE_BYTES: usize = 512 * 1024 * 1024;
+
+fn checked_rgba_len(width: u32, height: u32) -> Result<usize, String> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|n| (1..=MAX_DECODE_BYTES).contains(n))
+        .ok_or_else(|| format!("Invalid or oversized RGBA dimensions {width}x{height}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +83,26 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn reject_invalid_tiles_before_reconstructing_pixels() {
+        let mut qoi = qoi::encode_qoi_rgba(&[0, 0, 0, 255], 1, 1).unwrap();
+        qoi[14] = 0xc1;
+        assert!(qoi::decode_qoi_rgba(&qoi).unwrap_err().contains("count"));
+        qoi[14] = 0xff;
+        assert!(qoi::decode_qoi_rgba(&qoi).unwrap_err().contains("Truncated"));
+        qoi[4..12].fill(255);
+        assert!(qoi::decode_qoi_rgba(&qoi).unwrap_err().contains("oversized"));
+
+        let mut lz4 = lz4::encode_lz4(&[0; 4], 1, 1).unwrap();
+        lz4[8..12].fill(255);
+        assert!(lz4::decode_lz4(&lz4).unwrap_err().contains("length"));
+        let mut zpng = zpng::encode_zpng(&[0; 8], 2, 1).unwrap();
+        zpng[0] = 1;
+        assert!(zpng::decode_zpng(&zpng).is_err());
+        zpng[..4].fill(255);
+        assert!(zpng::decode_zpng(&zpng).unwrap_err().contains("oversized"));
     }
 
     #[test]

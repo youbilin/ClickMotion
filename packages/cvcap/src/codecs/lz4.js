@@ -105,11 +105,12 @@ export async function encodeLz4(rgba, width, height) {
 }
 
 export function decodeLz4(bytes) {
-  if (!bytes || bytes.length < 8) throw new Error('LZ4 payload too short');
+  if (!bytes || bytes.length < 12) throw new Error('LZ4 payload too short');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const width = view.getUint16(0, true); const height = view.getUint16(2, true);
   if (!width || !height) throw new Error('Invalid LZ4 dimensions');
+  if (bytes[4] !== 0) throw new Error('Unsupported LZ4 flags');
+  if (readU32(bytes, 8) !== width * height * 4) throw new Error('LZ4 RGBA length mismatch');
   const rgba = decompressLz4Block(bytes.subarray(8));
-  if (rgba.length !== width * height * 4) throw new Error('LZ4 RGBA length mismatch');
   return { rgba, width, height };
 }

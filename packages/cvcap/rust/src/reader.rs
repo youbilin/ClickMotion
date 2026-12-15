@@ -307,7 +307,10 @@ impl CvcapReader {
         if 8 + payload_len > chunk.len() {
             return Err("Keyframe payload out of bounds".to_string());
         }
-        let (rgba, _, _) = self.decode_tile(&chunk[8..8 + payload_len])?;
+        let (rgba, w, h) = self.decode_tile(&chunk[8..8 + payload_len])?;
+        if (w, h) != (self.manifest.video.width, self.manifest.video.height) {
+            return Err(format!("Keyframe dimensions {w}x{h} mismatch stream"));
+        }
         Ok(rgba)
     }
 

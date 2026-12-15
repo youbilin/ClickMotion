@@ -65,11 +65,15 @@ pub fn decode_zpng(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if bytes.len() < 8 { return Err("ZPNG payload too short".into()); }
     let width = u16::from_le_bytes([bytes[0], bytes[1]]) as u32;
     let height = u16::from_le_bytes([bytes[2], bytes[3]]) as u32;
-    if width == 0 || height == 0 { return Err("Invalid ZPNG dimensions".into()); }
-    let filtered = zstd::stream::decode_all(Cursor::new(&bytes[8..])).map_err(|e| format!("ZPNG zstd decode failed: {e}"))?;
+    if bytes[6..8] != [0, 0] { return Err("Unsupported ZPNG dictionary".into()); }
+    let rgba_len = crate::checked_rgba_len(width, height)?;
+    let expected = rgba_len + height as usize;
+    if expected > crate::MAX_DECODE_BYTES { return Err("ZPNG filtered payload too large".into()); }
+    let filtered = zstd::bulk::decompress(&bytes[8..], expected)
+        .map_err(|e| format!("ZPNG zstd decode failed: {e}"))?;
     let row_bytes = width as usize * 4;
-    if filtered.len() != height as usize * (row_bytes + 1) { return Err("ZPNG filtered payload length mismatch".into()); }
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    if filtered.len() != expected { return Err("ZPNG filtered payload length mismatch".into()); }
+    let mut rgba = vec![0u8; rgba_len];
     let mut previous: Option<Vec<u8>> = None;
     let mut p = 0;
     for y in 0..height as usize {

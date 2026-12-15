@@ -124,6 +124,7 @@ export async function decodeZpng(bytes) {
   const width = view.getUint16(0, true);
   const height = view.getUint16(2, true);
   if (!width || !height) throw new Error('Invalid ZPNG dimensions');
+  if (view.getUint16(6, true) !== 0) throw new Error('Unsupported ZPNG dictionary');
   const rowBytes = width * 4;
   const expectedSize = height * (rowBytes + 1);
   if (!Number.isSafeInteger(expectedSize) || expectedSize > MAX_DECODE_BYTES) {

@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import {
   CvcapWriter,
   decodeLz4,
+  decodeQoi,
   decodeZpng,
   encodeLz4,
+  encodeQoi,
   encodeZpng,
   openCvcap,
   validateCvcap,
@@ -40,6 +42,24 @@ test('V3 ZPNG and LZ4 payloads round-trip exact RGBA pixels', async () => {
     assert.equal(decoded.height, 23, name);
     assert.deepEqual(decoded.rgba, rgba, name);
   }
+});
+
+test('V3 fallback decoders reject damaged tiles and oversized output declarations', async () => {
+  const qoi = encodeQoi(Uint8Array.of(0, 0, 0, 255), 1, 1);
+  qoi[14] = 0xc1;
+  assert.throws(() => decodeQoi(qoi), /count mismatch/);
+  for (const opcode of [0x80, 0xfe, 0xff]) {
+    qoi[14] = opcode;
+    assert.throws(() => decodeQoi(qoi), /Truncated/);
+  }
+  qoi.fill(255, 4, 12);
+  assert.throws(() => decodeQoi(qoi), /Oversized/);
+  const lz4 = await encodeLz4(fixture(1, 1), 1, 1);
+  lz4.fill(255, 8, 12);
+  assert.throws(() => decodeLz4(lz4), /length mismatch/);
+  const zpng = await encodeZpng(fixture(2, 1), 2, 1);
+  zpng.fill(255, 0, 4);
+  await assert.rejects(decodeZpng(zpng), /exceeds/);
 });
 
 test('V3 ZPNG works through the bundled WASM backend without native Node Zstd', async () => {

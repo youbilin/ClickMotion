@@ -113,15 +113,20 @@ pub fn decode_qoi_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
         return Err(format!("Invalid QOI header {width}x{height} ch={channels}"));
     }
 
-    let pixels = (width as usize)
-        .checked_mul(height as usize)
-        .ok_or_else(|| "QOI pixel count overflow".to_string())?;
-    let mut out = vec![0u8; pixels * 4];
+    let output_len = crate::checked_rgba_len(width, height)?;
+    let pixels = output_len / 4;
+    let chunks_end = bytes.len() - QOI_PADDING_SIZE;
+    if bytes[chunks_end..] != [0, 0, 0, 0, 0, 0, 0, 1] {
+        return Err("Invalid QOI end marker".into());
+    }
+    if chunks_end - QOI_HEADER_SIZE < pixels.div_ceil(62) {
+        return Err("Truncated QOI pixel data".into());
+    }
+    let mut out = vec![0u8; output_len];
     let mut index = [[0u8; 4]; 64];
     let mut px = [0u8, 0u8, 0u8, 255u8];
     let mut run: u8 = 0;
     let mut p = QOI_HEADER_SIZE;
-    let chunks_end = bytes.len() - QOI_PADDING_SIZE;
 
     for px_idx in 0..pixels {
         if run > 0 {
@@ -182,11 +187,16 @@ pub fn decode_qoi_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
                 + (px[3] as usize) * 11)
                 & 63;
             index[hash] = px;
+        } else {
+            return Err("Truncated QOI pixel data".into());
         }
 
         let base = px_idx * 4;
         out[base..base + 4].copy_from_slice(&px);
     }
 
+    if run != 0 || p != chunks_end {
+        return Err("QOI pixel count mismatch".into());
+    }
     Ok((out, width, height))
 }

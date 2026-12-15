@@ -151,6 +151,14 @@ export function decodeQoi(bytes) {
   }
 
   const pixelCount = width * height;
+  if (pixelCount * 4 > 512 * 1024 * 1024) throw new Error('Oversized QOI dimensions.');
+  const chunksEnd = bytes.length - QOI_PADDING_SIZE;
+  if (view.getUint32(chunksEnd) !== 0 || view.getUint32(chunksEnd + 4) !== 1) {
+    throw new Error('Invalid QOI end marker.');
+  }
+  if (chunksEnd - QOI_HEADER_SIZE < Math.ceil(pixelCount / 62)) {
+    throw new Error('Truncated QOI pixel data.');
+  }
   const rgba = new Uint8Array(pixelCount * 4);
   const indexR = new Uint8Array(64);
   const indexG = new Uint8Array(64);
@@ -163,7 +171,6 @@ export function decodeQoi(bytes) {
   let a = 255;
   let run = 0;
   let p = QOI_HEADER_SIZE;
-  const chunksEnd = bytes.length - QOI_PADDING_SIZE;
 
   for (let offset = 0; offset < pixelCount * 4; offset += 4) {
     if (run > 0) {
@@ -171,10 +178,12 @@ export function decodeQoi(bytes) {
     } else if (p < chunksEnd) {
       const b1 = bytes[p++];
       if (b1 === QOI_OP_RGB) {
+        if (p + 3 > chunksEnd) throw new Error('Truncated QOI_OP_RGB.');
         r = bytes[p++];
         g = bytes[p++];
         b = bytes[p++];
       } else if (b1 === QOI_OP_RGBA) {
+        if (p + 4 > chunksEnd) throw new Error('Truncated QOI_OP_RGBA.');
         r = bytes[p++];
         g = bytes[p++];
         b = bytes[p++];
@@ -192,6 +201,7 @@ export function decodeQoi(bytes) {
           g = (g + ((b1 >> 2) & 0x03) - 2) & 0xff;
           b = (b + (b1 & 0x03) - 2) & 0xff;
         } else if (tag === QOI_OP_LUMA) {
+          if (p >= chunksEnd) throw new Error('Truncated QOI_OP_LUMA.');
           const b2 = bytes[p++];
           const vg = (b1 & 0x3f) - 32;
           r = (r + vg - 8 + ((b2 >> 4) & 0x0f)) & 0xff;
@@ -207,6 +217,8 @@ export function decodeQoi(bytes) {
       indexG[idx] = g;
       indexB[idx] = b;
       indexA[idx] = a;
+    } else {
+      throw new Error('Truncated QOI pixel data.');
     }
 
     rgba[offset] = r;
@@ -215,5 +227,6 @@ export function decodeQoi(bytes) {
     rgba[offset + 3] = a;
   }
 
+  if (run || p !== chunksEnd) throw new Error('QOI pixel count mismatch.');
   return { rgba, width, height };
 }

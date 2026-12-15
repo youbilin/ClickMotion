@@ -12,8 +12,7 @@ import { auditGeometry } from '../src/render/geometry-audit.mjs';
 import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
-import { voiceAndCaptions } from '../src/voice/index.mjs';
-import { ALIGNERS } from '../src/captions/forced-aligner.mjs';
+import { VOICE_ALIGNERS, voiceAndCaptions } from '../src/voice/index.mjs';
 
 export const SERVER_INFO = Object.freeze({
   name: 'clickmotion',
@@ -131,7 +130,7 @@ export const TOOLS = Object.freeze([
         provider: { type: 'string', enum: TTS_PROVIDER_IDS, description: 'Default synthetic. Configure endpoints and keys in the server environment.' },
         audioPath: { type: 'string' },
         transcriptWords: { type: 'array', items: { type: 'object' } },
-        aligner: { type: 'string', enum: ALIGNERS, description: 'Auto tries configured local models before estimated timing. Explicit engines require a valid result.' },
+        aligner: { type: 'string', enum: VOICE_ALIGNERS, description: 'Auto tries configured local models before estimated timing. Use provider for native Qwen Audio TTS word timestamps via SSE. Explicit engines require a valid result.' },
         voice: { type: 'string' },
         speed: { type: 'number', minimum: 0.25, maximum: 4 },
         model: { type: 'string' },

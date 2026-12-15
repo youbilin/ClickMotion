@@ -166,6 +166,21 @@ node scripts/check-voice.mjs --live --provider openai-compatible
 
 真实 Qwen Audio 3.0 的已完成文件也可能带有流式 WAV 占位长度。原版 FFmpeg 严格解码遇到该头会报损坏。现仅在完整响应中匹配 24 kHz 单声道 PCM16 头和特定占位值，按实际字节数回填 RIFF 和 data 长度。拒绝空载荷和半个采样，普通 WAV 仍走严格解码。仅凭占位长度无法判断是否丢失了整数个末尾采样。自部署 Qwen、通用网关和本地模型仍需各自环境实测。
 
+### 百炼原生词级时间戳
+
+选择 `aligner: "provider"` 时，百炼和自部署的 `qwen-audio-local` 需要支持原生 SpeechSynthesizer 的 SSE 和 `word_timestamp_enabled`。每个分镜只发一次合成请求。音频按事件顺序拼接，按句子索引保留最后一份非空词表。必须收到 `finish_reason: "stop"`。末尾附带的临时下载地址不再使用，字符量只统计完成事件。
+
+```powershell
+node scripts/check-voice.mjs --live --provider bailian --aligner provider
+node apps/motion-engine/src/cli.mjs voice --workspaceDir ./demo --provider bailian --aligner provider
+```
+
+- 时间戳按整段音频的毫秒数解释。检查词序、重叠、时长和去掉标点后的台词一致性，恢复原稿的词界、强调与标点。模型把数字改写成汉字等导致文本不匹配时会报错。显式请求原生时间戳时不会重新计费重试或悄悄切到估算。
+- 舞台按左闭右开区间显示字幕和高亮词。两个词首尾相接时，共用边界帧只激活后一个词。分镜缓存也排除恰好在该镜开始时结束的字幕。
+- 录音切段、Qwen3-TTS Flash、多数通用语音接口无法使用此模式。默认 `auto` 仍走原有的本地对齐或估算。显式指定本地模型时，配音前先检查路径是否存在。百炼返回 `Arrearage` 时提示检查账户计费状态，不回显服务端错误正文。
+- 2026-12-15 在北京工作空间取得一份 4320 ms 的 Qwen Audio 3.0 SSE 原始音频和逐字时间。用这些数据在本地重建事件流，经过 MCP、FFmpeg 和字幕导出后，48 kHz WAV 与同句非流式实测文件的 SHA-256 相同。19 个词元恢复为 10 个脚本词，两条字幕为 80–2080 ms 和 2080–4080 ms。强调词 API 占 2720–3200 ms。相同音频的能量估算锚点为 3094 ms，原生锚点早 374 ms。这个差值仅反映两种方法在该样本上的区别。
+- 追加多句云端请求时遇到 `HTTP 400 / Arrearage`，随即停止调用。完整客户端用本地重建流验收，尚待恢复计费后验证线上多句、不同语速和长文。自动化测试覆盖跨网络分块的汉字、重复词表、跨句与跨镜锚点、截断、超时及错误保护。
+
 ## 本地词级对齐
 
 `voice_and_captions` 的 `aligner` 同时适用于 `tts` 和 `split-take`。已有整段口播词表 `transcriptWords` 时优先校验并使用该词表。可选 Python 环境与模型由用户单独部署，通过 `PYTHON_BIN` 指定解释器。默认 Windows 用 `python`，其他平台用 `python3`。

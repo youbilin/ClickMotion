@@ -239,6 +239,7 @@ V3 废除强制 DeepSeek/Claude 手算 `1920x1080` 绝对像素坐标的脆弱�
 
 在 `apps/motion-engine/src/captions/` 中抽象 `ForcedAligner` 接口，不再依赖误差较大的能量包络猜字：
 1. **首选对齐引擎**：
+   - 对于百炼 Qwen Audio 和自部署的兼容 SpeechSynthesizer，可显式选择 `aligner: "provider"`，使用同一条合成响应中的逐词毫秒时间。详见[百炼原生词级时间戳](./CLICKMOTION_M2_PROGRESS.md#百炼原生词级时间戳)。
    - 本地无缝复用 `sherpa-onnx` **`Paraformer-zh-en-timestamp`**（Node CLI / N-API 或调用同构轻量化对齐二进制），在已知精确台词文本的条件下与识别时间戳对齐，精度达毫秒级且中英混读鲁棒；
    - 或调用 **`WhisperX` CTC Forced Alignment**（Python 可选环境，支持变语速与长句对齐，高精度场景可交叉结合 MFA）。
 2. **兜底保留**：零额外依赖环境下自动回退至原有的 `alignKnownScript` 能量包络对齐，确保在无模型 CI 环境下测试照常通过。

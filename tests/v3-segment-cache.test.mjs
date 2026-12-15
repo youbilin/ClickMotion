@@ -26,7 +26,7 @@ test('cache tracks visual transitions, local captions, audio, images, and output
   timeline.segments[1].props.statement = 'revision';
   const updated = await keys();
   assert.deepEqual(updated.map((key, i) => key !== initial[i]), [false, true, true]);
-  timeline.captions = [{ startMs: 950, endMs: 1600, words: [{ startMs: 950, endMs: 1100, word: 'hi' }] }];
+  timeline.captions = [{ startMs: 950, endMs: timeline.segments[2].startMs, words: [{ startMs: 950, endMs: 1100, word: 'hi' }] }];
   const captions = await keys();
   assert.deepEqual(captions.map((key, i) => key !== updated[i]), [false, true, false]);
   const file = path.join(dir, 'input');

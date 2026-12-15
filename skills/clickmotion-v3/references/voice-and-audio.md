@@ -27,6 +27,10 @@ Configure endpoints and credentials in the CLI or MCP server process environment
 
 Set `model`, `voice`, `speed` and provider-supported `language` or `instructions` per request. Native Qwen Audio accepts speeds 0.5–2. Qwen3 Flash uses the multimodal endpoint and rejects instructions. Compatible endpoints accept `responseFormat` of `wav`, `mp3`, `flac`, `opus`, `aac` or `pcm` (24 kHz mono signed 16-bit little endian). Inspect `provider`, `usage`, `alignments` and `alignmentFallbacks`. A synthesis error requires fixing the selected service.
 
+For Bailian, the workspace base may end in `/api/v1` or `/compatible-mode/v1`. Both use native speech APIs on the configured host. The returned `usage.characters` counts reported characters. If the service reports `Arrearage`, check billing before sending another request.
+
+For Qwen Audio TTS on Bailian or a native local SpeechSynthesizer with SSE word timestamps, set `aligner: "provider"`. This uses one request per spoken shot. It rejects incomplete streams and words that disagree with the script. Check numeric expansions and abbreviations if matching fails. Qwen3-TTS Flash and generic speech endpoints should use the local or estimated options below.
+
 ### Recorded takes and alignment
 
 Use `mode: "split-take"` with `audioPath` for a continuous recording. Supply `transcriptWords` when available. Each entry contains `word`, `startMs` and `endMs` in chronological order, without overlap, within the recording. Audition retakes after slicing. Provided word timing takes precedence.

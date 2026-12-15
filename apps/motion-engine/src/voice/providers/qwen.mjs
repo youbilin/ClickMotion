@@ -1,4 +1,4 @@
-import { endpoint, requestBytes, requestJson, decodeBase64 } from './http.mjs';
+import { endpoint, requestBytes, requestJson, requestJsonEvents, decodeBase64 } from './http.mjs';
 
 const languages = {
   zh: 'Chinese', en: 'English', ja: 'Japanese', ko: 'Korean', de: 'German',
@@ -38,6 +38,52 @@ function finalizeWav(bytes) {
   return bytes;
 }
 
+function hint(code) {
+  return code === 'Arrearage' ? ' DashScope Arrearage. Check account billing before retrying.' : '';
+}
+
+function checkedOutput(result, streaming = false) {
+  const output = result.output;
+  const reason = output?.finish_reason;
+  if (result.code || (result.status_code != null && result.status_code !== 200) || !output
+    || (reason && reason !== 'stop' && !(streaming && reason === 'null'))) {
+    throw new Error('DashScope synthesis failed or was incomplete.' + hint(result.code));
+  }
+  return output;
+}
+
+function reportedUsage(result) {
+  const characters = result.usage?.characters;
+  return Number.isSafeInteger(characters) && characters >= 0 ? { characters } : undefined;
+}
+
+async function timedSpeech(url, request) {
+  const audio = [];
+  const sentences = new Map();
+  let complete = false, usage;
+  const headers = { 'X-DashScope-SSE': 'enable' };
+  for await (const event of requestJsonEvents(url, { ...request, headers })) {
+    if (complete) throw new Error('Unexpected data after DashScope completion.');
+    const output = checkedOutput(event, true);
+    if (output.audio?.data) audio.push(decodeBase64(output.audio.data));
+    const { index, words } = output.sentence ?? {};
+    // Audio is incremental, but each sentence's word list is a cumulative
+    // snapshot. Take the final nonempty revision, including corrected times.
+    if (words?.length) {
+      if (!Number.isSafeInteger(index) || index < 0 || !Array.isArray(words)) {
+        throw new Error('Invalid DashScope sentence.');
+      }
+      sentences.set(index, words.map(w => ({ word: w?.text, startMs: w?.begin_time, endMs: w?.end_time })));
+    }
+    complete = output.finish_reason === 'stop';
+    if (complete) usage = reportedUsage(event);
+  }
+  if (!complete || !audio.length || !sentences.size) throw new Error('Incomplete DashScope audio or word timestamps.');
+  const words = [...sentences.keys()].sort((a, b) => a - b).flatMap(index => sentences.get(index));
+  // The final event also contains a signed URL. Never download the same take again.
+  return { audio: finalizeWav(Buffer.concat(audio)), words, usage };
+}
+
 export const bailian = {
   id: 'bailian', prefix: 'CLICKMOTION_DASHSCOPE', keyEnv: 'DASHSCOPE_API_KEY',
   baseUrl: 'https://dashscope.aliyuncs.com/api/v1', model: 'qwen-audio-3.0-tts-flash',
@@ -47,7 +93,8 @@ export const bailian = {
     return model.startsWith('qwen-audio-3.1-') ? 'longanhuan_v3.1' : 'longanfengyue';
   },
   timeoutMs: 90000,
-  async synthesize({ provider, baseUrl, apiKey, model, voice, text, speed, language, instructions, signal }) {
+  supportsWordTimestamps: model => !model.startsWith('qwen3-tts-'),
+  async synthesize({ provider, baseUrl, apiKey, model, voice, text, speed, language, instructions, wordTimestamps, signal }) {
     if (provider === 'bailian' && !apiKey) throw new Error('bailian requires CLICKMOTION_DASHSCOPE_API_KEY or DASHSCOPE_API_KEY.');
     const flash = model.startsWith('qwen3-tts-');
     const suffix = flash
@@ -72,19 +119,18 @@ export const bailian = {
         input.language_hints = [Object.keys(languages).find(k => languages[k].toLowerCase() === lang) || lang];
       }
     }
-    const result = await requestJson(url, { signal, apiKey, body: { model, input } });
-    const output = result.output;
-    if (result.code || (result.status_code != null && result.status_code !== 200)
-      || (output?.finish_reason && output.finish_reason !== 'stop')) {
-      throw new Error('DashScope synthesis failed or was incomplete.');
+    const request = { signal, apiKey, body: { model, input }, hint };
+    if (wordTimestamps) {
+      input.word_timestamp_enabled = true;
+      return timedSpeech(url, request);
     }
+    const result = await requestJson(url, request);
+    const output = checkedOutput(result);
     const audio = output?.audio;
     if (!audio?.data && !audio?.url) throw new Error('DashScope response did not contain audio.');
     // Never forward the bearer token to signed downloads.
     const bytes = audio.url ? await requestBytes(audioUrl(audio.url, url), { signal }) : decodeBase64(audio.data);
-    const characters = result.usage?.characters;
-    const usage = Number.isSafeInteger(characters) && characters >= 0 ? { characters } : undefined;
-    return { audio: finalizeWav(bytes), tempo: flash ? speed : 1, usage };
+    return { audio: finalizeWav(bytes), tempo: flash ? speed : 1, usage: reportedUsage(result) };
   },
 };
 

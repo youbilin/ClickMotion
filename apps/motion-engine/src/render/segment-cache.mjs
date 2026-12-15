@@ -110,7 +110,7 @@ export async function planSegments(timeline, dir, params, signal) {
     const previous = prev ? { primitive: prev.primitive, props: prev.props, durationMs: prev.durationMs,
       palette: prev.palette, media: await media(prev.props) } : null;
     const relative = (item) => ({ ...item, startMs: item.startMs - startMs, endMs: item.endMs - startMs });
-    const captions = (timeline.captions || []).filter((c) => c.endMs >= startMs && c.startMs < endMs)
+    const captions = (timeline.captions || []).filter((c) => c.endMs > startMs && c.startMs < endMs)
       .map((c) => ({ ...relative(c), words: c.words?.map(relative) }));
     const voices = (timeline.voiceovers || []).filter((v) => v.segmentId === segment.id ||
       (!v.segmentId && v.startMs >= startMs && v.startMs < endMs));

@@ -213,6 +213,102 @@ test('Qwen3 Flash and a self-hosted native Qwen Audio endpoint support inline au
   assert.equal(resolveTtsConfig('bailian', { model: 'qwen-audio-3.1-tts-flash' }).voice, 'longanhuan_v3.1');
 });
 
+function sse(output, extra = {}) {
+  return 'event:result\r\ndata: ' + JSON.stringify({ output, ...extra }) + '\r\n\r\n';
+}
+
+const token = (text, begin_time, end_time) => ({ text, begin_time, end_time });
+const stop = sse({ finish_reason: 'stop', audio: { url: 'https://invalid.example/?signature=private' } },
+  { usage: { characters: 8, message: fakeKey } });
+
+test('native SSE merges cumulative word snapshots, preserves cue offsets and ignores the final signed URL', async t => {
+  const parts = [wav.subarray(0, 17), wav.subarray(17, 100), wav.subarray(100)];
+  const frame = (n, index, words) => sse({ finish_reason: 'null', audio: { data: parts[n].toString('base64') },
+    sentence: { index, words } }, { usage: { characters: 2 } });
+  const stream = Buffer.from(': heartbeat\n\n' + frame(0, 0, [token('你', 0, 60)])
+    + frame(1, 0, [token('你', 20, 80), token('好', 80, 180)])
+    + frame(2, 1, [token('，A', 210, 260), token(' P', 260, 330), token(' I。', 330, 440)]) + stop);
+  const { requests, workspaceDir, baseUrl } = await fixture(t, res => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream;charset=utf-8' });
+    const split = stream.indexOf('你') + 1;
+    res.write(stream.subarray(0, split));
+    setTimeout(() => res.end(stream.subarray(split)), 10);
+  });
+  const schema = TOOLS.find(x => x.name === 'voice_and_captions').inputSchema.properties;
+  assert.ok(schema.aligner.enum.includes('provider'));
+  environment(t, { CLICKMOTION_DASHSCOPE_BASE_URL: baseUrl + '/compatible-mode/v1', CLICKMOTION_DASHSCOPE_API_KEY: fakeKey });
+  const segments = ['one', 'two'].map(id => ({ id, narration: '你好，[cue:api] **API**。' }));
+  const { structuredContent: result } = await handleToolCall('voice_and_captions', {
+    workspaceDir, script: { segments }, provider: 'bailian', aligner: 'provider',
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].path, '/api/v1/services/audio/tts/SpeechSynthesizer');
+  assert.equal(requests[0].headers['x-dashscope-sse'], 'enable');
+  assert.equal(requests[0].headers.authorization, 'Bearer ' + fakeKey);
+  assert.equal(requests[0].body.input.word_timestamp_enabled, true);
+  assert.equal(requests[0].body.input.text, '你好， API。');
+  assert.deepEqual(result.usage, { characters: 16 });
+  assert.deepEqual(result.alignments, ['provider']);
+  assert.deepEqual(result.alignmentFallbacks, []);
+  const manifest = JSON.parse(fs.readFileSync(result.voiceManifestPath));
+  assert.equal(manifest.voiceovers[0].durationMs, 500);
+  assert.deepEqual(manifest.captions[0].words, [
+    { word: '你好，', startMs: 20, endMs: 180, emphasis: false },
+    { word: 'API。', startMs: 210, endMs: 440, emphasis: true },
+  ]);
+  assert.equal(result.resolvedCues.two[0].absoluteAtMs, 1710);
+  assert.doesNotMatch(JSON.stringify([manifest, result]), /signature=|test-only-credential|127\.0\.0\.1/);
+});
+
+test('explicit provider alignment rejects incompatible modes and malformed streams without replacing a take', async t => {
+  const timed = (words, data = wav) => sse({ audio: { data: data.toString('base64') }, sentence: { index: 0, words } });
+  const first = token('你好', 20, 150);
+  const last = token('API', 250, 450);
+  const valid = timed([first, last]);
+  const cases = [
+    [valid, /Incomplete DashScope/],
+    [valid + stop.slice(0, -2), /Incomplete TTS/],
+    [valid + stop + stop, /after DashScope/],
+    [valid + 'data: {' + fakeKey + '\n\n', /Invalid TTS JSON/],
+    [valid + sse({}, { code: 'Failed', message: fakeKey }), /failed or was incomplete/],
+    [timed([]) + stop, /word timestamps/],
+    [timed([first, last], Buffer.alloc(0)) + stop, /Incomplete DashScope/],
+    [timed([first]) + stop, /do not match/],
+    [timed([first, token('API', 100, 200)]) + stop, /overlapping/],
+    [timed([first, token('API', 400, 510)]) + stop, /timestamps/],
+    [timed([first, token('API', 400, 400)]) + stop, /duration/],
+  ];
+  const { requests, baseUrl, workspaceDir } = await fixture(t, (res, i) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (i > cases.length) return res.write(valid);
+    res.end(cases[i - 1][0]);
+  });
+  const args = { workspaceDir, script, baseUrl, provider: 'qwen-audio-local', aligner: 'provider' };
+  environment(t, { CLICKMOTION_WHISPERX_MODEL: undefined });
+  await assert.rejects(voiceAndCaptions({ ...args, aligner: 'whisperx' }), /CLICKMOTION_WHISPERX_MODEL/);
+  await assert.rejects(voiceAndCaptions({ ...args, mode: 'split-take' }), /only available in TTS/);
+  await assert.rejects(voiceAndCaptions({ ...args, model: 'qwen3-tts-flash' }), /SpeechSynthesizer/);
+  await assert.rejects(voiceAndCaptions({ ...args, provider: 'openai-compatible' }), /SpeechSynthesizer/);
+  assert.equal(requests.length, 0);
+  const original = await voiceAndCaptions({ workspaceDir, script });
+  const paths = [original.voiceManifestPath, original.voiceovers[0].wavPath, original.srtPath];
+  const before = paths.map(p => fs.readFileSync(p));
+  for (const [, error] of cases) await assert.rejects(voiceAndCaptions(args), error);
+  await assert.rejects(voiceAndCaptions({ ...args, timeoutMs: 100 }), { name: 'TimeoutError' });
+  assert.equal(requests.length, cases.length + 1);
+  assert.deepEqual(paths.map(p => fs.readFileSync(p)), before);
+});
+
+test('DashScope reports a billing hint without including private response fields or retrying', async t => {
+  const { requests, speak } = await fixture(t, (res, i) => {
+    res.writeHead(400).end(JSON.stringify({ code: i === 1 ? 'Arrearage' : fakeKey, message: fakeKey }));
+  });
+  const opts = { provider: 'bailian', apiKey: fakeKey };
+  await assert.rejects(speak(opts), { message: 'TTS provider returned HTTP 400. DashScope Arrearage. Check account billing before retrying.' });
+  await assert.rejects(speak({ ...opts, wordTimestamps: true }), { message: 'TTS provider returned HTTP 400.' });
+  assert.equal(requests.length, 2);
+});
+
 test('Fish measures clean UTF-8 input and MiniMax decodes only successful hex audio', async t => {
   const { baseUrl, workspaceDir, requests, speak } = await fixture(t, (res, i) => {
     if (i === 1) return res.end(wav);

@@ -9,11 +9,13 @@ import {
   restorePunctuationFromScript,
   stripCueMarkup,
 } from '../captions/captions.js';
-import { ALIGNERS, alignNarration, matchScript, validateWords } from '../captions/forced-aligner.mjs';
+import { ALIGNERS, alignNarration, localModels, matchScript, validateWords } from '../captions/forced-aligner.mjs';
 import { decodeAudio, defaultFfmpegBinary, probeMedia } from '../render/media.mjs';
 import { sliceTakeToWavFiles, splitVoiceTakeToBlocks } from './split-take.mjs';
 import { resolveTtsConfig } from './providers/index.mjs';
 import { synthesizeSpeech } from './tts.mjs';
+
+export const VOICE_ALIGNERS = Object.freeze([...ALIGNERS, 'provider']);
 
 /**
  * Generates or aligns spoken narration for every segment in `script.json`,
@@ -45,7 +47,8 @@ export async function voiceAndCaptions({
   if (!script || !Array.isArray(script.segments) || script.segments.length === 0) {
     throw new Error('voice_and_captions requires a valid script with at least 1 segment.');
   }
-  if (!ALIGNERS.includes(aligner)) throw new Error('Unknown aligner. Choose ' + ALIGNERS.join(', ') + '.');
+  if (!VOICE_ALIGNERS.includes(aligner)) throw new Error('Unknown aligner. Choose ' + VOICE_ALIGNERS.join(', ') + '.');
+  if (aligner === 'provider' && mode !== 'tts') throw new Error('Provider alignment is only available in TTS mode.');
 
   const outRoot = path.resolve(workspaceDir || process.cwd());
   const voiceDir = path.join(outRoot, 'audio', 'voice');
@@ -155,6 +158,8 @@ export async function voiceAndCaptions({
     }
   } else {
     provider = resolveTtsConfig(provider, { model, voice, speed, responseFormat, timeoutMs }).provider;
+    // Detect missing explicit model paths before spending a synthesis request.
+    localModels(aligner);
     // Do not replace any previous take when a later segment fails or is cancelled.
     const staging = fs.mkdtempSync(path.join(voiceDir, '.take-'));
     try {
@@ -176,6 +181,7 @@ export async function voiceAndCaptions({
         const speech = await synthesizeSpeech({
           text: seg.narration,
           outputPath: stagedPath,
+          wordTimestamps: aligner === 'provider',
           provider,
           voice,
           speed,
@@ -196,10 +202,11 @@ export async function voiceAndCaptions({
             if (Number.isFinite(speech.usage[field])) usage[field] = (usage[field] ?? 0) + speech.usage[field];
           }
         }
-        const decoded = await decodeAudio(stagedPath, { ffmpeg, sampleRate: 16000, channels: 1, signal });
-        const aligned = await align(parsed.withoutCues, decoded);
-        const segDurationMs = Math.max(seg.durationMs || 1500, decoded.durationMs + 350);
-        const segCues = resolveCuesFromWords(parsed.cues, aligned.words, decoded.durationMs).map((c) => ({
+        const aligned = aligner === 'provider'
+          ? { words: speech.words, durationMs: speech.durationMs, alignment: 'provider' }
+          : await align(parsed.withoutCues, await decodeAudio(stagedPath, { ffmpeg, sampleRate: 16000, channels: 1, signal }));
+        const segDurationMs = Math.max(seg.durationMs || 1500, aligned.durationMs + 350);
+        const segCues = resolveCuesFromWords(parsed.cues, aligned.words, aligned.durationMs).map((c) => ({
           ...c,
           absoluteAtMs: startMs + c.atMs,
         }));
@@ -209,7 +216,7 @@ export async function voiceAndCaptions({
           id: `vo_${seg.id}`,
           segmentId: seg.id,
           startMs,
-          durationMs: decoded.durationMs,
+          durationMs: aligned.durationMs,
           wavPath,
           provider: speech.provider,
           model: speech.model,

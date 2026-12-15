@@ -55,6 +55,28 @@ test('CDP keeps fractional frame intervals after warmup and fails on missing pix
   await assert.rejects(driver.captureFrameAt(1200, screenshot), FrameDriverError);
 });
 
+test('exact provider boundaries activate only the new caption and word', async t => {
+  const host = await startStageHost();
+  t.after(() => host.close());
+  const browser = await launchFrameBrowser('cdp');
+  t.after(() => browser.close());
+  const driver = new CdpBeginFrameDriver(browser);
+  const { timeline } = composeTimeline({
+    script: { segments: [{ id: 'sample', durationMs: 4800, primitive: 'editorial-statement', props: { statement: 'Voice' } }] },
+    resolution: '720p', fps: 25,
+  });
+  timeline.captions = [
+    { startMs: 80, endMs: 2080, words: [{ word: '配音', startMs: 80, endMs: 2080 }] },
+    { startMs: 2080, endMs: 3200, words: [{ word: '点击', startMs: 2080, endMs: 2720 },
+      { word: 'API', startMs: 2720, endMs: 3200, emphasis: true }] },
+  ];
+  await driver.init(host.stageUrl, timeline, { width: timeline.width, height: timeline.height });
+  for (const [ms, expected] of [[2040, ['配音']], [2080, ['点击']], [2720, ['API']], [3200, []]]) {
+    await driver.captureFrameAt(ms, { format: 'png' });
+    assert.deepEqual(await driver.page.locator('.caption-word.active').allTextContents(), expected);
+  }
+});
+
 test('two fresh Headless Shell processes produce matching ordered stage frames at 60 fps', async (t) => {
   const host = await startStageHost();
   t.after(() => host.close());

@@ -6,6 +6,18 @@ import {
 } from './captions.js';
 
 export const ALIGNERS = Object.freeze(['auto', 'paraformer', 'whisperx', 'estimated']);
+
+export function localModels(aligner) {
+  const models = {
+    paraformer: process.env.CLICKMOTION_PARAFORMER_MODEL,
+    whisperx: process.env.CLICKMOTION_WHISPERX_MODEL,
+  };
+  if (Object.hasOwn(models, aligner) && (!models[aligner] || !fs.existsSync(models[aligner]))) {
+    throw new Error('Set CLICKMOTION_' + aligner.toUpperCase() + '_MODEL to a local model.');
+  }
+  return models;
+}
+
 const worker = fileURLToPath(new URL('./align-local.py', import.meta.url));
 const key = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
@@ -82,18 +94,14 @@ export async function alignNarration({
   signal?.throwIfAborted();
   if (!ALIGNERS.includes(aligner)) throw new Error('Unknown aligner. Choose ' + ALIGNERS.join(', ') + '.');
   if (sampleRate !== 16000 || !samples.length) throw new Error('Alignment needs nonempty 16 kHz mono PCM.');
-  const models = {
-    paraformer: process.env.CLICKMOTION_PARAFORMER_MODEL,
-    whisperx: process.env.CLICKMOTION_WHISPERX_MODEL,
-  };
+  const models = localModels(aligner);
   const durationMs = Math.round(samples.length * 1000 / sampleRate);
   const engines = aligner === 'auto' ? Object.keys(models).filter(name => models[name])
     : aligner === 'estimated' ? [] : [aligner];
   const failed = [];
   for (const engine of engines) {
     const model = models[engine];
-    if (!model || !fs.existsSync(model)) {
-      if (aligner !== 'auto') throw new Error('Set CLICKMOTION_' + engine.toUpperCase() + '_MODEL to a local model.');
+    if (aligner === 'auto' && (!model || !fs.existsSync(model))) {
       failed.push(engine);
       continue;
     }

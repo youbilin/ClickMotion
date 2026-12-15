@@ -110,7 +110,8 @@ class StageController {
   renderCaptions(tMs, currentSeg) {
     this.captionLayer.innerHTML = '';
     const captions = this.timeline?.captions || [];
-    const cue = captions.find((c) => tMs >= c.startMs && tMs <= c.endMs);
+    // Adjacent provider words and subtitles often share an exact boundary.
+    const cue = captions.find((c) => tMs >= c.startMs && tMs < c.endMs);
     if (!cue) return;
 
     const palette = resolvePalette(currentSeg?.palette || this.timeline?.palette);
@@ -130,7 +131,7 @@ class StageController {
       for (const w of lineWords) {
         const span = document.createElement('span');
         const spoken = tMs >= w.startMs;
-        const active = tMs >= w.startMs && tMs <= w.endMs;
+        const active = tMs >= w.startMs && tMs < w.endMs;
         span.className = `caption-word${spoken ? ' spoken' : ''}${active ? ' active' : ''}${w.emphasis ? ' emphasis' : ''}`;
         span.textContent = w.renderedText ?? w.displayWord ?? w.word ?? '';
         lineEl.appendChild(span);

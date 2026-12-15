@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { handleToolCall } from '../apps/motion-engine/mcp/server.mjs';
-import { parseSubtitles } from '../apps/motion-engine/src/captions/captions.js';
+import {
+  alignKnownScript, parseNarrationMarkup, parseSubtitles, resolveCuesFromWords,
+} from '../apps/motion-engine/src/captions/captions.js';
 import { validateWords } from '../apps/motion-engine/src/captions/forced-aligner.mjs';
 import { decodeAudio, probeMedia } from '../apps/motion-engine/src/render/media.mjs';
 
@@ -64,6 +66,14 @@ export async function checkVoice(args, parent = '.tmp') {
   const report = { provider: result.provider, model, voice, usage: result.usage, elapsedMs, durationMs,
     codec, sampleRate, channels, ...levels(decoded.samples), requestedAligner: options.aligner, alignment,
     alignmentFallbacks: result.alignmentFallbacks, words: words.length, captions: captions.length, cueMs: cue.atMs };
+  if (!alignment.endsWith('-estimated')) {
+    // Compare against the same recording without issuing another TTS request.
+    const { samples, sampleRate } = await decodeAudio(wavPath, { sampleRate: 16000 });
+    const parsed = parseNarrationMarkup(narration);
+    const estimate = alignKnownScript(parsed.withoutCues, samples, sampleRate);
+    report.estimatedCueMs = resolveCuesFromWords(parsed.cues, estimate.words, durationMs)[0].atMs;
+    report.cueDeltaMs = cue.atMs - report.estimatedCueMs;
+  }
   fs.writeFileSync(path.join(workspaceDir, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   return { workspaceDir, report };
 }

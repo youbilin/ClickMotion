@@ -16,11 +16,15 @@
 - 回环测试覆盖 RGB 通道边界值 `0, 1, 127, 128, 254, 255`，Node 与 Rust 均逐字节比对。浏览器 buffer reader 会对 FFV1 明确返回未实现错误，避免把 MKV 误当 CVF 流读取。
 - `tests/v3-cvcap-codecs.test.mjs` 在常规 CI 中对 4 帧 13×7 的边界色样本执行 `framemd5`。原始 RGBA 和 MKV 均以 RGBA 格式逐帧输出哈希，保持输入帧序，并与 Node 直接计算的字节数、MD5 和帧数核对。本地 4 帧全部一致。该测试只验证样本的无损回环，未测量随机寻帧耗时。
 
-## 已交付：DirtyRegions 能力探测与 tile 映射
+## Windows 采集与脏瓦片更新
 
 - ClickCapture 使用 `RtlGetVersion` 精确读取 Windows build。只有 `BuildNumber >= 26100` 且 WGC 成功启用 `ReportOnly` 时才消费 `Direct3D11CaptureFrame.DirtyRegions`，确保编码器拿到完整帧。
 - 脏矩形会按裁剪、缩放后的输出尺寸映射到 CVF tile 网格，并在采集帧到达快于编码循环时合并。`Some(&[])` 保留静止帧的零字节 `FRAME_SKIP` 语义。元数据缺失或无效时自动退回像素 diff，不会把旧系统的空脏区误判为静止。
-- Windows 10 / Windows 11 23H2 及更早版本仍使用现有 SIMD/像素 diff 路径。DXGI `MoveRects` 仍标记为未接入，display capture 不会虚报该能力。
+- Windows 10 和 Windows 11 23H2 及更早版本的全屏录制优先尝试 DXGI Desktop Duplication。24H2 及以上版本若 WGC 无法启动或启用 `ReportOnly`，也会尝试 DXGI。只匹配目标显示器的物理坐标、尺寸与所属适配器，旋转屏、首帧超时和不支持的格式回退到 WGC 或 GDI。窗口和区域采集始终跳过 DXGI。
+- `dxgi_capture.rs` 在录制线程按帧获取桌面，复用一张 D3D11 暂存纹理和上一帧 RGBA。第一帧完整读取，之后合并 `GetFrameMoveRects` 的源区与目标区及 `GetFrameDirtyRects` 的重绘区。向外取整映射到录制尺寸后，从系统给出的最终画面更新这些区域，避免重叠滚动覆盖旧像素。CVF v1 继续写入标准瓦片。桌面变化时仍有一次整张纹理的 GPU 复制。
+- 首帧之后的等待超时或仅指针更新会复用上一帧并写入零负载 SKIP。桌面发生变化但元数据缺失、越界或长度异常时，重新读取完整画面并比较像素。设备丢失、分辨率变化、无法确认当前显示器上的可见指针已分离时，释放 DXGI 并切换到 WGC 或 GDI，沿用本次录制的时间基准。WGC 若不能关闭指针则放弃该会话。
+- WGC 裁剪框越过屏幕右侧或下边界时，脏区映射与采样共用实际裁剪尺寸。读取纹理失败、尺寸改变、脏区无效或积压过多时，下一张有效画面会走像素比较。写入失败也会停止光标和音频线程。
+- ClickCapture 实时录制默认写入 `cvf-tile-zpng`，保留原有最大宽度 1920 和已有包的读取方式。写入器只比较候选瓦片，排除移动源区和合并矩形中的未变化瓦片，增量帧只更新已写入的参考瓦片。单一后端的录制包增加可选的 `source.compositor` 与 `video.dirtySource`，中途切换后端时省略这两个字段。
 
 ## 浏览器 CVF 预览的 Web Worker 解码
 
@@ -62,7 +66,8 @@
 - `node --test tests/v3-cvcap-codecs.test.mjs` 共 6 项通过，包括损坏与超限输入、强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml` 共 5 项 Rust 测试通过。
-- ClickCapture Rust 测试共 32 项通过，3 项按需测试跳过。覆盖超过 4 GiB 的偏移计算以及本地 HTTP 服务的完整读取、区间和越界响应。
+- ClickCapture Rust 测试共 39 项通过，3 项按需测试跳过。覆盖超过 4 GiB 的偏移计算以及本地 HTTP 服务的完整读取、区间和越界响应。
+- DXGI 合成测试覆盖多个重叠的移动矩形、源区露出、目标区重绘、非整数缩放、末端像素、无效元数据、SKIP 与 ZPNG 包乱序回读。测试将增量 RGBA 和解码结果分别与完整画面采样逐字节比对。Windows D3D11 WARP 使用 37×13 合成纹理验证行间距、重复映射和最后一个像素的局部更新。后端选择测试覆盖 WGC 能力不足和 DXGI 启动失败。
 - `npm run check`：通过。
 - 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 68 项通过。
 - `node --test tests/v3-cvcap-worker.test.mjs` 共 19 项通过。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、跨帧脏区合并、共享缓冲区占用与拒绝共享、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Rust CLI 写出的 QOI、LZ4、ZPNG 包由 WASM 与 JavaScript 乱序读取，逐帧比对 RGBA。Node 内的 Worker 模拟器还使用实际 WASM 模块验证 3840×2160 合成 QOI 的末端瓦片、SKIP 和缓存快照，并单独模拟运行时陷阱。
@@ -78,7 +83,7 @@
 
 - 尚未执行 V3 规格中与 WebP-m1、QOI 的正式速度和体积基准，因此不宣称达到 `>20×` 或体积减少 `≥20%` 目标。当前适配自动化测试确保格式互通和无损。
 - ZPNG 当前不支持训练字典，关键帧暂按单个 RGBA 图像编码。高分辨率基准后再确定关键帧分块策略和是否增加字典。
-- DXGI MoveRects 尚未实现。DirtyRegions 已完成能力探测、WGC 读取和 tile 映射，仍需真实设备上的压缩率与 CPU 基准。
+- 仍需在真实显示器验证 DXGI 驱动下发的移动矩形、多屏切换、系统光标分离及设备丢失后的连续录制，并与 WGC、像素比较路径对照测量高频滚动时的 CPU 占用、压缩率和帧率。合成纹理测试不覆盖物理驱动与 WebView2。
 
 ## 复现
 
@@ -94,5 +99,6 @@ node --test tests/v3-cvcap-worker.test.mjs
 node --test tests/v3-cvcap-preview.test.mjs
 node --test tests/v3-cvcap-codecs.test.mjs
 node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml
+node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
 npm test
 ```

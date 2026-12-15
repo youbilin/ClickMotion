@@ -151,10 +151,11 @@ mod win_impl {
 
             // V2 invariant: cursor-free & borderless frames
             let _ = session.SetIsBorderRequired(WGC_BORDER_REQUIRED);
-            let _ = session.SetIsCursorCaptureEnabled(WGC_CURSOR_CAPTURE_ENABLED);
+            session
+                .SetIsCursorCaptureEnabled(WGC_CURSOR_CAPTURE_ENABLED)
+                .map_err(|e| format!("WGC could not exclude the system cursor: {e}"))?;
 
-            let capabilities = capture_capabilities::probe(target.mode_str(), true);
-            let dirty_regions_enabled = capabilities.strategy
+            let dirty_regions_enabled = capture_capabilities::preferred_strategy(target.mode_str())
                 == DirtyRegionStrategy::WgcDirtyRegions
                 && session
                     .SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly)
@@ -179,55 +180,48 @@ mod win_impl {
                     return Ok(());
                 };
                 if let Ok(frame) = pool_ref.TryGetNextFrame() {
-                    if let Ok(surface) = frame.Surface() {
-                        if let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>() {
-                            if let Ok(tex) = unsafe { access.GetInterface::<ID3D11Texture2D>() } {
-                                if let Ok((captured, src_w, src_h)) =
-                                    read_texture_bgra(&dev_clone, &ctx_clone, &tex)
+                    let captured = (|| {
+                        let access = frame
+                            .Surface()
+                            .ok()?
+                            .cast::<IDirect3DDxgiInterfaceAccess>()
+                            .ok()?;
+                        let tex = unsafe { access.GetInterface::<ID3D11Texture2D>() }.ok()?;
+                        read_texture_bgra(&dev_clone, &ctx_clone, &tex).ok()
+                    })();
+                    if let Ok(mut guard) = latest_clone.lock() {
+                        // A lost surface, resize or backend change breaks the metadata chain.
+                        // Keep the next complete frame on pixel diff until it is consumed.
+                        *guard = captured.map(|(pixels, w, h)| {
+                            let dirty = (|| {
+                                let (_, prev_w, prev_h, pending) = guard.as_mut()?;
+                                if !dirty_regions_enabled
+                                    || (w, h) != (*prev_w, *prev_h)
+                                    || frame.DirtyRegionMode().ok()?
+                                        != GraphicsCaptureDirtyRegionMode::ReportOnly
                                 {
-                                    let dirty = if dirty_regions_enabled
-                                        && frame.DirtyRegionMode().ok()
-                                            == Some(GraphicsCaptureDirtyRegionMode::ReportOnly)
-                                    {
-                                        frame.DirtyRegions().ok().map(|regions| {
-                                            regions
-                                                .into_iter()
-                                                .filter_map(|r| {
-                                                    (r.Width > 0 && r.Height > 0).then_some(
-                                                        DirtyRect {
-                                                            x: r.X.max(0) as u32,
-                                                            y: r.Y.max(0) as u32,
-                                                            width: r.Width as u32,
-                                                            height: r.Height as u32,
-                                                        },
-                                                    )
-                                                })
-                                                .collect::<Vec<_>>()
-                                        })
-                                    } else {
-                                        None
-                                    };
-                                    if let Ok(mut guard) = latest_clone.lock() {
-                                        let dirty = if dirty_regions_enabled {
-                                            match (guard.as_ref(), dirty) {
-                                                (None, current) => current,
-                                                (
-                                                    Some((_, _, _, Some(pending))),
-                                                    Some(mut current),
-                                                ) => {
-                                                    current.extend(pending.iter().copied());
-                                                    Some(current)
-                                                }
-                                                (Some(_), _) => None,
-                                            }
-                                        } else {
-                                            None
-                                        };
-                                        *guard = Some((captured, src_w, src_h, dirty));
-                                    }
+                                    return None;
                                 }
-                            }
-                        }
+                                let mut combined = pending.take()?;
+                                let regions = frame.DirtyRegions().ok()?;
+                                let count = regions.Size().ok()?;
+                                if combined.len() + count as usize > 16384 {
+                                    return None;
+                                }
+                                for i in 0..count {
+                                    let r = regions.GetAt(i).ok()?;
+                                    combined.push(capture_capabilities::checked_rect(
+                                        r.X,
+                                        r.Y,
+                                        r.Width,
+                                        r.Height,
+                                        (w, h),
+                                    )?);
+                                }
+                                Some(combined)
+                            })();
+                            (pixels, w, h, dirty)
+                        });
                     }
                     let _ = frame.Close();
                 }
@@ -281,6 +275,10 @@ mod win_impl {
                 .map(|(rgba, _)| rgba)
         }
 
+        pub fn dirty_regions_enabled(&self) -> bool {
+            self.dirty_regions_enabled
+        }
+
         pub fn latest_rgba_scaled_with_dirty(
             &self,
             dst_w: u32,
@@ -301,16 +299,13 @@ mod win_impl {
                 (cx, cy, r.width.max(1) as u32, r.height.max(1) as u32)
             });
             let rgba = bgra_to_rgba_crop_scale(bgra, *src_w, *src_h, crop, dst_w, dst_h);
-            let dirty = dirty
-                .as_ref()
-                .map(|regions| {
-                    capture_capabilities::scale_dirty_regions(
-                        regions, *src_w, *src_h, crop, dst_w, dst_h,
-                    )
-                });
+            let dirty = dirty.as_ref().map(|regions| {
+                capture_capabilities::scale_dirty_regions(
+                    regions, *src_w, *src_h, crop, dst_w, dst_h,
+                )
+            });
             Some((rgba, dirty))
         }
-
     }
 
     impl Drop for WgcSession {
@@ -405,6 +400,10 @@ pub struct WgcSession;
 
 #[cfg(not(target_os = "windows"))]
 impl WgcSession {
+    pub fn dirty_regions_enabled(&self) -> bool {
+        false
+    }
+
     pub fn start(_target: &CaptureTarget) -> Result<Self, String> {
         Err("WGC is only available on Windows.".to_string())
     }
@@ -435,16 +434,13 @@ pub fn bgra_to_rgba_crop_scale(
     if src_w == 0 || src_h == 0 || bgra.len() < (src_w as usize) * (src_h as usize) * 4 {
         return out;
     }
-    let (cx, cy, cw, ch) = match crop {
-        Some((x, y, w, h)) => {
-            let x = x.min(src_w - 1);
-            let y = y.min(src_h - 1);
-            let w = w.min(src_w - x).max(1);
-            let h = h.min(src_h - y).max(1);
-            (x as usize, y as usize, w as usize, h as usize)
-        }
-        None => (0, 0, src_w as usize, src_h as usize),
-    };
+    let (cx, cy, cw, ch) = capture_capabilities::effective_crop(src_w, src_h, crop);
+    let (cx, cy, cw, ch) = (
+        cx as usize,
+        cy as usize,
+        cw.max(1) as usize,
+        ch.max(1) as usize,
+    );
     let sw = src_w as usize;
     for dy in 0..dst_h {
         let sy = cy + (dy * ch) / dst_h;

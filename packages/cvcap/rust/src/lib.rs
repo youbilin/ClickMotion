@@ -255,7 +255,13 @@ mod tests {
         let mut second = first.clone();
         let changed = ((17 * w + 9) * 4) as usize;
         second[changed..changed + 4].copy_from_slice(&[200, 100, 50, 255]);
+        // Coalesced move metadata touches both tiles, only the first changed.
         let regions = [DirtyRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        }, DirtyRect {
             x: 9,
             y: 17,
             width: 1,
@@ -269,16 +275,27 @@ mod tests {
         );
         assert_eq!(
             writer
-                .write_frame_rgba_with_dirty_regions(66, &second, Some(&[]))
+                .write_frame_rgba_with_dirty_regions(66, &second, Some(&regions))
                 .unwrap(),
             FrameKind::Skip
         );
-        writer.finish(Some(100), false).unwrap();
+        let mut third = second.clone();
+        third[900] ^= 1;
+        let mut invalid = regions;
+        invalid[0].width = 0;
+        assert_eq!(
+            writer.write_frame_rgba_with_dirty_regions(99, &third, Some(&invalid)).unwrap(),
+            FrameKind::DeltaTiles
+        );
+        writer.finish(Some(133), false).unwrap();
 
         let mut reader = CvcapReader::open(&dir, 8).unwrap();
         assert_eq!(reader.entries()[1].kind, FrameKind::DeltaTiles);
         assert_eq!(reader.get_frame_at(33).unwrap(), second);
         assert_eq!(reader.get_frame_at(66).unwrap(), second);
+        assert_eq!(reader.get_frame_at(99).unwrap(), third);
+        assert!(reader.manifest.source.compositor.is_none());
+        assert!(reader.manifest.video.dirty_source.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

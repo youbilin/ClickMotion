@@ -56,6 +56,7 @@ impl Default for CvcapWriterConfig {
 pub struct CvcapWriter {
     package_dir: PathBuf,
     config: CvcapWriterConfig,
+    capture_source: Option<(String, String)>,
     cvf_writer: BufWriter<File>,
     idx_writer: BufWriter<File>,
     cvf_offset: u64,
@@ -79,6 +80,15 @@ struct DirtyTile {
     y: u32,
     w: u32,
     h: u32,
+}
+
+impl DirtyTile {
+    fn row_ranges(&self, width: u32) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        (self.y..self.y + self.h).map(move |y| {
+            let start = (y as usize * width as usize + self.x as usize) * 4;
+            start..start + self.w as usize * 4
+        })
+    }
 }
 
 impl CvcapWriter {
@@ -114,6 +124,7 @@ impl CvcapWriter {
         Ok(Self {
             package_dir: package_dir.to_path_buf(),
             config,
+            capture_source: None,
             cvf_writer,
             idx_writer,
             cvf_offset: header.len() as u64,
@@ -133,6 +144,11 @@ impl CvcapWriter {
 
     pub fn package_dir(&self) -> &Path {
         &self.package_dir
+    }
+
+    /// Optional V3 attribution for recordings with a single capture backend.
+    pub fn set_capture_source(&mut self, compositor: &str, dirty_source: &str) {
+        self.capture_source = Some((compositor.to_owned(), dirty_source.to_owned()));
     }
 
     pub fn write_frame_bgra(&mut self, t_ms: u32, bgra: &[u8]) -> Result<FrameKind, String> {
@@ -175,15 +191,18 @@ impl CvcapWriter {
         let rows = self.config.height.div_ceil(tile_size);
         let total_tiles = (cols * rows) as usize;
 
-        let dirty_tiles = if self.prev_rgba.is_some() {
-            dirty_regions
-                .and_then(|regions| dirty_tiles_from_regions(regions, self.config.width, self.config.height, tile_size))
-                .or_else(|| {
-                    self.prev_rgba.as_deref().map(|prev| {
-                        compute_dirty_tiles(prev, curr, self.config.width, self.config.height, tile_size)
-                    })
-                })
-                .unwrap_or_default()
+        let dirty_tiles = if let Some(prev) = self.prev_rgba.as_deref() {
+            let (width, height) = (self.config.width, self.config.height);
+            if let Some(mut tiles) = dirty_regions
+                .and_then(|regions| dirty_tiles_from_regions(regions, width, height, tile_size))
+            {
+                // Move sources and coalesced rectangles can include unchanged tiles.
+                // Check only these candidates before deciding to emit a keyframe.
+                tiles.retain(|tile| tile.row_ranges(width).any(|r| prev[r.clone()] != curr[r]));
+                tiles
+            } else {
+                compute_dirty_tiles(prev, curr, width, height, tile_size)
+            }
         } else {
             Vec::new()
         };
@@ -253,7 +272,12 @@ impl CvcapWriter {
                 let off = self.cvf_offset;
                 let total_len = 8 + payload_len;
                 self.cvf_offset += total_len as u64;
-                self.prev_rgba = Some(curr.to_vec());
+                let previous = self.prev_rgba.as_mut().expect("delta requires a reference");
+                for tile in &dirty_tiles {
+                    for row in tile.row_ranges(self.config.width) {
+                        previous[row.clone()].copy_from_slice(&curr[row]);
+                    }
+                }
                 (FrameKind::DeltaTiles, off, total_len)
             }
         };
@@ -375,6 +399,7 @@ impl CvcapWriter {
                 app_name: self.config.app_name.clone(),
                 window_title: self.config.window_title.clone(),
                 os: self.config.os.clone(),
+                compositor: self.capture_source.as_ref().map(|(name, _)| name.clone()),
             },
             video: ManifestVideo {
                 width: self.config.width,
@@ -386,6 +411,7 @@ impl CvcapWriter {
                 tile_size: self.config.tile_size,
                 keyframe_interval_ms: self.config.keyframe_interval_ms,
                 frame_count: self.frame_count,
+                dirty_source: self.capture_source.as_ref().map(|(_, source)| source.clone()),
             },
             tracks: ManifestTracks {
                 frames_index: Some("screen/frames.idx".to_string()),
@@ -473,7 +499,6 @@ fn dirty_tiles_from_regions(
     let cols = width.div_ceil(tile_size);
     let rows = height.div_ceil(tile_size);
     let mut covered = vec![false; (cols * rows) as usize];
-    let mut valid_region = false;
 
     for region in regions {
         let right = region.x.checked_add(region.width)?;
@@ -483,9 +508,8 @@ fn dirty_tiles_from_regions(
         let x1 = right.min(width);
         let y1 = bottom.min(height);
         if x1 <= x0 || y1 <= y0 {
-            continue;
+            return None;
         }
-        valid_region = true;
         let first_col = x0 / tile_size;
         let last_col = (x1 - 1) / tile_size;
         let first_row = y0 / tile_size;
@@ -495,9 +519,6 @@ fn dirty_tiles_from_regions(
                 covered[(row * cols + col) as usize] = true;
             }
         }
-    }
-    if !valid_region {
-        return None;
     }
 
     let mut dirty = Vec::new();

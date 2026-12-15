@@ -9,16 +9,41 @@ pub enum DirtyRegionStrategy {
     SimdDiff,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CaptureCapabilities {
-    pub windows_build: Option<u32>,
-    pub wgc_supported: bool,
-    pub wgc_dirty_regions: bool,
-    pub dxgi_move_rects: bool,
-    pub strategy: DirtyRegionStrategy,
+pub const WINDOWS_11_24H2_BUILD: u32 = 26_100;
+
+/// Keep nearest-neighbour sampling and dirty rectangle projection on the same grid.
+pub(crate) fn effective_crop(
+    src_w: u32,
+    src_h: u32,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> (u32, u32, u32, u32) {
+    let (x, y, w, h) = crop.unwrap_or((0, 0, src_w, src_h));
+    let x = x.min(src_w.saturating_sub(1));
+    let y = y.min(src_h.saturating_sub(1));
+    (x, y, w.min(src_w - x), h.min(src_h - y))
 }
 
-pub const WINDOWS_11_24H2_BUILD: u32 = 26_100;
+/// A malformed rectangle invalidates the entire batch. Dropping just that entry
+/// could turn a changed frame into a SKIP.
+pub(crate) fn checked_rect(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    bounds: (u32, u32),
+) -> Option<DirtyRect> {
+    let rect = DirtyRect {
+        x: x.try_into().ok()?,
+        y: y.try_into().ok()?,
+        width: width.try_into().ok()?,
+        height: height.try_into().ok()?,
+    };
+    (rect.width > 0
+        && rect.height > 0
+        && rect.x.checked_add(rect.width)? <= bounds.0
+        && rect.y.checked_add(rect.height)? <= bounds.1)
+        .then_some(rect)
+}
 
 pub fn scale_dirty_regions(
     regions: &[DirtyRect],
@@ -28,7 +53,7 @@ pub fn scale_dirty_regions(
     dst_w: u32,
     dst_h: u32,
 ) -> Vec<DirtyRect> {
-    let (ox, oy, ow, oh) = crop.unwrap_or((0, 0, src_w, src_h));
+    let (ox, oy, ow, oh) = effective_crop(src_w, src_h, crop);
     if ow == 0 || oh == 0 || dst_w == 0 || dst_h == 0 {
         return Vec::new();
     }
@@ -80,23 +105,15 @@ pub fn select_strategy(
     DirtyRegionStrategy::SimdDiff
 }
 
-pub fn probe(target_mode: &str, wgc_supported: bool) -> CaptureCapabilities {
+/// This is the order to attempt, not a promise that the output can be duplicated.
+/// The recorder only selects a backend after it has delivered a usable frame.
+pub fn preferred_strategy(target_mode: &str) -> DirtyRegionStrategy {
     #[cfg(target_os = "windows")]
     let windows_build = windows_build_number();
     #[cfg(not(target_os = "windows"))]
     let windows_build = None;
 
-    // DXGI MoveRects is intentionally reported only after its backend is wired in.
-    // Returning false keeps display capture on the existing safe SIMD/pixel-diff path.
-    let dxgi_move_rects = false;
-    let strategy = select_strategy(target_mode, windows_build, wgc_supported, dxgi_move_rects);
-    CaptureCapabilities {
-        windows_build,
-        wgc_supported,
-        wgc_dirty_regions: strategy == DirtyRegionStrategy::WgcDirtyRegions,
-        dxgi_move_rects,
-        strategy,
-    }
+    select_strategy(target_mode, windows_build, cfg!(windows), cfg!(windows))
 }
 
 #[cfg(target_os = "windows")]
@@ -139,12 +156,40 @@ mod tests {
     #[test]
     fn display_prefers_move_rects_only_when_backend_is_available() {
         assert_eq!(
+            select_strategy("display", Some(26100), true, true),
+            DirtyRegionStrategy::WgcDirtyRegions
+        );
+        assert_eq!(
+            select_strategy("display", Some(22631), true, true),
+            DirtyRegionStrategy::DxgiMoveRects
+        );
+        for mode in ["region", "window"] {
+            assert_eq!(
+                select_strategy(mode, Some(22631), true, true),
+                DirtyRegionStrategy::SimdDiff
+            );
+        }
+        assert_eq!(
             select_strategy("display", Some(26099), false, true),
             DirtyRegionStrategy::DxgiMoveRects
         );
         assert_eq!(
             select_strategy("display", Some(26099), false, false),
             DirtyRegionStrategy::SimdDiff
+        );
+    }
+
+    #[test]
+    fn projection_uses_actual_clipped_crop_size_at_display_edges() {
+        let pixel = checked_rect(99, 49, 1, 1, (100, 50)).unwrap();
+        assert_eq!(
+            scale_dirty_regions(&[pixel], 100, 50, Some((90, 40, 30, 20)), 15, 15),
+            vec![DirtyRect {
+                x: 13,
+                y: 13,
+                width: 2,
+                height: 2
+            }]
         );
     }
 

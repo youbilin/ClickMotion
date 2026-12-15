@@ -15,7 +15,8 @@
         "mode": { "enum": ["window", "region", "display"] },
         "appName": { "type": "string" },
         "windowTitle": { "type": "string" },
-        "os": { "type": "string" }
+        "os": { "type": "string" },
+        "compositor": { "type": "string" }
       }
     },
     "video": {
@@ -30,7 +31,8 @@
         "encoding": { "enum": ["cvf-tile-webp", "cvf-tile-qoi", "cvf-tile-zpng", "cvf-tile-lz4", "mkv-ffv1"] },
         "tileSize": { "type": "integer", "minimum": 16 },
         "keyframeIntervalMs": { "type": "integer", "minimum": 250 },
-        "frameCount": { "type": "integer", "minimum": 0 }
+        "frameCount": { "type": "integer", "minimum": 0 },
+        "dirtySource": { "enum": ["wgc-dirty-regions", "dxgi-dd", "pipewire-damage", "cpu-simd"] }
       }
     },
     "tracks": {

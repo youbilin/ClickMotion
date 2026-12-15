@@ -185,6 +185,8 @@ pub struct ManifestSource {
     pub app_name: String,
     pub window_title: String,
     pub os: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compositor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +201,8 @@ pub struct ManifestVideo {
     pub tile_size: u32,
     pub keyframe_interval_ms: u32,
     pub frame_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

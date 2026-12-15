@@ -3,6 +3,10 @@ use crate::capture::{
     capture_window_or_rect_rgba_exact, fit_capture_dimensions, PhysicalRect,
     DEFAULT_MAX_CAPTURE_WIDTH,
 };
+#[cfg(windows)]
+use crate::capture_capabilities::{preferred_strategy, DirtyRegionStrategy};
+#[cfg(windows)]
+use crate::dxgi_capture::DxgiSession;
 use crate::input_hook::{now_millis, poll_cursor_snapshot, MouseButtonKind, RawInputEvent};
 use crate::session::CaptureTarget;
 use crate::uia::{
@@ -11,7 +15,7 @@ use crate::uia::{
 use crate::wgc_capture::WgcSession;
 use crossbeam_channel::Receiver;
 use cvcap::{
-    CursorSample, CvcapWriter, CvcapWriterConfig, EventRecord, EventTarget, TileEncoding,
+    CursorSample, CvcapWriter, CvcapWriterConfig, DirtyRect, EventRecord, EventTarget, TileEncoding,
     DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
 };
 use std::fs;
@@ -24,6 +28,101 @@ use std::time::{Duration, Instant};
 pub const WGC_VIDEO_FPS: u32 = 60;
 pub const GDI_VIDEO_FPS: u32 = 30;
 pub const CURSOR_POLL_INTERVAL_MS: u64 = 8; // 120Hz cursor sampling
+
+enum VideoSource {
+    #[cfg(windows)]
+    Dxgi(DxgiSession),
+    Wgc(WgcSession),
+    Gdi,
+}
+
+impl VideoSource {
+    fn start(target: &CaptureTarget, size: (u32, u32)) -> Self {
+        #[cfg(windows)]
+        if let CaptureTarget::Display { rect, .. } = target {
+            return choose_display_source(
+                preferred_strategy("display") == DirtyRegionStrategy::WgcDirtyRegions,
+                || {
+                    let source = Self::fallback(target);
+                    let reports = matches!(&source, Self::Wgc(wgc) if wgc.dirty_regions_enabled());
+                    (source, reports)
+                },
+                || DxgiSession::start(*rect, size).ok().map(Self::Dxgi),
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = size;
+        Self::fallback(target)
+    }
+
+    fn fallback(target: &CaptureTarget) -> Self {
+        WgcSession::start(target).map(Self::Wgc).unwrap_or(Self::Gdi)
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            #[cfg(windows)]
+            Self::Dxgi(_) => "dxgi-dd",
+            Self::Wgc(_) => "wgc",
+            Self::Gdi => "gdi",
+        }
+    }
+
+    fn next_frame(
+        &mut self,
+        target: &CaptureTarget,
+        (w, h): (u32, u32),
+        rgba: &mut Vec<u8>,
+    ) -> Result<Option<Vec<DirtyRect>>, String> {
+        #[cfg(windows)]
+        if let Self::Dxgi(dxgi) = self {
+            match dxgi.next_frame(rgba) {
+                Ok(regions) => return Ok(regions),
+                Err(e) => {
+                    eprintln!("Desktop duplication stopped ({e}), switching capture backend");
+                    // WGC's first frame always uses full comparison. Never apply
+                    // the new backend's damage to a different desktop reference.
+                    *self = Self::fallback(target);
+                }
+            }
+        }
+        if let Self::Wgc(wgc) = self {
+            let (pixels, regions) = wgc.latest_rgba_scaled_with_dirty(w, h)
+                .ok_or("WGC has no current frame")?;
+            *rgba = pixels;
+            return Ok(regions);
+        }
+        let rect = target.live_rect();
+        if !rect.is_valid() {
+            return Err("Capture rectangle is empty".into());
+        }
+        let hwnd = match target {
+            CaptureTarget::Window { hwnd, .. } => Some(*hwnd),
+            _ => None,
+        };
+        *rgba = capture_window_or_rect_rgba_exact(hwnd, rect, w, h)?;
+        Ok(None)
+    }
+}
+
+/// Try each source at most once. Keep the WGC pixel-diff session if a 24H2
+/// driver rejects ReportOnly and duplication is unavailable.
+#[cfg(any(windows, test))]
+fn choose_display_source<T>(
+    prefer_wgc: bool,
+    start_wgc_or_gdi: impl FnOnce() -> (T, bool),
+    try_dxgi: impl FnOnce() -> Option<T>,
+) -> T {
+    if !prefer_wgc {
+        return try_dxgi().unwrap_or_else(|| start_wgc_or_gdi().0);
+    }
+    let (fallback, reports_damage) = start_wgc_or_gdi();
+    if reports_damage {
+        fallback
+    } else {
+        try_dxgi().unwrap_or(fallback)
+    }
+}
 
 pub enum CaptureWorkerMsg {
     Input(RawInputEvent),
@@ -154,11 +253,13 @@ where
         CaptureTarget::Region { .. } => (String::new(), "Selected Region".to_string()),
     };
 
-    let wgc_session = WgcSession::start(&target).ok();
-    let (capture_backend, target_fps) = if wgc_session.is_some() {
-        ("wgc".to_string(), WGC_VIDEO_FPS)
+    let mut video = VideoSource::start(&target, (out_w, out_h));
+    let initial_backend = video.name();
+    let mut used_regions = false;
+    let target_fps = if matches!(video, VideoSource::Gdi) {
+        GDI_VIDEO_FPS
     } else {
-        ("gdi".to_string(), GDI_VIDEO_FPS)
+        WGC_VIDEO_FPS
     };
 
     let mut writer = CvcapWriter::create(
@@ -175,7 +276,7 @@ where
             height: out_h,
             dpi_scale: 1.0,
             nominal_fps: target_fps,
-            encoding: TileEncoding::Webp,
+            encoding: TileEncoding::Zpng,
             tile_size: DEFAULT_TILE_SIZE,
             keyframe_interval_ms: DEFAULT_KEYFRAME_INTERVAL_MS,
         },
@@ -250,19 +351,15 @@ where
         })
         .ok();
 
-    let locked_hwnd = match &target {
-        CaptureTarget::Window { hwnd, .. } => Some(*hwnd),
-        _ => None,
-    };
-
     let frame_interval = Duration::from_micros((1_000_000 / target_fps as u64).max(15_000));
     let mut frame_count = 0usize;
     let mut active_elapsed_ms = 0u64;
     let mut last_reported_sec = 0usize;
-    let mut last_frame: Option<Vec<u8>> = None;
+    let mut last_frame = Vec::new();
     let mut last_click_at: Option<(u64, i32, i32)> = None;
     let mut retake_requested = false;
     let mut stopped = false;
+    let mut write_error = None;
 
     while !stopped {
         let loop_start = Instant::now();
@@ -285,7 +382,8 @@ where
                         continue;
                     }
                     let rect = target.live_rect();
-                    let frame_ref = last_frame.as_deref().map(|b| (b, out_w, out_h));
+                    let frame_ref = (!last_frame.is_empty())
+                        .then_some((last_frame.as_slice(), out_w, out_h));
                     match ev {
                         RawInputEvent::MouseClick { x, y, button, .. } => {
                             if rect.contains_point(x, y) {
@@ -400,26 +498,17 @@ where
             }
         }
 
-        let maybe_frame = if let Some(ref wgc) = wgc_session {
-            wgc.latest_rgba_scaled_with_dirty(out_w, out_h)
-        } else {
-            let rect = target.live_rect();
-            if rect.is_valid() {
-                capture_window_or_rect_rgba_exact(locked_hwnd, rect, out_w, out_h)
-                    .ok()
-                    .map(|rgba| (rgba, None))
-            } else {
-                None
-            }
-        };
-
-        if let Some((rgba, dirty_regions)) = maybe_frame {
-            writer.write_frame_rgba_with_dirty_regions(
+        if let Ok(dirty_regions) = video.next_frame(&target, (out_w, out_h), &mut last_frame) {
+            used_regions |= dirty_regions.is_some();
+            if let Err(error) = writer.write_frame_rgba_with_dirty_regions(
                 active_elapsed_ms as u32,
-                &rgba,
+                &last_frame,
                 dirty_regions.as_deref(),
-            )?;
-            last_frame = Some(rgba);
+            ) {
+                // Stop cursor and audio workers on encoder or disk errors too.
+                write_error = Some(error);
+                break;
+            }
             frame_count += 1;
             active_elapsed_ms = (frame_count as u64 * 1000) / target_fps as u64;
             let sec = (active_elapsed_ms / 1000) as usize;
@@ -451,9 +540,23 @@ where
         writer.push_cursor(sample);
     }
 
-    drop(wgc_session);
+    let capture_backend = video.name().to_string();
+    // Mixed recordings cannot be represented by one compositor/dirtySource pair.
+    if capture_backend == initial_backend {
+        let source = match (initial_backend, used_regions) {
+            ("dxgi-dd", true) => "dxgi-dd",
+            ("wgc", true) => "wgc-dirty-regions",
+            _ => "cpu-simd",
+        };
+        writer.set_capture_source(initial_backend, source);
+    }
+    drop(video);
     let mic_res = mic_rec.and_then(|r| r.stop().ok().flatten());
     let sys_res = sys_rec.and_then(|r| r.stop().ok().flatten());
+
+    if let Some(error) = write_error {
+        return Err(error);
+    }
 
     if retake_requested || frame_count == 0 {
         drop(writer);
@@ -487,6 +590,21 @@ where
 mod tests {
     use super::*;
     use cvcap::{CvcapReader, EventTarget, NormRect};
+
+    #[test]
+    fn display_fallback_depends_on_actual_session_start_and_report_only() {
+        let wgc = || ("wgc", true);
+        let diff = || ("wgc-diff", false);
+        let gdi = || ("gdi", false);
+        let dxgi = || Some("dxgi-dd");
+        assert_eq!(choose_display_source(true, wgc, || panic!("unexpected DD")), "wgc");
+        assert_eq!(choose_display_source(true, diff, dxgi), "dxgi-dd");
+        assert_eq!(choose_display_source(true, diff, || None), "wgc-diff");
+        assert_eq!(choose_display_source(true, gdi, dxgi), "dxgi-dd");
+        assert_eq!(choose_display_source(false, || panic!("unexpected WGC"), dxgi), "dxgi-dd");
+        assert_eq!(choose_display_source(false, diff, || None), "wgc-diff");
+        assert_eq!(choose_display_source(false, gdi, || None), "gdi");
+    }
 
     #[test]
     fn synthetic_cvcap_package_clusters_zooms_and_protects_password_fields() {

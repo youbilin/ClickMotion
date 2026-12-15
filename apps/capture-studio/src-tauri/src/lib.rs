@@ -5,6 +5,8 @@ mod audio_stretch;
 pub mod capture;
 pub mod capture_capabilities;
 pub mod cvcap_recorder;
+#[cfg(windows)]
+mod dxgi_capture;
 pub mod export;
 mod gpu;
 pub mod input_hook;

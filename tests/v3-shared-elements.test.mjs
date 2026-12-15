@@ -91,20 +91,40 @@ test('CDP renders a compiled code token into a statement from the two-shot cache
     props: { code: 'const bytes = encode(frame);', sharedTokens: { encode: 'encoder' } } };
   const title = { id: 'title', primitive: 'editorial-statement', durationMs: 1200,
     props: { sharedId: 'encoder', statement: 'encode' }, carryOver: { mechanism: 'token-morph' } };
-  const { timeline } = composeTimeline({ script: { segments: [scene('prior', 0, 40, 1), code, title] }, resolution: '720p' });
+  const graph = scene('prior', 0, 80, 1);
+  Object.assign(graph.props.nodes[0], { label: 'encode', sharedId: 'encoder' });
+  code.carryOver = { mechanism: 'token-morph' };
+  const { timeline } = composeTimeline({ script: { segments: [graph, code, title] }, resolution: '720p' });
   timeline.filmGrain = 0.025;
   await compileCodeSteps(timeline);
   const { page, frame, init } = await openStage(t, timeline, 'cdp');
+  await frame(1290);
+  assert.equal((await page.evaluate(inspect)).layers[0][0], 'svg');
+  await frame(1380);
+  const label = await page.evaluate(inspect);
+  assert.deepEqual(label.layers, [['SPAN', 1]]);
+  assert.ok(label.rect.height < 40, 'the 160px node ring must not stretch the code token');
+  assert.equal(await page.evaluate(() => document.querySelector('.cm-shared-overlay').textContent), 'encode');
   const png = await frame(2580);
   const mid = await page.evaluate(inspect);
   assert.equal(mid.hidden, 2);
-  assert.deepEqual(mid.layers.map(([tag]) => tag), ['SPAN', 'DIV']);
+  assert.deepEqual(mid.layers.map(([tag]) => tag), ['DIV']);
   assert.ok(mid.rect.width > 60 && mid.rect.height > 36);
   timeline.segments.shift();
   await init();
   assert.ok(png.equals(await frame(2580)));
   await frame(3000);
   assert.equal((await page.evaluate(inspect)).hidden, 0);
+});
+
+test('a moving label may enter its own node without triggering a false overlap', async () => {
+  const graph = scene('graph', 0, 110, 1);
+  graph.carryOver = { mechanism: 'token-morph' };
+  const title = { id: 'title', primitive: 'editorial-statement', durationMs: 1200,
+    props: { sharedId: 'target', statement: 'X' } };
+  const { timeline } = composeTimeline({ script: { segments: [title, graph] }, resolution: '720p' });
+  const { geometryAudit } = await auditGeometry(timeline, null, { generateContactSheet: false });
+  assert.deepEqual(geometryAudit.errors, []);
 });
 
 test('audit samples the actual transition peak and cache dependencies stop at cuts', async () => {

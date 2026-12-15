@@ -28,6 +28,8 @@ async function measureScene(atMs) {
     result.push({
       id: el.dataset.layoutId || el.textContent.slice(0, 48),
       owner: el.closest('[data-segment-id]')?.dataset.segmentId,
+      nodeLabel: el.matches('.cm-node') ? el.dataset.sharedId?.trim() : undefined,
+      bridge: el.closest('.cm-shared-overlay') ? el.dataset.sharedId : undefined,
       caption: el.matches('.caption-cue'), code: !!el.closest('.cm-code-magic-move'),
       size, x: rect.left, y: rect.top, w: rect.width, h: rect.height,
     });
@@ -63,6 +65,8 @@ export function inspectBoxes(boxes, { width, height }, segmentId, atMs) {
     for (const other of boxes.slice(i + 1)) {
       // Cross-fades between shots and moving code tokens intentionally overlap.
       if (other.caption || box.owner !== other.owner || (box.code && other.code)) continue;
+      // The incoming ring is allowed to contain its own moving label.
+      if ((box.bridge && box.bridge === other.nodeLabel) || (other.bridge && other.bridge === box.nodeLabel)) continue;
       if (intersects(box, other)) {
         errors.push({ ...issue('OVERLAP', 'Increase nodeSpacing or separate the elements.'), otherId: other.id });
       }

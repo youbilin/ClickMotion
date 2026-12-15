@@ -16,7 +16,11 @@ function uniqueElements(slot) {
   return elements;
 }
 
-function measure(el) {
+function measure(owner, labelOnly) {
+  // A node's circle can be several times taller than its label. When the
+  // counterpart is text, move the label and let the ring fade in its own shot.
+  const el = labelOnly && owner.matches('.cm-node') ? owner.querySelector('text') : owner;
+  if (!el) return null;
   const rect = el.getBoundingClientRect();
   if (!rect.width || !rect.height) return null;
   if (el.closest('.cm-code-magic-move')) {
@@ -24,12 +28,13 @@ function measure(el) {
     if (rect.left < clip.left || rect.top < clip.top || rect.right > clip.right || rect.bottom > clip.bottom) return null;
   }
   const style = getComputedStyle(el);
-  return { el, rect, box: el.getBBox?.(), opacity: Number(style.opacity), font: style.fontFamily, align: style.textAlign };
+  return { el, rect, box: el.getBBox?.(), opacity: Number(getComputedStyle(owner).opacity),
+    font: style.fontFamily, align: style.textAlign };
 }
 
 // Rebase each original into the same interpolated viewport rectangle. The two
 // isolated layers blend without inheriting blur, transforms or clipping from a shot.
-function makeLayer({ el, rect, box, opacity, font, align }, width, height, weight) {
+function makeLayer({ el, rect, box, font, align }, width, height, opacity) {
   const copy = el.cloneNode(true);
   copy.removeAttribute('data-shared-id');
   copy.style.opacity = '1';
@@ -45,7 +50,7 @@ function makeLayer({ el, rect, box, opacity, font, align }, width, height, weigh
   Object.assign(layer.style, {
     position: 'absolute', top: '0', left: '0', width: `${rect.width}px`, height: `${rect.height}px`,
     transformOrigin: '0 0', transform: `scale(${width / rect.width}, ${height / rect.height})`,
-    opacity: String(weight * opacity), mixBlendMode: 'plus-lighter', fontFamily: font, textAlign: align,
+    opacity: String(opacity), mixBlendMode: 'plus-lighter', fontFamily: font, textAlign: align,
   });
   return layer;
 }
@@ -60,14 +65,18 @@ export async function bridgeSharedElements(stage, outgoing, incoming, u) {
   // Force font discovery before reading any bounds, including on a cold direct seek.
   void stage.offsetHeight;
   await document.fonts.ready;
-  const poses = pairs.map(([id, el]) => ({ id, from: measure(sources.get(id)), to: measure(el) }));
+  const poses = pairs.map(([id, el]) => {
+    const source = sources.get(id);
+    const labelOnly = !source.matches('.cm-node') || !el.matches('.cm-node');
+    return { id, labelOnly, from: measure(source, labelOnly), to: measure(el, labelOnly) };
+  });
   const t = easeInOutCubic(u);
   const hidden = [];
   const overlay = document.createElement('div');
   overlay.className = 'cm-shared-overlay';
   overlay.dataset.segmentId = incoming.dataset.segmentId;
   overlay.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:3;';
-  for (const { id, from, to } of poses) {
+  for (const { id, labelOnly, from, to } of poses) {
     if (!from?.opacity || !to) continue;
     const between = (key) => lerp(from.rect[key], to.rect[key], t);
     const width = between('width');
@@ -79,7 +88,12 @@ export async function bridgeSharedElements(stage, outgoing, incoming, u) {
       position: 'absolute', isolation: 'isolate', width: `${width}px`, height: `${height}px`,
       transform: `translate(${between('x')}px, ${between('y')}px)`,
     });
-    item.append(makeLayer(from, width, height, 1 - t), makeLayer(to, width, height, t));
+    if (labelOnly && from.el.textContent.trim() === to.el.textContent.trim()) {
+      // Hand over the typeface at maximum velocity without double-printing glyphs.
+      item.append(makeLayer(t < 0.5 ? from : to, width, height, lerp(from.opacity, to.opacity, t)));
+    } else {
+      item.append(makeLayer(from, width, height, (1 - t) * from.opacity), makeLayer(to, width, height, t * to.opacity));
+    }
     overlay.appendChild(item);
     hidden.push(from.el, to.el);
   }

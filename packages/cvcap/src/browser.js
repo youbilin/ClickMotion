@@ -1,4 +1,5 @@
-import { CVCF_HEADER_BYTES, DEFAULT_TILE_SIZE } from './constants.js';
+import { DEFAULT_TILE_SIZE } from './constants.js';
+import { blobSource, bufferSource, httpSource } from './cvf-source.js';
 import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import { CvcapWorkerTransportError, createCvcapDecodeWorker } from './decode-worker-client.js';
@@ -22,22 +23,7 @@ function toUint8Array(input) {
   throw new Error('Expected Uint8Array or ArrayBuffer');
 }
 
-/**
- * Creates a browser/WebView2-compatible `CvcapReader` from already-loaded buffers or HTTP URLs.
- */
-export function openCvcapFromBuffers({
-  manifest: rawManifest,
-  framesIdx,
-  screenCvf,
-  cursorJsonl = '',
-  eventsJsonl = '',
-  editJson = null,
-  mediaUrls = {},
-  onSaveEdit = null,
-  cacheFrames = 64,
-  decodeInWorker = true,
-  workerFactory,
-} = {}) {
+function browserManifest(rawManifest) {
   const manifest = typeof rawManifest === 'string' ? JSON.parse(rawManifest) : rawManifest;
   const mCheck = validateManifest(manifest);
   if (!mCheck.ok) {
@@ -46,10 +32,32 @@ export function openCvcapFromBuffers({
   if (manifest.video.encoding === 'mkv-ffv1') {
     throw new Error('mkv-ffv1 packages require the Node/Rust FFmpeg reader and are not available in the browser buffer reader yet.');
   }
+  return manifest;
+}
 
+/** Synchronous entry point for callers that already own the complete CVF bytes. */
+export function openCvcapFromBuffers({ manifest, screenCvf, ...options } = {}) {
+  return createBrowserReader(browserManifest(manifest), bufferSource(toUint8Array(screenCvf)), options);
+}
+
+/** Keep a browser File/Blob open and only materialize the header and requested chunks. */
+export async function openCvcapFromBlob({ manifest, screenCvf, ...options }) {
+  return createBrowserReader(browserManifest(manifest), await blobSource(screenCvf), options);
+}
+
+function createBrowserReader(manifest, stream, {
+  framesIdx,
+  cursorJsonl = '',
+  eventsJsonl = '',
+  editJson = null,
+  mediaUrls = {},
+  onSaveEdit = null,
+  cacheFrames = 64,
+  decodeInWorker = true,
+  workerFactory,
+}) {
   const idxBytes = toUint8Array(framesIdx);
-  const cvfBytes = toUint8Array(screenCvf);
-  const header = decodeCvfHeader(cvfBytes.subarray(0, CVCF_HEADER_BYTES));
+  const header = decodeCvfHeader(stream.header);
   const codec = codecIdFromEncoding(header.encoding);
 
   const cursorSamples = parseJsonLines(typeof cursorJsonl === 'string' ? cursorJsonl : new TextDecoder().decode(cursorJsonl))
@@ -69,13 +77,7 @@ export function openCvcapFromBuffers({
     tileSize: manifest.video.tileSize || DEFAULT_TILE_SIZE,
     codec,
     cacheFrames,
-    readChunkBytes(offset, length) {
-      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) ||
-          offset < CVCF_HEADER_BYTES || length <= 0 || length > cvfBytes.length - offset) {
-        throw new RangeError(`CVF chunk range ${offset}+${length} is outside the stream.`);
-      }
-      return cvfBytes.subarray(offset, offset + length);
-    },
+    readChunkBytes: stream.readChunkBytes,
   };
   let decoder = null;
   let worker = null;
@@ -147,6 +149,7 @@ export function openCvcapFromBuffers({
       if (closed) return;
       closed = true;
       worker?.close();
+      stream.close?.();
       decoder?.close();
     },
   };
@@ -179,10 +182,10 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     return new Uint8Array(await res.arrayBuffer());
   };
 
-  const manifest = await fetchJson('manifest.json');
-  const [framesIdx, screenCvf, cursorJsonl, eventsJsonl, editText] = await Promise.all([
+  const manifest = browserManifest(await fetchJson('manifest.json'));
+  const [framesIdx, stream, cursorJsonl, eventsJsonl, editText] = await Promise.all([
     fetchBytes(manifest.tracks.framesIndex),
-    fetchBytes(manifest.tracks.screenStream),
+    httpSource(`${root}/${manifest.tracks.screenStream}`, fetchImpl),
     fetchTextOptional(manifest.tracks.cursor),
     fetchTextOptional(manifest.tracks.events),
     fetchTextOptional(manifest.tracks.edit || 'edit.json'),
@@ -194,10 +197,8 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     camera: manifest.tracks.camera ? `${root}/${manifest.tracks.camera}` : null,
   };
 
-  return openCvcapFromBuffers({
-    manifest,
+  return createBrowserReader(manifest, stream, {
     framesIdx,
-    screenCvf,
     cursorJsonl,
     eventsJsonl,
     editJson: editText ? JSON.parse(editText) : null,

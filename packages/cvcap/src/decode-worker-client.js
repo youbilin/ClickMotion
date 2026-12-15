@@ -52,8 +52,9 @@ export function createCvcapDecodeWorker({
     try {
       const bytes = await readChunkBytes(offset, length);
       if (failure) return;
-      // The input may be a view into a much larger stream, including a Node Buffer.
-      const buffer = new Uint8Array(bytes).buffer;
+      // File and HTTP reads own their exact range. Never detach a shared CVF view.
+      const buffer = bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer : new Uint8Array(bytes).buffer;
       send({ type: 'chunk', requestId, buffer }, [buffer]);
     } catch (error) {
       send({ type: 'chunk-error', requestId, error: { name: error.name, message: error.message } });

@@ -24,26 +24,33 @@
 ## 浏览器 CVF 预览的 Web Worker 解码
 
 - `openCvcapFromBuffers` 在浏览器支持模块 Worker 时，将索引和解码任务交给 `cvcap-decode.worker.js`。Worker 接收可转移的索引字节并自行解析帧记录，避免结构化克隆大量索引对象。它按恢复帧所需范围向主线程请求 CVF chunk，避免把完整 `.cvf` 文件再复制一份到 Worker。
-- 主线程只复制索引和请求的 chunk 字节。Worker 将解码后的 RGBA 帧复制为快照再转移所有权，保留原帧供 LRU 和并发请求复用。关闭 Reader 会立即终止 Worker，并取消尚未完成的请求。ClickCapture 切换或关闭素材时释放旧 Reader，返回同一份采录单时保留仍在使用的 Reader。
+- 主线程向 Worker 转移索引副本和请求的 chunk。内存流按区间复制，文件和 HTTP 读取直接转移独立缓冲区。Worker 将解码后的 RGBA 帧复制为快照再转移所有权，保留原帧供 LRU 和并发请求复用。关闭 Reader 会立即终止 Worker，并取消尚未完成的请求。ClickCapture 切换或关闭素材时释放旧 Reader，返回同一份采录单时保留仍在使用的 Reader。
 - Worker 创建、初始化、通信或运行时发生基础设施错误时，Reader 自动切换到现有主线程解码器。文件格式错误和解码错误仍正常向调用方抛出，避免被静默掩盖。
 - 无 Worker 环境继续直接使用主线程解码器。保留 `decodeInWorker: false` 显式关闭能力，便于集成回归和故障排查。
 - ClickCapture 使用 ES 模块构建 Worker，入口从约 1.8 MB 降至约 15 KB。仅 ZPNG 路径按需加载约 1.8 MB 的 Zstandard 模块。主线程回退和 Worker 各生成一份该依赖，分发体积仍有优化空间。
 - 桌面工作台保留原生预览优先级。浏览器及桌面软件回退路径使用上述 JavaScript 解码器，WebP 仍依赖浏览器原生解码。
+
+## 按需读取 CVF
+
+- ClickCapture 的本地 Rust 服务支持单区间 HTTP Range。有效请求用 `206` 返回所选区间，越界返回 `416`，普通 GET 仍返回完整内容。两条读取路径都从文件流式发送。响应向 WebView2 暴露 `Content-Range` 和 `Accept-Ranges`。
+- `openCvcapFromBaseUrl` 首次只请求 CVF 的前 16 字节。按索引跳转时，Worker 与主线程回退路径使用相同的读取逻辑，核对每次返回的区间、流总长和实际字节数。关闭 Reader 会取消未完成的 HTTP 请求。旧服务若直接返回 `200`，Reader 复用该完整响应。当前 ClickMotion 静态服务使用这条兼容路径。
+- 浏览器文件夹导入通过 `openCvcapFromBlob` 读取 File 切片。已有的 `openCvcapFromBuffers` 继续同步创建 Reader。索引、光标和事件文件仍完整读取。
+- 本次采用已有的本地 HTTP 服务实现按需读取。规格中规划的二进制 WebSocket 尚未接入。
 
 ## 自动化验证
 
 - `node --test tests/v3-cvcap-codecs.test.mjs`：5 项通过，包括强制 WASM 后端的 ZPNG 回环和 FFV1 边界值回环。
 - 跨语言包验证覆盖 Node 写、Rust 读，以及 Rust 写、Node 读。ZPNG 和 LZ4 均逐像素比对合成样本。
 - `node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml`：4 项 Rust 测试通过。
-- ClickCapture Rust 测试：30 项通过，3 项 opt-in 测试按其环境要求跳过。
+- ClickCapture Rust 测试共 32 项通过，3 项按需测试跳过。覆盖超过 4 GiB 的偏移计算以及本地 HTTP 服务的完整读取、区间和越界响应。
 - `npm run check`：通过。
-- 工作台生产构建通过，`npm test` 共 53 项通过。
-- `node --test tests/v3-cvcap-worker.test.mjs` 通过 6 项。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消与坏数据报错。Chromium 在生产构建中逐字节验证四种 CVF 编码的 Worker 首帧，并检查 Zstandard 按需加载和离开工作台后的 Worker 释放。
+- 工作台生产构建和 ClickCapture Rust 检查通过，`npm test` 共 58 项通过。
+- `node --test tests/v3-cvcap-worker.test.mjs` 通过 11 项。覆盖关键帧和增量帧恢复、并发 SKIP、逆向跳转、缓存复用、启动失败、运行中断、关闭取消、HTTP 响应校验、旧服务器回退和 Blob 切片。Chromium 在生产构建中逐字节验证四种 CVF 编码的 Worker 首帧，并检查 Zstandard 按需加载和离开工作台后的 Worker 释放。
 
-## Worker 阶段待验证
+## 浏览器联调与验收范围
 
+- Chromium 连接本地 Rust 服务，直接跳转至 3840×2160 合成 QOI 样本的 366 ms 静止帧。三次 `206` 响应分别读取文件头、最近的关键帧及一帧增量，共 134,109 字节，完整 CVF 为 267,921 字节。恢复后的 RGBA 与原始帧 SHA-256 一致。
 - 需要在实际 WebView2 中以真实 4K 包测量 seek 延迟、主线程长任务和内存占用。Chromium 小样本回归只验证功能。
-- `openCvcapFromBaseUrl` 当前仍先把 `screen.cvf` 完整下载到主线程内存，再按需把单个 chunk 传给 Worker。HTTP Range / WebSocket 按 seek 拉取还未实现。
 
 ## 尚未验收的指标与剩余工作
 

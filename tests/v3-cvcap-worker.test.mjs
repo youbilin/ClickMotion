@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { launchBrowser } from '../apps/motion-engine/src/render/browser.mjs';
 import { startStageHost } from '../apps/motion-engine/src/render/stage-host.mjs';
-import { CvcapWriter, openCvcapFromBuffers } from '../packages/cvcap/index.js';
+import {
+  CvcapWriter, decodeIndexRecords, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers,
+} from '../packages/cvcap/index.js';
 import { installCvcapDecodeWorker } from '../packages/cvcap/src/cvcap-decode.worker.js';
 
 class InlineDecodeWorker {
@@ -181,6 +183,133 @@ test('V3 damaged chunks report a decode error and leave the worker available', a
   await assert.rejects(reader.getFrameAt(333), /outside the stream/);
   assert.equal(worker.terminated, false);
   assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
+  await reader.close();
+});
+
+function packageFetch({ manifest, framesIdx }, streamResponse) {
+  return async (url, options) => {
+    if (url.endsWith('/manifest.json')) return new Response(manifest);
+    if (url.endsWith('/frames.idx')) return new Response(framesIdx);
+    if (url.endsWith('/screen.cvf')) return streamResponse(options);
+    return new Response('', { status: 404 });
+  };
+}
+
+test('V3 HTTP seeks read only the header and indexed keyframe/delta, including after worker fallback', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const { screenCvf, framesIdx } = fixture.options;
+  const entries = decodeIndexRecords(framesIdx);
+  const ranges = entries.map(({ offset, length }) => `bytes=${offset}-${offset + length - 1}`);
+  for (const crashOnFrame of [false, true]) {
+    const requests = [];
+    const reader = await openCvcapFromBaseUrl('http://localhost/pkg/demo', {
+      workerFactory: () => new InlineDecodeWorker({ crashOnFrame }),
+      fetch: packageFetch(fixture.options, ({ headers }) => {
+        requests.push(headers.Range);
+        const [start, end] = headers.Range.slice(6).split('-').map(Number);
+        return new Response(screenCvf.subarray(start, end + 1), {
+          status: 206,
+          headers: { 'Content-Range': `bytes ${start}-${end}/${screenCvf.length}` },
+        });
+      }),
+    });
+    assert.deepEqual(requests, ['bytes=0-15']);
+    assert.deepEqual((await reader.getFrameAt(366)).data, fixture.expected);
+    await reader.getFrameAt(333);
+    assert.deepEqual(requests, ['bytes=0-15', ranges[2], ranges[3]]);
+    await reader.close();
+  }
+});
+
+test('V3 readers reuse an initial full 200 response and never rerequest the stream', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  let reads = 0;
+  const reader = await openCvcapFromBaseUrl('http://localhost/pkg/demo', {
+    fetch: packageFetch(fixture.options, () => {
+      reads++;
+      return new Response(fixture.options.screenCvf);
+    }),
+    workerFactory: () => new InlineDecodeWorker(),
+  });
+  assert.deepEqual((await reader.getFrameAt(333)).data, fixture.expected);
+  assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
+  assert.equal(reads, 1);
+  await reader.close();
+});
+
+test('V3 readers reject misaligned ranges, changed stream sizes, and truncated responses', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const { screenCvf } = fixture.options;
+  const size = screenCvf.length;
+  const entry = decodeIndexRecords(fixture.options.framesIdx)[0];
+  const end = entry.offset + entry.length - 1;
+  for (const [range, reason] of [
+    [`bytes 15-${end}/${size}`, /Content-Range/],
+    [`bytes 16-${end}/${size + 1}`, /Content-Range/],
+    [`bytes 16-${end}/${size}`, /CVF chunk size mismatch/],
+  ]) {
+    const reader = await openCvcapFromBaseUrl('http://localhost/pkg/demo', {
+      fetch: packageFetch(fixture.options, ({ headers }) => {
+        const header = headers.Range === 'bytes=0-15';
+        return new Response(header ? screenCvf.subarray(0, 16) : screenCvf.subarray(16, end), {
+          status: 206, headers: { 'Content-Range': header ? `bytes 0-15/${size}` : range },
+        });
+      }),
+      decodeInWorker: false,
+    });
+    await assert.rejects(reader.getFrameAt(0), reason);
+    await reader.close();
+  }
+});
+
+test('V3 closing a reader aborts the outstanding HTTP chunk request', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const { screenCvf } = fixture.options;
+  let notifyRead;
+  const started = new Promise((resolve) => { notifyRead = resolve; });
+  const reader = await openCvcapFromBaseUrl('http://localhost/pkg/demo', {
+    workerFactory: () => new InlineDecodeWorker(),
+    fetch: packageFetch(fixture.options, ({ headers, signal }) => {
+      if (headers.Range === 'bytes=0-15') {
+        return new Response(screenCvf.subarray(0, 16), {
+          status: 206, headers: { 'Content-Range': `bytes 0-15/${screenCvf.length}` },
+        });
+      }
+      notifyRead(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    }),
+  });
+  const seek = reader.getFrameAt(0);
+  const signal = await started;
+  await reader.close();
+  assert.equal(signal.aborted, true);
+  await assert.rejects(seek, /closed/);
+});
+
+test('V3 folder imports slice a Blob without reading the complete CVF', async (t) => {
+  const fixture = await makePackage();
+  t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
+  const reads = [];
+  const blob = new Blob([fixture.options.screenCvf]);
+  const reader = await openCvcapFromBlob({
+    ...fixture.options,
+    screenCvf: {
+      size: blob.size,
+      slice(start, end) {
+        reads.push([start, end]);
+        return blob.slice(start, end);
+      },
+    },
+    workerFactory: () => new InlineDecodeWorker(),
+  });
+  assert.deepEqual(reads, [[0, 16]]);
+  assert.deepEqual((await reader.getFrameAt(333)).data, fixture.expected);
+  const needed = decodeIndexRecords(fixture.options.framesIdx).slice(2, 4);
+  assert.deepEqual(reads.slice(1), needed.map(({ offset, length }) => [offset, offset + length]));
   await reader.close();
 });
 

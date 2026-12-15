@@ -11,6 +11,7 @@ import {
   FRAME_DELTA_TILES,
   FRAME_KEYFRAME,
   openCvcapFromBaseUrl,
+  openCvcapFromBlob,
   openCvcapFromBuffers,
   validateShotlist,
 } from '@clickvideo/cvcap';
@@ -154,10 +155,10 @@ export async function openCvcapFromFileList(files: FileList): Promise<OpenedPack
   const eventsFile = manifest.tracks.events ? byRel.get(manifest.tracks.events) : null;
   const editFile = manifest.tracks.edit ? byRel.get(manifest.tracks.edit) : null;
 
-  const reader = openCvcapFromBuffers({
+  const reader = await openCvcapFromBlob({
     manifest,
     framesIdx: new Uint8Array(await idxFile.arrayBuffer()),
-    screenCvf: new Uint8Array(await cvfFile.arrayBuffer()),
+    screenCvf: cvfFile,
     cursorJsonl: cursorFile ? await cursorFile.text() : '',
     eventsJsonl: eventsFile ? await eventsFile.text() : '',
     editJson: editFile ? await editFile.text() : null,

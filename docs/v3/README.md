@@ -14,7 +14,7 @@
 | [CLICKCAPTURE_V3_SPEC.md](./CLICKCAPTURE_V3_SPEC.md) | 桌面端 / Rust / Tauri / 图形音频开发者 | `export.rs` 音画同步修复、`wgpu` + `glyphon` + `D3D11` GPU 合成、二阶弹簧与防晕眩聚类、`sherpa-onnx` 离线 ASR、跨端 `CaptureBackend` |
 | [CLICKMOTION_V3_SPEC.md](./CLICKMOTION_V3_SPEC.md) | AI 编排 / 渲染引擎 / MCP / 音频开发者 | 物理核并发 + 片段哈希缓存 + CDP `beginFrame` `FrameDriver`、ELK 超图布局 + DOM AABB 门禁、7 原语与 `@shikijs/magic-move`、TTS/对齐与 LUFS 母带 |
 | [DELIVERY_TESTING_AND_COMPLIANCE.md](./DELIVERY_TESTING_AND_COMPLIANCE.md) | 构建发布 / QA / 法务合规工程师 | 许可证边界、`serversideup/ffmpeg-lgpl-builds` 侧载与 `libopenh264` / Media Foundation、SignPath → Azure Artifact Signing、V3 回归测试矩阵与渐进回滚 |
-| [CVCap M2 开发与验证记录](./CVCAP_M2_PROGRESS.md) | 协议层 / Rust / Node / Browser | ZPNG、LZ4、FFV1、DirtyRegions、浏览器解码 Worker 阶段进展与验收缺口 |
+| [CVCap M2 开发与验证记录](./CVCAP_M2_PROGRESS.md) | 协议层 / Rust / Node / Browser | ZPNG、LZ4、FFV1、DirtyRegions、浏览器 Worker 解码、按需读取与验收缺口 |
 
 ---
 

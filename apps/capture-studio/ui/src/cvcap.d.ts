@@ -20,10 +20,9 @@ declare module '@clickvideo/cvcap' {
   export function validateShotlist(json: unknown): { ok: boolean; errors: string[] };
   export function clusterEventsToZooms(events: any[], durationMs: number, opts?: Record<string, any>): any[];
 
-  export function openCvcapFromBuffers(opts: {
+  interface ReaderOptions {
     manifest: any;
     framesIdx: Uint8Array;
-    screenCvf: Uint8Array;
     cursorJsonl?: string;
     eventsJsonl?: string;
     editJson?: any;
@@ -32,7 +31,9 @@ declare module '@clickvideo/cvcap' {
     cacheFrames?: number;
     decodeInWorker?: boolean;
     workerFactory?: (() => Worker | null) | null;
-  }): any;
+  }
 
+  export function openCvcapFromBuffers(opts: ReaderOptions & { screenCvf: Uint8Array }): any;
+  export function openCvcapFromBlob(opts: ReaderOptions & { screenCvf: Blob }): Promise<any>;
   export function openCvcapFromBaseUrl(baseUrl: string, options?: Record<string, any>): Promise<any>;
 }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,10 +16,7 @@ impl AssetServer {
     pub fn start() -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| format!("Failed to bind local cvcap asset server: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .port();
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let packages: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
         let map_clone = Arc::clone(&packages);
 
@@ -77,6 +74,10 @@ fn handle_connection(
     let method = parts.next().unwrap_or("GET");
     let raw_path = parts.next().unwrap_or("/");
     let clean_path = raw_path.split('?').next().unwrap_or("/");
+    let range = lines.clone().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("range").then(|| value.trim())
+    });
     let content_length = lines
         .find_map(|line| {
             let (k, v) = line.split_once(':')?;
@@ -140,9 +141,68 @@ fn handle_connection(
         write_response(&mut stream, 404, "text/plain", b"File not found")?;
         return Ok(());
     }
-    let bytes = fs::read(&target).map_err(|e| e.to_string())?;
-    let mime = mime_for_path(&target);
-    write_response(&mut stream, 200, mime, &bytes)?;
+    stream_file(&mut stream, &target, range).map_err(|e| e.to_string())
+}
+
+// A single byte range, inclusive at both ends. CVF offsets can exceed 4 GiB.
+fn byte_range(value: &str, size: u64) -> Option<(u64, u64)> {
+    let last = size.checked_sub(1)?;
+    let (start, end) = value.split_once('-')?;
+    let number = |s: &str| {
+        if s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse::<u64>().ok()
+        } else {
+            None
+        }
+    };
+    if start.is_empty() {
+        let suffix = number(end)?;
+        return (suffix > 0).then_some((size.saturating_sub(suffix), last));
+    }
+    let start = number(start)?;
+    let end = if end.is_empty() {
+        last
+    } else {
+        number(end)?.min(last)
+    };
+    (start <= end).then_some((start, end))
+}
+
+fn stream_file(stream: &mut TcpStream, path: &Path, range: Option<&str>) -> io::Result<()> {
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mime = mime_for_path(path);
+    // Ignore unknown range units and multipart requests, serving the usual full response.
+    let single = range
+        .and_then(|v| v.split_once('='))
+        .and_then(|(unit, value)| {
+            (unit.eq_ignore_ascii_case("bytes") && !value.contains(',')).then_some(value)
+        });
+    let length = if let Some(value) = single {
+        let Some((start, end)) = byte_range(value, size) else {
+            return write_head(
+                stream,
+                416,
+                mime,
+                0,
+                &format!("Content-Range: bytes */{size}\r\n"),
+            );
+        };
+        let length = end - start + 1;
+        file.seek(SeekFrom::Start(start))?;
+        write_head(
+            stream,
+            206,
+            mime,
+            length,
+            &format!("Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{size}\r\n"),
+        )?;
+        length
+    } else {
+        write_head(stream, 200, mime, size, "Accept-Ranges: bytes\r\n")?;
+        size
+    };
+    io::copy(&mut file.take(length), stream)?;
     Ok(())
 }
 
@@ -161,20 +221,88 @@ fn write_response(
     content_type: &str,
     body: &[u8],
 ) -> Result<(), String> {
+    write_head(stream, status, content_type, body.len() as u64, "")
+        .and_then(|_| stream.write_all(body))
+        .map_err(|e| e.to_string())
+}
+
+fn write_head(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    length: u64,
+    extra: &str,
+) -> io::Result<()> {
     let status_text = match status {
         200 => "OK",
         204 => "No Content",
+        206 => "Partial Content",
         403 => "Forbidden",
         404 => "Not Found",
+        416 => "Range Not Satisfiable",
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {status_text}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {status_text}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, PUT, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type, Range\r\n\
+         Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n\
+         {extra}Content-Type: {content_type}\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n"
     );
-    stream.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    if !body.is_empty() {
-        stream.write_all(body).map_err(|e| e.to_string())?;
+    stream.write_all(head.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_include_last_byte_and_support_large_offsets() {
+        assert_eq!(byte_range("5-", 10), Some((5, 9)));
+        assert_eq!(byte_range("9-15", 10), Some((9, 9)));
+        assert_eq!(byte_range("-4", 10), Some((6, 9)));
+        assert_eq!(byte_range("-100", 10), Some((0, 9)));
+        assert_eq!(
+            byte_range("4294967296-", 4294967300),
+            Some((4294967296, 4294967299))
+        );
+        assert_eq!(byte_range("0-", 0), None);
+        for value in ["10-", "8-7", "-", "-0", "xyz", "1--1", "+1-2"] {
+            assert_eq!(byte_range(value, 10), None, "{value}");
+        }
     }
-    Ok(())
+
+    #[test]
+    fn asset_http_serves_exact_ranges_and_full_get() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("screen.cvf"), b"0123456789").unwrap();
+        let server = AssetServer::start().unwrap();
+        server.register_package("demo", dir.path().to_owned());
+        let get = |header: &str| {
+            let mut conn = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+            write!(
+                conn,
+                "GET /pkg/demo/screen.cvf HTTP/1.1\r\nHost: localhost\r\n{header}\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            conn.read_to_string(&mut response).unwrap();
+            response
+        };
+        let partial = get("rAnGe: bytes=2-4\r\n");
+        assert!(partial.starts_with("HTTP/1.1 206 "));
+        assert!(partial.contains("Access-Control-Expose-Headers: Accept-Ranges, Content-Range\r\n"));
+        assert!(partial.contains("Content-Range: bytes 2-4/10\r\n"));
+        assert!(partial.contains("Content-Length: 3\r\n"));
+        assert!(partial.ends_with("\r\n\r\n234"));
+        let full = get("");
+        assert!(full.starts_with("HTTP/1.1 200 "));
+        assert!(full.ends_with("\r\n\r\n0123456789"));
+        let invalid = get("Range: bytes=10-\r\n");
+        assert!(invalid.starts_with("HTTP/1.1 416 "));
+        assert!(invalid.contains("Content-Range: bytes */10\r\n"));
+        assert!(invalid.ends_with("\r\n\r\n"));
+    }
 }

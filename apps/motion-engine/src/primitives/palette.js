@@ -48,6 +48,16 @@ export function resolvePalette(idOrObj) {
   return MOTION_PALETTES[idOrObj] || MOTION_PALETTES['obsidian-amber'];
 }
 
+export function isLightBg(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 155;
+}
+
 export function easeInOutCubic(t) {
   const c = Math.max(0, Math.min(1, t));
   return c < 0.5 ? 4 * c * c * c : 1 - ((-2 * c + 2) ** 3) / 2;

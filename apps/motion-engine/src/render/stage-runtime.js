@@ -6,8 +6,9 @@ import { mount as mountTerminalTrace } from '../primitives/terminal-trace.js';
 import { mount as mountEditorialStatement } from '../primitives/editorial-statement.js';
 import { mount as mountBenchmark } from '../primitives/benchmark-motion.js';
 import { mount as mountSequence } from '../primitives/sequence-lane.js';
-import { easeInOutCubic, resolvePalette } from '../primitives/palette.js';
+import { easeInOutCubic, isLightBg, resolvePalette } from '../primitives/palette.js';
 import { bridgeSharedElements, transitionDuration } from './carry-over.js';
+import { grainOpacity, makeGrainTexture, mountGrain, usesGrain } from './film-grain.js';
 
 const PRIMITIVE_MOUNTS = {
   'cvcap-stage': mountCvcapStage,
@@ -18,16 +19,6 @@ const PRIMITIVE_MOUNTS = {
   'benchmark-motion': mountBenchmark,
   'sequence-lane': mountSequence,
 };
-
-function isLightBg(hex) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
-  if (!m) return false;
-  const n = parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return (0.299 * r + 0.587 * g + 0.114 * b) > 155;
-}
 
 function applyCarryOverTransform(el, mechanism, u, isIncoming, width) {
   const ease = easeInOutCubic(u);
@@ -87,6 +78,8 @@ class StageController {
     }
 
     this.stageEl.style.background = palette.bg;
+    const opacity = grainOpacity(timeline.filmGrain);
+    let tile;
     for (const seg of timeline.segments || []) {
       const mountFn = PRIMITIVE_MOUNTS[seg.primitive];
       if (!mountFn) {
@@ -104,7 +97,12 @@ class StageController {
         height,
         palette: seg.palette || timeline.palette,
       });
-      this.mounted.set(seg.id, { seg, slot, instance });
+      let grain;
+      if (opacity && usesGrain(seg, palette)) {
+        tile ??= await makeGrainTexture(opacity);
+        grain = mountGrain(slot.firstElementChild, tile, opacity, timeline.fps || 60);
+      }
+      this.mounted.set(seg.id, { seg, slot, instance, grain });
     }
     await this.seek(0);
   }
@@ -184,6 +182,7 @@ class StageController {
         display: 'block', zIndex: i === activeIdx ? '2' : '1', opacity: '1', transform: 'none',
       });
       const localMs = Math.max(0, Math.min(seg.durationMs, tMs - seg.startMs));
+      entry.grain?.(localMs);
       await entry.instance.render(localMs, localMs / Math.max(1, seg.durationMs), {
         width, height, resolvedCues: seg.resolvedCues || [], globalTimeMs: tMs,
       });

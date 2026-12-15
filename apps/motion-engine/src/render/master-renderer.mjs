@@ -9,6 +9,7 @@ import { resolveEncoder } from './hw-encoder.mjs';
 import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
 import { validateDataScene } from '../primitives/data-stage.js';
+import { grainOpacity } from './film-grain.js';
 
 export function resolveCanvasDimensions(aspectRatio = '16:9', resolution = '1080p') {
   const res = String(resolution || '1080p').toLowerCase();
@@ -36,6 +37,7 @@ export function composeTimeline({
   webCaptures = {},
   voiceResult = null,
   palette = 'obsidian-amber',
+  filmGrain = 0,
   aspectRatio = null,
   resolution = '1080p',
   fps = 60,
@@ -108,6 +110,7 @@ export function composeTimeline({
     projectId: sourceScript.projectId || 'proj_motion',
     title: sourceScript.title || 'ClickMotion Video',
     palette,
+    filmGrain: grainOpacity(filmGrain),
     aspectRatio: ratio,
     resolution,
     width,

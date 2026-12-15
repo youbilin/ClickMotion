@@ -6,6 +6,7 @@ import path from 'node:path';
 import { MOTION_ENGINE_ROOT } from './stage-host.mjs';
 import { isGpuRenderEnabled } from './browser.mjs';
 import { transitionDuration } from './carry-over.js';
+import { grainOpacity, usesGrain } from './film-grain.js';
 
 let physicalCores;
 export function physicalCpuCount() {
@@ -53,7 +54,7 @@ export async function fileHash(file, signal) {
 
 function runtimeHash() {
   const files = ['package-lock.json', 'src/render/stage-runtime.js', 'src/render/stage-runtime.html',
-    'src/render/frame-driver.mjs', 'src/render/browser.mjs', 'src/render/carry-over.js'];
+    'src/render/frame-driver.mjs', 'src/render/browser.mjs', 'src/render/carry-over.js', 'src/render/film-grain.js'];
   for (const dir of ['src/primitives', 'src/captions']) {
     for (const name of fs.readdirSync(path.join(MOTION_ENGINE_ROOT, dir)).sort()) {
       if (/\.(js|css)$/.test(name)) files.push(path.join(dir, name));
@@ -97,12 +98,14 @@ export async function planSegments(timeline, dir, params, signal) {
   }
 
   const jobs = [];
+  const opacity = grainOpacity(timeline.filmGrain);
   for (const range of frameRanges(timeline)) {
     signal?.throwIfAborted();
     const { index, segment, start, end } = range;
     const { startMs, endMs, resolvedCues, ...spec } = segment;
     if (resolvedCues) spec.resolvedCues = resolvedCues.map(({ absoluteAtMs, ...cue }) => cue);
     const prev = transitionDuration(segment) > 0 && timeline.segments[index - 1];
+    const filmGrain = usesGrain(segment, palette) || (prev && usesGrain(prev, palette)) ? opacity : 0;
     // The incoming transition also draws the preceding shot's final pose.
     const previous = prev ? { primitive: prev.primitive, props: prev.props, durationMs: prev.durationMs,
       palette: prev.palette, media: await media(prev.props) } : null;
@@ -112,7 +115,7 @@ export async function planSegments(timeline, dir, params, signal) {
     const voices = (timeline.voiceovers || []).filter((v) => v.segmentId === segment.id ||
       (!v.segmentId && v.startMs >= startMs && v.startMs < endMs));
     const key = sha(JSON.stringify({
-      shared, spec, previous, captions, media: await media(segment.props),
+      shared, spec, previous, filmGrain, captions, media: await media(segment.props),
       voice: await Promise.all(voices.map((v) => digest(v.wavPath))),
       frames: end - start, phase: start * 1000 - startMs * fps,
     }));

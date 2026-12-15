@@ -15,7 +15,7 @@
 | [CLICKMOTION_V3_SPEC.md](./CLICKMOTION_V3_SPEC.md) | AI 编排 / 渲染引擎 / MCP / 音频开发者 | 物理核并发 + 片段哈希缓存 + CDP `beginFrame` `FrameDriver`、ELK 超图布局 + DOM AABB 门禁、7 原语与 `@shikijs/magic-move`、TTS/对齐与 LUFS 母带 |
 | [DELIVERY_TESTING_AND_COMPLIANCE.md](./DELIVERY_TESTING_AND_COMPLIANCE.md) | 构建发布 / QA / 法务合规工程师 | 许可证边界、`serversideup/ffmpeg-lgpl-builds` 侧载与 `libopenh264` / Media Foundation、SignPath → Azure Artifact Signing、V3 回归测试矩阵与渐进回滚 |
 | [CVCap M2 开发与验证记录](./CVCAP_M2_PROGRESS.md) | 协议层 / Rust / Node / Browser | ZPNG、LZ4、QOI 与 WebP-m1 实测，FFV1 逐帧验证，WGC 与 DXGI 移动矩形，浏览器 Worker 和 WebSocket 按需读取 |
-| [ClickMotion M2 开发与验证记录](./CLICKMOTION_M2_PROGRESS.md) | 渲染引擎 / QA | 跨镜共享元素 FLIP、百炼、自部署 Qwen、通用配音网关、Paraformer 与 WhisperX 本地对齐，CDP 取帧、帧序复现、驱动回退与分镜缓存隔离 |
+| [ClickMotion M2 开发与验证记录](./CLICKMOTION_M2_PROGRESS.md) | 渲染引擎 / QA | 暗色颗粒与光晕、跨镜共享元素 FLIP、百炼、自部署 Qwen、通用配音网关、Paraformer 与 WhisperX 本地对齐，CDP 取帧、帧序复现、驱动回退与分镜缓存隔离 |
 
 ---
 

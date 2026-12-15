@@ -92,6 +92,7 @@ test('CDP renders a compiled code token into a statement from the two-shot cache
   const title = { id: 'title', primitive: 'editorial-statement', durationMs: 1200,
     props: { sharedId: 'encoder', statement: 'encode' }, carryOver: { mechanism: 'token-morph' } };
   const { timeline } = composeTimeline({ script: { segments: [scene('prior', 0, 40, 1), code, title] }, resolution: '720p' });
+  timeline.filmGrain = 0.025;
   await compileCodeSteps(timeline);
   const { page, frame, init } = await openStage(t, timeline, 'cdp');
   const png = await frame(2580);

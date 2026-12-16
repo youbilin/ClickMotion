@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "capture_pick_shotlist_file",
     "capture_pick_cvcap_dir",
     "capture_approve_shot",
+    "capture_revert_shot",
     "capture_reject_shot",
     "capture_list_recent",
     "capture_open_package",

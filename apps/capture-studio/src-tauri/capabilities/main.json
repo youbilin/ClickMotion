@@ -29,6 +29,7 @@
     "allow-capture-pick-shotlist-file",
     "allow-capture-pick-cvcap-dir",
     "allow-capture-approve-shot",
+    "allow-capture-revert-shot",
     "allow-capture-reject-shot",
     "allow-capture-list-recent",
     "allow-capture-open-package",

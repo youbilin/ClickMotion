@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use session::{CaptureTarget, PendingCaptureOptions, RecordingController};
 use shotlist::{
     approve_shot_recording, copy_dir_recursive, load_shotlist_file, parse_shotlist_from_args,
+    revert_shot_recording,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -370,6 +371,14 @@ fn capture_approve_shot(
         &shot_id,
         &PathBuf::from(package_dir),
     ) {
+        Ok(updated) => json!({ "ok": true, "loaded": updated }),
+        Err(e) => json!({ "ok": false, "message": e }),
+    }
+}
+
+#[tauri::command]
+fn capture_revert_shot(shotlist_path: String, shot_id: String) -> Value {
+    match revert_shot_recording(&PathBuf::from(shotlist_path), &shot_id) {
         Ok(updated) => json!({ "ok": true, "loaded": updated }),
         Err(e) => json!({ "ok": false, "message": e }),
     }
@@ -866,6 +875,7 @@ pub fn run() {
             capture_pick_shotlist_file,
             capture_pick_cvcap_dir,
             capture_approve_shot,
+            capture_revert_shot,
             capture_reject_shot,
             capture_list_recent,
             capture_open_package,

@@ -80,9 +80,46 @@ export function evaluatePrivacyDeliveryGate({
   };
 }
 
+function findSegmentIndex(segments, shotId) {
+  return segments.findIndex(
+    (s) => s.shotId === shotId || s.props?.shotId === shotId || s.id === shotId,
+  );
+}
+
+function recomputeComposedSegments(segments, { shiftedFromMs, deltaMs, captions = [], voiceovers = [] }) {
+  let cursorMs = 0;
+  const derivedSegments = segments.map((seg) => {
+    const startMs = cursorMs;
+    const durationMs = Math.max(0, Math.round(Number(seg.durationMs) || 0));
+    const endMs = startMs + durationMs;
+    cursorMs = endMs;
+    return { ...seg, startMs, durationMs, endMs };
+  });
+
+  const shiftCue = (item) => {
+    if (!item || typeof item !== 'object') return item;
+    const start = Number(item.startMs);
+    if (!Number.isFinite(start) || start < shiftedFromMs) return { ...item };
+    const end = Number(item.endMs);
+    return {
+      ...item,
+      startMs: Math.max(0, start + deltaMs),
+      ...(Number.isFinite(end) ? { endMs: Math.max(0, end + deltaMs) } : {}),
+    };
+  };
+
+  return {
+    totalDurationMs: cursorMs,
+    segments: derivedSegments,
+    captions: Array.isArray(captions) ? captions.map(shiftCue) : captions,
+    voiceovers: Array.isArray(voiceovers) ? voiceovers.map(shiftCue) : voiceovers,
+  };
+}
+
 /**
  * Apply a new shot take to a Motion timeline revision atomically,
  * shifting downstream shots while preserving relative manual edits.
+ * Supports both `timeline.shots` and composed `clickmotion.timeline/1` (`timeline.segments`).
  */
 export function applyShotTakeSwap(
   timeline,
@@ -91,16 +128,18 @@ export function applyShotTakeSwap(
     takeId,
     effectiveDurationMs,
     assetDigest,
+    cvcapPath = null,
     baseRevision,
     deliveryTier = 'local-author',
     privacyAudit = {},
   },
 ) {
-  if (baseRevision !== timeline.revision) {
+  const currentRevision = Number(timeline.revision) || 1;
+  if (baseRevision !== currentRevision) {
     return {
       ok: false,
       error: 'REVISION_CONFLICT',
-      currentRevision: timeline.revision,
+      currentRevision,
     };
   }
 
@@ -114,7 +153,60 @@ export function applyShotTakeSwap(
     };
   }
 
-  const idx = timeline.shots.findIndex((s) => s.shotId === shotId);
+  if (Array.isArray(timeline.segments) && !Array.isArray(timeline.shots)) {
+    const idx = findSegmentIndex(timeline.segments, shotId);
+    if (idx < 0) {
+      return { ok: false, error: 'SHOT_NOT_FOUND', shotId };
+    }
+    const target = timeline.segments[idx];
+    const oldEndMs = Number(target.endMs) || ((Number(target.startMs) || 0) + (Number(target.durationMs) || 0));
+    const nextDurationMs = Math.max(0, Math.round(effectiveDurationMs));
+    const deltaMs = nextDurationMs - (Number(target.durationMs) || 0);
+    const prevCvcapPath = timeline.cvcapMounts?.[target.id] ?? null;
+
+    const nextSegments = timeline.segments.map((s, i) => {
+      if (i !== idx) return { ...s };
+      const prevSnapshot = {
+        takeId: s.activeTakeId || null,
+        durationMs: s.durationMs,
+        assetDigest: s.assetDigest || null,
+        cvcapPath: prevCvcapPath,
+      };
+      return {
+        ...s,
+        activeTakeId: takeId,
+        durationMs: nextDurationMs,
+        assetDigest,
+        takeHistory: [...(s.takeHistory || []), prevSnapshot],
+      };
+    });
+
+    const derived = recomputeComposedSegments(nextSegments, {
+      shiftedFromMs: oldEndMs,
+      deltaMs,
+      captions: timeline.captions,
+      voiceovers: timeline.voiceovers,
+    });
+    const nextCvcapMounts = { ...(timeline.cvcapMounts || {}) };
+    if (cvcapPath) {
+      nextCvcapMounts[target.id] = cvcapPath;
+    }
+
+    return {
+      ok: true,
+      timeline: {
+        ...timeline,
+        revision: currentRevision + 1,
+        totalDurationMs: derived.totalDurationMs,
+        segments: derived.segments,
+        captions: derived.captions,
+        voiceovers: derived.voiceovers,
+        cvcapMounts: nextCvcapMounts,
+      },
+    };
+  }
+
+  const idx = (timeline.shots || []).findIndex((s) => s.shotId === shotId);
   if (idx < 0) {
     return { ok: false, error: 'SHOT_NOT_FOUND', shotId };
   }
@@ -140,7 +232,7 @@ export function applyShotTakeSwap(
     ok: true,
     timeline: {
       ...timeline,
-      revision: timeline.revision + 1,
+      revision: currentRevision + 1,
       totalDurationMs: derived.totalDurationMs,
       shots: derived.shots,
     },
@@ -151,7 +243,58 @@ export function applyShotTakeSwap(
  * Revert the most recent take swap for `shotId`, restoring previous duration and global offsets.
  */
 export function revertShotTakeSwap(timeline, { shotId }) {
-  const idx = timeline.shots.findIndex((s) => s.shotId === shotId);
+  const currentRevision = Number(timeline.revision) || 1;
+  if (Array.isArray(timeline.segments) && !Array.isArray(timeline.shots)) {
+    const idx = findSegmentIndex(timeline.segments, shotId);
+    if (idx < 0) {
+      return { ok: false, error: 'SHOT_NOT_FOUND', shotId };
+    }
+    const target = timeline.segments[idx];
+    const history = target.takeHistory || [];
+    if (history.length === 0) {
+      return { ok: false, error: 'NO_TAKE_HISTORY', shotId };
+    }
+    const prev = history[history.length - 1];
+    const oldEndMs = Number(target.endMs) || ((Number(target.startMs) || 0) + (Number(target.durationMs) || 0));
+    const deltaMs = (Number(prev.durationMs) || 0) - (Number(target.durationMs) || 0);
+
+    const nextSegments = timeline.segments.map((s, i) => {
+      if (i !== idx) return { ...s };
+      return {
+        ...s,
+        activeTakeId: prev.takeId,
+        durationMs: prev.durationMs,
+        assetDigest: prev.assetDigest,
+        takeHistory: history.slice(0, -1),
+      };
+    });
+
+    const derived = recomputeComposedSegments(nextSegments, {
+      shiftedFromMs: oldEndMs,
+      deltaMs,
+      captions: timeline.captions,
+      voiceovers: timeline.voiceovers,
+    });
+    const nextCvcapMounts = { ...(timeline.cvcapMounts || {}) };
+    if (prev.cvcapPath) {
+      nextCvcapMounts[target.id] = prev.cvcapPath;
+    }
+
+    return {
+      ok: true,
+      timeline: {
+        ...timeline,
+        revision: currentRevision + 1,
+        totalDurationMs: derived.totalDurationMs,
+        segments: derived.segments,
+        captions: derived.captions,
+        voiceovers: derived.voiceovers,
+        cvcapMounts: nextCvcapMounts,
+      },
+    };
+  }
+
+  const idx = (timeline.shots || []).findIndex((s) => s.shotId === shotId);
   if (idx < 0) {
     return { ok: false, error: 'SHOT_NOT_FOUND', shotId };
   }
@@ -176,7 +319,7 @@ export function revertShotTakeSwap(timeline, { shotId }) {
     ok: true,
     timeline: {
       ...timeline,
-      revision: timeline.revision + 1,
+      revision: currentRevision + 1,
       totalDurationMs: derived.totalDurationMs,
       shots: derived.shots,
     },

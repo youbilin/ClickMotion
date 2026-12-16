@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
 /**
  * V4-7 Optional Capability & Plugin Registry (E4–E7).
  * Manages local/remote optional capabilities without forcing model downloads
@@ -33,8 +36,38 @@ export function validateCapabilityManifest(manifest) {
   return { ok: errors.length === 0, errors };
 }
 
-export function createCapabilityRegistry() {
+export function createCapabilityRegistry({ storePath = null } = {}) {
   const installed = new Map(); // id -> { manifest, enabled, previousManifest }
+
+  if (storePath && existsSync(storePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(storePath, 'utf8'));
+      const entries = Array.isArray(parsed?.installed) ? parsed.installed : [];
+      for (const entry of entries) {
+        if (entry?.manifest?.id) {
+          installed.set(entry.manifest.id, {
+            manifest: entry.manifest,
+            enabled: entry.enabled !== false,
+            previousManifest: entry.previousManifest || null,
+          });
+        }
+      }
+    } catch {
+      // Ignore corrupt store and start clean; next mutation rewrites atomically.
+    }
+  }
+
+  function persist() {
+    if (!storePath) return;
+    mkdirSync(dirname(storePath), { recursive: true });
+    const payload = {
+      schema: 'clickmotion.capability-registry/1',
+      installed: Array.from(installed.values()),
+    };
+    const tmpPath = `${storePath}.tmp-${process.pid}-${Date.now()}`;
+    writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+    renameSync(tmpPath, storePath);
+  }
 
   function installOrUpgrade(manifest, { expectedSha256 = null, selfCheck = () => true, consentNetworkExpansion = false } = {}) {
     const check = validateCapabilityManifest(manifest);
@@ -78,6 +111,7 @@ export function createCapabilityRegistry() {
       enabled: true,
       previousManifest: existing ? structuredClone(existing.manifest) : null,
     });
+    persist();
     return { ok: true, id: manifest.id, version: manifest.version };
   }
 
@@ -85,6 +119,7 @@ export function createCapabilityRegistry() {
     const rec = installed.get(id);
     if (!rec) return { ok: false, error: 'NOT_INSTALLED' };
     rec.enabled = false;
+    persist();
     return { ok: true, id, enabled: false };
   }
 
@@ -100,6 +135,7 @@ export function createCapabilityRegistry() {
       };
     }
     installed.delete(id);
+    persist();
     return { ok: true, id, removed: true };
   }
 

@@ -79,7 +79,7 @@ export function createStudioController(initialTimeline) {
     return { ok: true, revision: state.revision, timeline: structuredClone(state.timeline) };
   }
 
-  function proposePatch({ baseRevision, shotId, objectId, patch, source = 'ai' }) {
+  function evaluateConflicts({ baseRevision, shotId, objectId, patch }) {
     const { obj } = findObject(state.timeline, shotId, objectId);
     if (!obj) {
       return { ok: false, error: 'OBJECT_NOT_FOUND', shotId, objectId };
@@ -103,6 +103,13 @@ export function createStudioController(initialTimeline) {
         nonConflictingPatch[key] = value;
       }
     }
+    return { ok: true, conflicts, nonConflictingPatch };
+  }
+
+  function proposePatch({ baseRevision, shotId, objectId, patch, source = 'ai' }) {
+    const evaluated = evaluateConflicts({ baseRevision, shotId, objectId, patch });
+    if (!evaluated.ok) return evaluated;
+    const { conflicts, nonConflictingPatch } = evaluated;
 
     const proposalId = `prop-${proposalSeq++}`;
     const record = {
@@ -134,15 +141,26 @@ export function createStudioController(initialTimeline) {
     if (mode === 'abort') {
       return { ok: true, aborted: true, revision: state.revision };
     }
-    const patchToApply = mode === 'force-all' ? record.fullPatch : record.nonConflictingPatch;
+
+    // Re-evaluate conflicts against live state so manual edits made after proposePatch are never overwritten
+    const liveEval = evaluateConflicts({
+      baseRevision: record.baseRevision,
+      shotId: record.shotId,
+      objectId: record.objectId,
+      patch: record.fullPatch,
+    });
+    if (!liveEval.ok) return liveEval;
+
+    const patchToApply = mode === 'force-all' ? record.fullPatch : liveEval.nonConflictingPatch;
+    const skippedConflicts = mode === 'force-all' ? [] : liveEval.conflicts.map((c) => c.field);
     if (Object.keys(patchToApply).length === 0) {
-      return { ok: true, appliedFields: [], revision: state.revision };
+      return { ok: true, appliedFields: [], skippedConflicts, revision: state.revision };
     }
     const res = editObject(record.shotId, record.objectId, patchToApply);
     return {
       ...res,
       appliedFields: Object.keys(patchToApply),
-      skippedConflicts: mode === 'force-all' ? [] : record.conflicts.map((c) => c.field),
+      skippedConflicts,
     };
   }
 

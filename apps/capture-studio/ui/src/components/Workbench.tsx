@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditRecipe, OpenedPackage, ZoomEntry } from '../types';
 import { reclusterZooms, saveEditRecipe } from '../bridge';
 import { nextOutputStepMs, framePoint } from '../renderer/motion.js';
+import { recalculateSmartZoomsWithProtection } from '../renderer/smart-zoom.js';
 import { renderCvcapFrameToCanvas } from '../renderer/canvasCompositor';
 import { WebGpuPreview } from '../renderer/webGpuPreview';
 import { CameraPreview } from '../renderer/cameraPreview';
@@ -40,6 +41,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   const [pickingFocus, setPickingFocus] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const dragBoxRef = useRef<{ startX: number; startY: number } | null>(null);
+  const suppressedZoomRangesRef = useRef<Array<{ startMs: number; endMs: number }>>([]);
 
   const durationMs = Math.max(400, pkg.reader.durationMs);
   const mediaPaths = pkg.reader.getMediaPaths();
@@ -318,6 +320,21 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           hasSystemAudio={Boolean(mediaPaths.systemAudio)}
           onChangeRecipe={commitRecipe}
           onReclusterZooms={async () => {
+            if (Array.isArray(pkg.events) && pkg.events.length > 0) {
+              let nextSelected: string | null = null;
+              commitRecipe((current) => {
+                const zooms = recalculateSmartZoomsWithProtection(
+                  pkg.events,
+                  durationMs,
+                  current.zooms,
+                  { suppressedRanges: suppressedZoomRangesRef.current },
+                ) as ZoomEntry[];
+                nextSelected = zooms[0]?.id || null;
+                return { ...current, zooms };
+              });
+              setSelectedZoomId(nextSelected);
+              return;
+            }
             const zooms = await reclusterZooms(pkg);
             commitRecipe(current => ({ ...current, zooms }));
             setSelectedZoomId(zooms[0]?.id || null);
@@ -332,6 +349,13 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           }}
           onDeleteSelectedZoom={() => {
             if (!selectedZoomId) return;
+            const deleted = recipe.zooms.find((z) => z.id === selectedZoomId);
+            if (deleted && deleted.source === 'auto') {
+              suppressedZoomRangesRef.current = [
+                ...suppressedZoomRangesRef.current,
+                { startMs: deleted.startMs, endMs: deleted.endMs },
+              ];
+            }
             const nextZooms = recipe.zooms.filter((z) => z.id !== selectedZoomId);
             commitRecipe({ ...recipe, zooms: nextZooms });
             setSelectedZoomId(nextZooms[0]?.id || null);

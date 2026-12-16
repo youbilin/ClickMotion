@@ -29,7 +29,7 @@ function collect(dir) {
   return out;
 }
 
-const files = collect(TESTS_DIR);
+const files = [...collect(TESTS_DIR), ...collect(join(ROOT, 'packages/cvcap/tests'))];
 if (!files.length) {
   console.error('No test files found under tests/');
   process.exit(1);

@@ -10,7 +10,6 @@ dist/
 .tmp/
 
 # V2 build & Cargo outputs
-packages/cvcap/rust/target/
 apps/motion-engine/dist/
 output/
 .clickmotion-cache/

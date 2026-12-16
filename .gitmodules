@@ -1,0 +1,3 @@
+[submodule "packages/cvcap"]
+	path = packages/cvcap
+	url = https://github.com/youbilin/CVCap.git

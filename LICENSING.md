@@ -9,7 +9,7 @@ available to recipients and identify how to obtain it.
 - Material inherited from the combined project through commit 1b803df
   retains its [MIT notice and permissions](licenses/MIT-legacy.txt).
   This includes the historical [protocol guide](docs/v2/CVCAP_PROTOCOL.md).
-- The [CVCap SDK](packages/cvcap/NOTICE) uses Apache-2.0 for new work.
+- The [CVCap SDK](https://github.com/youbilin/CVCap/blob/main/NOTICE) uses Apache-2.0 for new work.
   Keep its license, change notices and third-party notices with the SDK.
 - The [audio bank](apps/motion-engine/assets/audio/README.md) has its own
   CC0 provenance. Third-party dependencies, fonts and assets keep their

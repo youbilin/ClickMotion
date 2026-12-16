@@ -1,11 +1,35 @@
 import { SHOTLIST_SCHEMA, validateShotlist } from '../../../../packages/cvcap/index.js';
 
 /**
- * Extracts all desktop-capture segments from `script.json` into a validated
+ * Extracts desktop-capture segments from `script.json` into a validated
  * `clickvideo.shotlist/1` task list for ClickCapture.
+ *
+ * V4-5 enhancements:
+ * - Enforces unique stable `shotId`s (auto-disambiguating duplicated segments).
+ * - When `existingShotlist` is provided for the same `projectId`, preserves
+ *   existing `recorded` status and `cvcapPath` bindings on re-export.
+ * - Supports `selectedShotIds` to emit only targeted re-shoot tasks.
  */
-export function exportShotlistFromScript(script, { outputDir = './captures' } = {}) {
+export function exportShotlistFromScript(
+  script,
+  { outputDir = './captures', existingShotlist = null, selectedShotIds = null } = {},
+) {
   const segments = Array.isArray(script?.segments) ? script.segments : [];
+  const projectId = String(script?.projectId || 'proj_motion');
+  const existingById = new Map();
+  if (existingShotlist && existingShotlist.projectId === projectId && Array.isArray(existingShotlist.shots)) {
+    for (const s of existingShotlist.shots) {
+      if (s?.shotId) existingById.set(s.shotId, s);
+    }
+  }
+
+  const selectedSet = Array.isArray(selectedShotIds)
+    ? new Set(selectedShotIds)
+    : selectedShotIds instanceof Set
+      ? selectedShotIds
+      : null;
+
+  const seenIds = new Set();
   const shots = [];
 
   for (let i = 0; i < segments.length; i += 1) {
@@ -13,10 +37,24 @@ export function exportShotlistFromScript(script, { outputDir = './captures' } = 
     const ds = seg.desktopShot;
     if (!ds && seg.sourceKind !== 'desktop-capture') continue;
 
-    const shotId = String(ds?.shotId || `shot_${String(shots.length + 1).padStart(2, '0')}`);
+    const baseShotId = String(ds?.shotId || `shot_${String(shots.length + 1).padStart(2, '0')}`);
+    let shotId = baseShotId;
+    let copyIdx = 2;
+    while (seenIds.has(shotId)) {
+      shotId = `${baseShotId}_copy_${copyIdx}`;
+      copyIdx += 1;
+    }
+    seenIds.add(shotId);
+
+    if (selectedSet && !selectedSet.has(shotId)) continue;
+
+    const prev = existingById.get(shotId);
     const steps = Array.isArray(ds?.steps) && ds.steps.length
       ? ds.steps.slice(0, 4).map((s) => String(s).trim()).filter(Boolean)
       : [String(ds?.title || seg.id || '执行桌面操作')];
+
+    const preservedPath = ds?.cvcapPath || prev?.cvcapPath || null;
+    const preservedStatus = prev?.status === 'recorded' && preservedPath ? 'recorded' : 'pending';
 
     shots.push({
       shotId,
@@ -27,14 +65,14 @@ export function exportShotlistFromScript(script, { outputDir = './captures' } = 
       steps,
       expectedEndState: String(ds?.expectedEndState || '画面保持清晰最终状态 1 秒以上').trim(),
       teleprompter: ds?.teleprompter ?? (seg.narration || null),
-      status: 'pending',
-      cvcapPath: ds?.cvcapPath || null,
+      status: preservedStatus,
+      cvcapPath: preservedPath,
     });
   }
 
   const shotlist = {
     schema: SHOTLIST_SCHEMA,
-    projectId: String(script?.projectId || 'proj_motion'),
+    projectId,
     projectTitle: String(script?.title || 'ClickMotion Production'),
     outputDir: String(outputDir || './captures'),
     shots,

@@ -141,8 +141,8 @@ for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|h
 const { TOOLS } = await import(pathToFileURL(path.join(ROOT, 'apps/motion-engine/mcp/server.mjs')).href);
 const { PRIMITIVES } = await import(pathToFileURL(path.join(ROOT, 'apps/motion-engine/src/script/choreography.mjs')).href);
 if (!sameNames(TOOLS.map((tool) => tool.name), ['research_and_script', 'export_shotlist', 'capture_web',
-  'compose_scenes', 'voice_and_captions', 'render_master'])) {
-  errors.push('ClickMotion MCP must expose the six documented tools');
+  'compose_scenes', 'voice_and_captions', 'render_master', 'inspect_media', 'edit_media'])) {
+  errors.push('ClickMotion MCP must expose the eight documented tools');
 } else if (!sameNames(PRIMITIVES, ['cvcap-stage', 'continuous-canvas', 'code-magic-move', 'terminal-trace',
   'editorial-statement', 'benchmark-motion', 'sequence-lane'])) {
   errors.push('ClickMotion must support exactly the seven V3 primitives');

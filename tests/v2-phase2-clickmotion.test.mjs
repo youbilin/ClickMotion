@@ -93,10 +93,10 @@ test('Phase 2 Boundary Isolation & ClickMotion Visual Constitution', () => {
     assert.ok(!src.includes('mountSceneShell'), `Visual Constitution violation: mountSceneShell found in ${rel}`);
   }
 
-  assert.equal(TOOLS.length, 6, 'ClickMotion MCP must expose strictly 6 tools');
+  assert.equal(TOOLS.length, 8, 'ClickMotion MCP must expose strictly 8 tools');
   assert.deepEqual(
     TOOLS.map((t) => t.name),
-    ['research_and_script', 'export_shotlist', 'capture_web', 'compose_scenes', 'voice_and_captions', 'render_master'],
+    ['research_and_script', 'export_shotlist', 'capture_web', 'compose_scenes', 'voice_and_captions', 'render_master', 'inspect_media', 'edit_media'],
   );
 });
 
@@ -506,7 +506,7 @@ test('Phase 2 voice_and_captions split-take & MCP 6-tool stdio JSON-RPC round-tr
       assert.equal(init.result.serverInfo.name, 'clickmotion');
 
       const list = await rpc(2, 'tools/list');
-      assert.equal(list.result.tools.length, 6);
+      assert.equal(list.result.tools.length, 8);
 
       const call = await rpc(3, 'tools/call', {
         name: 'research_and_script',

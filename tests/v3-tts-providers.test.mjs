@@ -50,10 +50,10 @@ async function fixture(t, respond) {
   return { requests, baseUrl, workspaceDir, outputPath, speak };
 }
 
-test('MCP keeps six tools, exposes the registered voices and reads endpoint credentials only from environment', async t => {
+test('MCP exposes the registered tools and voices and reads endpoint credentials only from environment', async t => {
   const { baseUrl, workspaceDir, requests } = await fixture(t);
   const schema = TOOLS.find(x => x.name === 'voice_and_captions').inputSchema.properties;
-  assert.equal(TOOLS.length, 6);
+  assert.equal(TOOLS.length, 8);
   assert.deepEqual(schema.provider.enum, TTS_PROVIDER_IDS);
   assert.equal(schema.apiKey, undefined);
   assert.equal(schema.baseUrl, undefined);

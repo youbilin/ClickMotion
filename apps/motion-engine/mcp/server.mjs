@@ -13,6 +13,8 @@ import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
 import { VOICE_ALIGNERS, voiceAndCaptions } from '../src/voice/index.mjs';
+import { inspectMedia } from '../src/media/inspect-media.mjs';
+import { createMediaEditSession } from '../src/media/edit-media.mjs';
 
 export const SERVER_INFO = Object.freeze({
   name: 'clickmotion',
@@ -166,6 +168,70 @@ export const TOOLS = Object.freeze([
       },
     },
   },
+  {
+    name: 'inspect_media',
+    description: 'Inspect local MP4/video files offline via streaming low-res change detection and on-demand frame extraction. Returns native MCP image blocks when vision & allowImages are authorized.',
+    inputSchema: {
+      type: 'object',
+      required: ['action', 'assetPath'],
+      properties: {
+        workspaceDir: { type: 'string' },
+        action: { type: 'string', enum: ['capabilities', 'overview', 'detail'] },
+        assetPath: { type: 'string' },
+        timeMs: { type: 'number' },
+        outDir: { type: 'string' },
+        clientCapabilities: { type: 'object', properties: { vision: { type: 'boolean' } } },
+        authScope: {
+          type: 'object',
+          properties: {
+            allowed: { type: 'boolean' },
+            allowImages: { type: 'boolean' },
+            revoked: { type: 'boolean' },
+          },
+        },
+        budget: {
+          type: 'object',
+          properties: {
+            maxImageCalls: { type: 'integer', minimum: 0 },
+            usedImageCalls: { type: 'integer', minimum: 0 },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'edit_media',
+    description: 'Non-destructive MP4 editing session (propose, render, apply, undo, state, or one-shot cut) preserving the original source file untouched.',
+    inputSchema: {
+      type: 'object',
+      required: ['assetPath'],
+      properties: {
+        workspaceDir: { type: 'string' },
+        assetPath: { type: 'string' },
+        action: { type: 'string', enum: ['state', 'propose', 'render', 'apply', 'undo', 'cut'] },
+        baseRevision: { type: 'integer' },
+        expectedRevision: { type: 'integer' },
+        operationId: { type: 'string' },
+        intent: { type: 'string' },
+        draftId: { type: 'string' },
+        outputPath: { type: 'string' },
+        clips: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['startMs', 'endMs'],
+            properties: {
+              clipId: { type: 'string' },
+              startMs: { type: 'number' },
+              endMs: { type: 'number' },
+              reason: { type: 'string' },
+              evidenceIds: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+      },
+    },
+  },
 ]);
 
 function readJsonIfPath(inlineObj, filePath, fallbackPath) {
@@ -177,11 +243,33 @@ function readJsonIfPath(inlineObj, filePath, fallbackPath) {
   return null;
 }
 
-function mcpResult(payload) {
+function mcpResult(payload, imagePaths = []) {
+  const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+  for (const imgPath of imagePaths) {
+    if (imgPath && fs.existsSync(imgPath)) {
+      content.push({
+        type: 'image',
+        data: fs.readFileSync(imgPath).toString('base64'),
+        mimeType: 'image/png',
+      });
+    }
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content,
     structuredContent: payload,
   };
+}
+
+const mediaSessions = new Map();
+
+async function getOrCreateMediaSession(assetPath) {
+  const resolved = path.resolve(assetPath);
+  let session = mediaSessions.get(resolved);
+  if (!session) {
+    session = await createMediaEditSession({ assetPath: resolved });
+    mediaSessions.set(resolved, session);
+  }
+  return session;
 }
 
 export async function handleToolCall(name, args = {}, context = {}) {
@@ -397,6 +485,80 @@ export async function handleToolCall(name, args = {}, context = {}) {
         signal: context.signal,
       });
       return mcpResult(res);
+    }
+
+    case 'inspect_media': {
+      const assetPath = path.resolve(args.assetPath);
+      const outDir = args.outDir
+        ? path.resolve(args.outDir)
+        : path.join(wsDir, 'media-frames');
+      const res = await inspectMedia({
+        action: args.action,
+        assetPath,
+        clientCapabilities: args.clientCapabilities || { vision: true },
+        authScope: args.authScope || { allowed: true, allowImages: true, revoked: false },
+        budget: args.budget || { maxImageCalls: 6, usedImageCalls: 0 },
+        timeMs: args.timeMs ?? 0,
+        outDir,
+      });
+      const imagePaths = [];
+      if (res.ok && res.framePath) {
+        imagePaths.push(res.framePath);
+      }
+      if (res.ok && Array.isArray(res.overviewFrames)) {
+        for (const f of res.overviewFrames) {
+          if (f.framePath) imagePaths.push(f.framePath);
+        }
+      }
+      return mcpResult(res, imagePaths);
+    }
+
+    case 'edit_media': {
+      const assetPath = path.resolve(args.assetPath);
+      const session = await getOrCreateMediaSession(assetPath);
+      const action = args.action || (args.clips && args.outputPath ? 'cut' : 'state');
+
+      if (action === 'state') {
+        return mcpResult({ ok: true, ...session.getState() });
+      }
+      if (action === 'propose') {
+        const state = session.getState();
+        const res = session.propose({
+          baseRevision: args.baseRevision ?? state.revision,
+          operationId: args.operationId,
+          intent: args.intent || '',
+          clips: args.clips,
+        });
+        return mcpResult(res);
+      }
+      if (action === 'render') {
+        const outputPath = path.resolve(args.outputPath || path.join(wsDir, `${args.draftId || 'draft'}.mp4`));
+        const res = await session.renderDraft(args.draftId, outputPath);
+        return mcpResult(res);
+      }
+      if (action === 'apply') {
+        const res = session.apply(args.draftId, {
+          expectedRevision: args.expectedRevision ?? session.getState().revision,
+        });
+        return mcpResult(res);
+      }
+      if (action === 'undo') {
+        return mcpResult(session.undo());
+      }
+      if (action === 'cut') {
+        const state = session.getState();
+        const proposed = session.propose({
+          baseRevision: args.baseRevision ?? state.revision,
+          operationId: args.operationId,
+          intent: args.intent || 'mcp-cut',
+          clips: args.clips,
+        });
+        if (!proposed.ok) return mcpResult(proposed);
+        const outputPath = path.resolve(args.outputPath || path.join(wsDir, `${proposed.draft.draftId}.mp4`));
+        const rendered = await session.renderDraft(proposed.draft.draftId, outputPath);
+        return mcpResult({ ok: true, draft: proposed.draft, render: rendered });
+      }
+      throw new Error(`Unsupported edit_media action: ${action}`);
     }
 
     default: {

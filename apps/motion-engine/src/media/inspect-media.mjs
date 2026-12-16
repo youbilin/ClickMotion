@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -70,10 +70,45 @@ export async function probeMedia(filePath, { ffprobeBin = 'ffprobe' } = {}) {
 }
 
 /**
- * Detect visual changes at `sampleFps` using aligned `blockSize x blockSize`
- * grayscale block mean differences (V4 Dayboard baseline: 5 fps, 8x8, threshold 30).
+ * Compute compact analysis dimensions preserving aspect ratio and aligned to blockSize.
  */
-export function detectVisualChanges(
+function computeAnalysisDimensions(width, height, { maxAnalysisWidth = 320, blockSize = 8 } = {}) {
+  const safeW = Math.max(blockSize, Number(width) || 320);
+  const safeH = Math.max(blockSize, Number(height) || 180);
+  const scale = safeW > maxAnalysisWidth ? maxAnalysisWidth / safeW : 1;
+  const rawW = Math.max(blockSize, Math.round(safeW * scale));
+  const rawH = Math.max(blockSize, Math.round(safeH * scale));
+  const analysisWidth = Math.max(blockSize, Math.floor(rawW / blockSize) * blockSize);
+  const analysisHeight = Math.max(blockSize, Math.floor(rawH / blockSize) * blockSize);
+  return { analysisWidth, analysisHeight };
+}
+
+function computeFrameBlockMeans(frameBuf, width, blocksX, blocksY, blockSize) {
+  const blockArea = blockSize * blockSize;
+  const means = new Float32Array(blocksX * blocksY);
+  for (let by = 0; by < blocksY; by++) {
+    for (let bx = 0; bx < blocksX; bx++) {
+      let sum = 0;
+      const y0 = by * blockSize;
+      const x0 = bx * blockSize;
+      for (let dy = 0; dy < blockSize; dy++) {
+        const rowStart = (y0 + dy) * width + x0;
+        for (let dx = 0; dx < blockSize; dx++) {
+          sum += frameBuf[rowStart + dx];
+        }
+      }
+      means[by * blocksX + bx] = sum / blockArea;
+    }
+  }
+  return means;
+}
+
+/**
+ * Stream-based visual change detection at `sampleFps` using low-res preprocessing
+ * and aligned `blockSize x blockSize` grayscale block mean differences.
+ * Processes one frame at a time in O(1) memory to support long 1080p/4K videos.
+ */
+export async function detectVisualChanges(
   filePath,
   {
     width,
@@ -81,93 +116,152 @@ export function detectVisualChanges(
     sampleFps = 5,
     blockSize = 8,
     threshold = 30,
+    maxAnalysisWidth = 320,
     ffmpegBin = 'ffmpeg',
   } = {},
 ) {
   if (!width || !height) {
     throw new Error('detectVisualChanges requires width and height');
   }
-  const rawBuf = execFileSync(
-    ffmpegBin,
-    [
-      '-v', 'error',
-      '-i', filePath,
-      '-vf', `fps=${sampleFps},format=gray`,
-      '-f', 'rawvideo',
-      '-pix_fmt', 'gray',
-      'pipe:1',
-    ],
-    { maxBuffer: 256 * 1024 * 1024 },
-  );
-
-  const frameSize = width * height;
-  const numSamples = Math.floor(rawBuf.length / frameSize);
-  const blocksX = Math.floor(width / blockSize);
-  const blocksY = Math.floor(height / blockSize);
-  const blockArea = blockSize * blockSize;
-
-  const computeBlockMeans = (frameIdx) => {
-    const offset = frameIdx * frameSize;
-    const means = new Float32Array(blocksX * blocksY);
-    for (let by = 0; by < blocksY; by++) {
-      for (let bx = 0; bx < blocksX; bx++) {
-        let sum = 0;
-        const y0 = by * blockSize;
-        const x0 = bx * blockSize;
-        for (let dy = 0; dy < blockSize; dy++) {
-          const rowStart = offset + (y0 + dy) * width + x0;
-          for (let dx = 0; dx < blockSize; dx++) {
-            sum += rawBuf[rowStart + dx];
-          }
-        }
-        means[by * blocksX + bx] = sum / blockArea;
-      }
-    }
-    return means;
-  };
+  const { analysisWidth, analysisHeight } = computeAnalysisDimensions(width, height, {
+    maxAnalysisWidth,
+    blockSize,
+  });
+  const frameSize = analysisWidth * analysisHeight;
+  const blocksX = Math.floor(analysisWidth / blockSize);
+  const blocksY = Math.floor(analysisHeight / blockSize);
 
   const changes = [];
   let prevMeans = null;
-  for (let i = 0; i < numSamples; i++) {
-    const means = computeBlockMeans(i);
-    if (prevMeans) {
-      let maxDiff = 0;
-      let maxBlockIdx = -1;
-      for (let b = 0; b < means.length; b++) {
-        const diff = Math.abs(means[b] - prevMeans[b]);
-        if (diff > maxDiff) {
-          maxDiff = diff;
-          maxBlockIdx = b;
+  let numSamples = 0;
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(
+      ffmpegBin,
+      [
+        '-v', 'error',
+        '-i', filePath,
+        '-vf', `fps=${sampleFps},scale=${analysisWidth}:${analysisHeight}:flags=area,format=gray`,
+        '-f', 'rawvideo',
+        '-pix_fmt', 'gray',
+        'pipe:1',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    const frameBuf = Buffer.allocUnsafe(frameSize);
+    let filled = 0;
+    let stderr = '';
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.stdout.on('data', (chunk) => {
+      let offset = 0;
+      while (offset < chunk.length) {
+        const needed = frameSize - filled;
+        const toCopy = Math.min(needed, chunk.length - offset);
+        chunk.copy(frameBuf, filled, offset, offset + toCopy);
+        filled += toCopy;
+        offset += toCopy;
+
+        if (filled === frameSize) {
+          const i = numSamples++;
+          const means = computeFrameBlockMeans(frameBuf, analysisWidth, blocksX, blocksY, blockSize);
+          if (prevMeans) {
+            let maxDiff = 0;
+            let maxBlockIdx = -1;
+            for (let b = 0; b < means.length; b++) {
+              const diff = Math.abs(means[b] - prevMeans[b]);
+              if (diff > maxDiff) {
+                maxDiff = diff;
+                maxBlockIdx = b;
+              }
+            }
+            if (maxDiff >= threshold) {
+              const bx = maxBlockIdx % blocksX;
+              const by = Math.floor(maxBlockIdx / blocksX);
+              changes.push({
+                observationId: `obs-${String(changes.length + 1).padStart(2, '0')}`,
+                sampleIndex: i,
+                timeMs: Math.round((i / sampleFps) * 1000),
+                maxBlockDiff: Number(maxDiff.toFixed(2)),
+                region: {
+                  x: Number(((bx * blockSize) / analysisWidth).toFixed(4)),
+                  y: Number(((by * blockSize) / analysisHeight).toFixed(4)),
+                  w: Number((blockSize / analysisWidth).toFixed(4)),
+                  h: Number((blockSize / analysisHeight).toFixed(4)),
+                },
+                reason: 'local-block-change',
+              });
+            }
+          }
+          prevMeans = means;
+          filled = 0;
         }
       }
-      if (maxDiff >= threshold) {
-        const bx = maxBlockIdx % blocksX;
-        const by = Math.floor(maxBlockIdx / blocksX);
-        changes.push({
-          observationId: `obs-${String(changes.length + 1).padStart(2, '0')}`,
-          sampleIndex: i,
-          timeMs: Math.round((i / sampleFps) * 1000),
-          maxBlockDiff: Number(maxDiff.toFixed(2)),
-          region: {
-            x: Number(((bx * blockSize) / width).toFixed(4)),
-            y: Number(((by * blockSize) / height).toFixed(4)),
-            w: Number((blockSize / width).toFixed(4)),
-            h: Number((blockSize / height).toFixed(4)),
-          },
-          reason: 'local-block-change',
-        });
+    });
+
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`ffmpeg visual change detection failed (code ${code}): ${stderr.trim()}`));
+      } else {
+        resolve();
       }
-    }
-    prevMeans = means;
-  }
+    });
+  });
 
   return {
     sampleFps,
     numSamples,
     blockSize,
     threshold,
+    analysisWidth,
+    analysisHeight,
     changes,
   };
+}
+
+function extractFrameAtMs({ assetPath, meta, timeMs, outDir, ffmpegBin = 'ffmpeg' }) {
+  mkdirSync(outDir, { recursive: true });
+  const frameDurationMs = Math.ceil(1000 / Math.max(1, meta.fps || 30));
+  const maxSeekMs = Math.max(0, meta.durationMs - frameDurationMs);
+  const clampedMs = Math.max(0, Math.min(maxSeekMs, Math.round(timeMs)));
+  const framePath = join(outDir, `frame-${clampedMs}ms.png`);
+
+  execFileSync(
+    ffmpegBin,
+    [
+      '-v', 'error',
+      '-y',
+      '-ss', (clampedMs / 1000).toFixed(3),
+      '-i', assetPath,
+      '-frames:v', '1',
+      framePath,
+    ],
+  );
+
+  if (!existsSync(framePath) || statSync(framePath).size === 0) {
+    // Fallback for end-of-stream edge cases: grab the last decodable frame
+    execFileSync(
+      ffmpegBin,
+      [
+        '-v', 'error',
+        '-y',
+        '-sseof', '-0.1',
+        '-i', assetPath,
+        '-frames:v', '1',
+        framePath,
+      ],
+    );
+  }
+
+  if (!existsSync(framePath) || statSync(framePath).size === 0) {
+    return { ok: false, clampedMs, framePath: null };
+  }
+  return { ok: true, clampedMs, framePath };
 }
 
 /**
@@ -208,18 +302,50 @@ export async function inspectMedia({
   const meta = await probeMedia(assetPath, { ffprobeBin });
 
   if (action === 'overview') {
-    const visual = detectVisualChanges(assetPath, {
+    const visual = await detectVisualChanges(assetPath, {
       width: meta.width,
       height: meta.height,
       ffmpegBin,
     });
     const canSendImages = Boolean(clientCapabilities?.vision && authScope?.allowImages);
+    const remainingBudget = Math.max(0, (budget?.maxImageCalls ?? 0) - (budget?.usedImageCalls ?? 0));
+    const overviewFrames = [];
+    if (canSendImages && outDir && remainingBudget > 0) {
+      const candidateTimes = visual.changes.length > 0
+        ? visual.changes.slice(0, Math.min(remainingBudget, 4)).map((c) => ({
+            timeMs: c.timeMs,
+            observationId: c.observationId,
+          }))
+        : [{ timeMs: Math.round(meta.durationMs / 2), observationId: null }];
+      for (const cand of candidateTimes) {
+        const extracted = extractFrameAtMs({
+          assetPath,
+          meta,
+          timeMs: cand.timeMs,
+          outDir,
+          ffmpegBin,
+        });
+        if (extracted.ok) {
+          overviewFrames.push({
+            observationId: cand.observationId,
+            timeMs: extracted.clampedMs,
+            framePath: extracted.framePath,
+          });
+        }
+      }
+    }
     return {
       ok: true,
       meta,
       observations: visual.changes,
-      coverage: { sampleFps: visual.sampleFps, numSamples: visual.numSamples },
-      imagesReturned: 0,
+      coverage: {
+        sampleFps: visual.sampleFps,
+        numSamples: visual.numSamples,
+        analysisWidth: visual.analysisWidth,
+        analysisHeight: visual.analysisHeight,
+      },
+      overviewFrames,
+      imagesReturned: overviewFrames.length,
       pendingConfirmation: !canSendImages && !meta.hasAudio
         ? visual.changes.map((c) => ({
             observationId: c.observationId,
@@ -260,24 +386,25 @@ export async function inspectMedia({
     if (!outDir) {
       throw new Error('detail action requires outDir for frame extraction');
     }
-    mkdirSync(outDir, { recursive: true });
-    const clampedMs = Math.max(0, Math.min(meta.durationMs, Math.round(timeMs)));
-    const framePath = join(outDir, `frame-${clampedMs}ms.png`);
-    execFileSync(
+    const extracted = extractFrameAtMs({
+      assetPath,
+      meta,
+      timeMs,
+      outDir,
       ffmpegBin,
-      [
-        '-v', 'error',
-        '-y',
-        '-ss', (clampedMs / 1000).toFixed(3),
-        '-i', assetPath,
-        '-frames:v', '1',
-        framePath,
-      ],
-    );
+    });
+    if (!extracted.ok) {
+      return {
+        ok: false,
+        error: 'FRAME_EXTRACTION_FAILED',
+        message: `Failed to extract a video frame at ${timeMs}ms (duration ${meta.durationMs}ms).`,
+        sentImages: 0,
+      };
+    }
     return {
       ok: true,
-      timeMs: clampedMs,
-      framePath,
+      timeMs: extracted.clampedMs,
+      framePath: extracted.framePath,
       sentImages: 1,
       budgetUsed: used + 1,
     };

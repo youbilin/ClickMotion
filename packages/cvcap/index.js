@@ -1,5 +1,6 @@
 export * from './src/constants.js';
 export * from './src/schema.js';
+export * from './src/media-ref.js';
 export * from './src/cursor.js';
 export * from './src/tile-diff.js';
 export { encodeQoi, decodeQoi } from './src/codecs/qoi.js';

@@ -1,7 +1,12 @@
 use cvcap::{ShotItem, Shotlist, SHOTLIST_SCHEMA};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TAKE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +14,33 @@ pub struct LoadedShotlist {
     pub file_path: String,
     pub resolved_output_dir: String,
     pub shotlist: Shotlist,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotTakeHistoryEntry {
+    pub shot_id: String,
+    pub previous_status: String,
+    pub previous_cvcap_path: Option<String>,
+    pub new_cvcap_path: String,
+    pub approved_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotlistHistory {
+    pub revision: u64,
+    pub entries: Vec<ShotTakeHistoryEntry>,
+}
+
+fn is_safe_shot_id(shot_id: &str) -> bool {
+    let trimmed = shot_id.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains("..")
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains(':')
+        && !trimmed.contains('\0')
 }
 
 pub fn validate_shotlist_struct(sl: &Shotlist) -> Result<(), String> {
@@ -24,9 +56,16 @@ pub fn validate_shotlist_struct(sl: &Shotlist) -> Result<(), String> {
     if sl.shots.is_empty() {
         return Err("shotlist must contain at least 1 shot".to_string());
     }
+    let mut seen_ids = HashSet::new();
     for shot in &sl.shots {
         if shot.shot_id.trim().is_empty() || shot.title.trim().is_empty() {
             return Err("Each shot must have shotId and title".to_string());
+        }
+        if !is_safe_shot_id(&shot.shot_id) {
+            return Err(format!("Unsafe shotId: {}", shot.shot_id));
+        }
+        if !seen_ids.insert(shot.shot_id.as_str()) {
+            return Err(format!("Duplicate shotId in shotlist: {}", shot.shot_id));
         }
         if shot.steps.is_empty() {
             return Err(format!("Shot {} must have at least 1 step", shot.shot_id));
@@ -60,24 +99,108 @@ pub fn load_shotlist_file(path: &Path) -> Result<LoadedShotlist, String> {
     })
 }
 
+fn history_path_for(shotlist_path: &Path) -> PathBuf {
+    let stem = shotlist_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("shotlist");
+    shotlist_path.with_file_name(format!("{stem}.history.json"))
+}
+
+pub fn load_shotlist_history(shotlist_path: &Path) -> ShotlistHistory {
+    let path = history_path_for(shotlist_path);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_shotlist_history(shotlist_path: &Path, history: &ShotlistHistory) -> Result<(), String> {
+    let path = history_path_for(shotlist_path);
+    let seq = TAKE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{seq}.tmp"));
+    let bytes = serde_json::to_vec_pretty(history).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write shotlist history tmp: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to update shotlist history: {e}")
+    })
+}
+
+fn verify_cvcap_dir(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("Recorded CVCap path is not a directory: {}", dir.display()));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Missing or unreadable manifest.json in {}: {e}", dir.display()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid manifest.json in {}: {e}", dir.display()))?;
+    if !parsed.is_object() {
+        return Err(format!("manifest.json in {} must be a JSON object", dir.display()));
+    }
+    Ok(())
+}
+
+fn write_shotlist_atomic(shotlist_path: &Path, shotlist: &Shotlist) -> Result<(), String> {
+    let seq = TAKE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = shotlist_path.with_extension(format!("json.{seq}.tmp"));
+    let bytes = serde_json::to_vec_pretty(shotlist).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write shotlist tmp: {e}"))?;
+    fs::rename(&tmp, shotlist_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to update shotlist.json: {e}")
+    })
+}
+
 pub fn approve_shot_recording(
     shotlist_path: &Path,
     shot_id: &str,
     recorded_cvcap_dir: &Path,
 ) -> Result<LoadedShotlist, String> {
+    if !is_safe_shot_id(shot_id) {
+        return Err(format!("Unsafe shotId: \"{shot_id}\""));
+    }
+
     let mut loaded = load_shotlist_file(shotlist_path)?;
+
+    // 1. Verify target shot exists BEFORE touching any files on disk.
+    let target_idx = loaded
+        .shotlist
+        .shots
+        .iter()
+        .position(|s| s.shot_id == shot_id)
+        .ok_or_else(|| format!("Shot \"{shot_id}\" not found in shotlist.json"))?;
+
+    // 2. Validate source CVCap directory integrity before staging.
+    verify_cvcap_dir(recorded_cvcap_dir)?;
+
     let out_root = PathBuf::from(&loaded.resolved_output_dir);
     fs::create_dir_all(&out_root).map_err(|e| format!("Failed to create outputDir: {e}"))?;
 
-    let target_name = format!("{shot_id}.cvcap");
-    let dest_dir = out_root.join(&target_name);
-    if recorded_cvcap_dir != dest_dir {
-        if dest_dir.exists() {
-            fs::remove_dir_all(&dest_dir)
-                .map_err(|e| format!("Failed to replace existing shot dir: {e}"))?;
-        }
-        copy_dir_recursive(recorded_cvcap_dir, &dest_dir)?;
+    // 3. Stage into a unique temporary directory on the same volume, then atomically promote
+    //    to an immutable take directory so previous approved takes are NEVER overwritten.
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let seq = TAKE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let take_dir_name = format!("{shot_id}.take-{now_ms}-{seq}.cvcap");
+    let staging_dir = out_root.join(format!(".{shot_id}.staging-{now_ms}-{seq}.tmp"));
+    let dest_dir = out_root.join(&take_dir_name);
+
+    if let Err(err) = copy_dir_recursive(recorded_cvcap_dir, &staging_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
     }
+    if let Err(err) = verify_cvcap_dir(&staging_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(format!("Staged CVCap verification failed: {err}"));
+    }
+    fs::rename(&staging_dir, &dest_dir).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging_dir);
+        format!("Failed to finalize immutable take dir: {e}")
+    })?;
 
     let base_dir = shotlist_path.parent().unwrap_or_else(|| Path::new("."));
     let stored_path = match dest_dir.strip_prefix(base_dir) {
@@ -85,23 +208,71 @@ pub fn approve_shot_recording(
         Err(_) => dest_dir.to_string_lossy().to_string(),
     };
 
-    let mut found = false;
-    for shot in &mut loaded.shotlist.shots {
-        if shot.shot_id == shot_id {
-            shot.status = "recorded".to_string();
-            shot.cvcap_path = Some(stored_path.clone());
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(format!("Shot \"{shot_id}\" not found in shotlist.json"));
+    let previous_status = loaded.shotlist.shots[target_idx].status.clone();
+    let previous_cvcap_path = loaded.shotlist.shots[target_idx].cvcap_path.clone();
+
+    loaded.shotlist.shots[target_idx].status = "recorded".to_string();
+    loaded.shotlist.shots[target_idx].cvcap_path = Some(stored_path.clone());
+
+    // 4. Atomically write shotlist.json and record take history for undo/rollback.
+    write_shotlist_atomic(shotlist_path, &loaded.shotlist)?;
+
+    let mut history = load_shotlist_history(shotlist_path);
+    history.revision += 1;
+    history.entries.push(ShotTakeHistoryEntry {
+        shot_id: shot_id.to_string(),
+        previous_status,
+        previous_cvcap_path,
+        new_cvcap_path: stored_path,
+        approved_at_ms: now_ms,
+    });
+    save_shotlist_history(shotlist_path, &history)?;
+
+    Ok(loaded)
+}
+
+pub fn revert_shot_recording(
+    shotlist_path: &Path,
+    shot_id: &str,
+) -> Result<LoadedShotlist, String> {
+    if !is_safe_shot_id(shot_id) {
+        return Err(format!("Unsafe shotId: \"{shot_id}\""));
     }
 
-    let tmp = shotlist_path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(&loaded.shotlist).map_err(|e| e.to_string())?;
-    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write shotlist tmp: {e}"))?;
-    fs::rename(&tmp, shotlist_path).map_err(|e| format!("Failed to update shotlist.json: {e}"))?;
+    let mut loaded = load_shotlist_file(shotlist_path)?;
+    let target_idx = loaded
+        .shotlist
+        .shots
+        .iter()
+        .position(|s| s.shot_id == shot_id)
+        .ok_or_else(|| format!("Shot \"{shot_id}\" not found in shotlist.json"))?;
+
+    let mut history = load_shotlist_history(shotlist_path);
+    let entry_idx = history
+        .entries
+        .iter()
+        .rposition(|e| e.shot_id == shot_id)
+        .ok_or_else(|| format!("No previous take history found for shot \"{shot_id}\""))?;
+
+    let entry = history.entries[entry_idx].clone();
+    if let Some(prev_path) = &entry.previous_cvcap_path {
+        let base_dir = shotlist_path.parent().unwrap_or_else(|| Path::new("."));
+        let resolved = if Path::new(prev_path).is_absolute() {
+            PathBuf::from(prev_path)
+        } else {
+            base_dir.join(prev_path)
+        };
+        verify_cvcap_dir(&resolved)?;
+    }
+
+    loaded.shotlist.shots[target_idx].status = entry.previous_status;
+    loaded.shotlist.shots[target_idx].cvcap_path = entry.previous_cvcap_path;
+    write_shotlist_atomic(shotlist_path, &loaded.shotlist)?;
+
+    history.entries.remove(entry_idx);
+    history.revision += 1;
+    save_shotlist_history(shotlist_path, &history)?;
+
     Ok(loaded)
 }
 
@@ -251,12 +422,115 @@ mod tests {
             let updated = approve_shot_recording(&shotlist_path, id, &temp_cap).unwrap();
             let shot = updated.shotlist.shots.iter().find(|s| s.shot_id == id).unwrap();
             assert_eq!(shot.status, "recorded");
-            assert_eq!(shot.cvcap_path.as_deref(), Some(format!("./captures/{id}.cvcap").as_str()));
-            assert!(root.join(format!("captures/{id}.cvcap/manifest.json")).is_file());
+            let rel_path = shot.cvcap_path.as_deref().unwrap();
+            assert!(
+                rel_path.starts_with(&format!("./captures/{id}.take-")) && rel_path.ends_with(".cvcap"),
+                "unexpected immutable take path: {rel_path}"
+            );
+            assert!(root.join(rel_path).join("manifest.json").is_file());
         }
 
         let final_loaded = load_shotlist_file(&shotlist_path).unwrap();
         assert!(next_pending_shot(&final_loaded.shotlist).is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn preserves_previous_takes_and_supports_revert_and_failure_isolation() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("clickcapture-shotlist-v4-{nanos}"));
+        fs::create_dir_all(&root).unwrap();
+        let shotlist_path = root.join("shotlist.json");
+
+        let make_shot = |id: &str| ShotItem {
+            shot_id: id.to_string(),
+            title: format!("Record {id}"),
+            app_hint: "Dayboard.exe".to_string(),
+            capture_mode: "window".to_string(),
+            duration_target_sec: 20.0,
+            steps: vec!["Open settings".to_string()],
+            expected_end_state: "Saved".to_string(),
+            teleprompter: None,
+            status: "pending".to_string(),
+            cvcap_path: None,
+        };
+        let shotlist = Shotlist {
+            schema: SHOTLIST_SCHEMA.to_string(),
+            project_id: "proj_dayboard".to_string(),
+            project_title: "Dayboard".to_string(),
+            output_dir: "./captures".to_string(),
+            shots: vec![make_shot("shot_03")],
+        };
+        fs::write(&shotlist_path, serde_json::to_vec_pretty(&shotlist).unwrap()).unwrap();
+
+        let make_cap = |name: &str, fill: u8| {
+            let cap_dir = root.join(name);
+            let mut w = CvcapWriter::create(
+                &cap_dir,
+                CvcapWriterConfig {
+                    id: name.to_string(),
+                    shot_id: Some("shot_03".to_string()),
+                    width: 32,
+                    height: 32,
+                    nominal_fps: 30,
+                    encoding: TileEncoding::Qoi,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let frame = vec![fill; 32 * 32 * 4];
+            w.write_frame_rgba(0, &frame).unwrap();
+            w.finish(Some(500), false).unwrap();
+            cap_dir
+        };
+
+        // 1. Approve take 1
+        let take1_src = make_cap("take1.cvcap", 64);
+        let after_t1 = approve_shot_recording(&shotlist_path, "shot_03", &take1_src).unwrap();
+        let take1_path = after_t1.shotlist.shots[0].cvcap_path.clone().unwrap();
+        assert!(root.join(&take1_path).join("manifest.json").is_file());
+
+        // 2. Unknown shot must fail WITHOUT deleting or modifying take 1
+        let unknown_err = approve_shot_recording(&shotlist_path, "shot_999", &take1_src).unwrap_err();
+        assert!(unknown_err.contains("not found"));
+        assert!(root.join(&take1_path).join("manifest.json").is_file());
+
+        // 3. Unsafe shotId must be rejected
+        let unsafe_err = approve_shot_recording(&shotlist_path, "../escape", &take1_src).unwrap_err();
+        assert!(unsafe_err.contains("Unsafe shotId"));
+
+        // 4. Corrupt source (missing manifest.json) must fail WITHOUT touching take 1
+        let bad_dir = root.join("bad_take.cvcap");
+        fs::create_dir_all(&bad_dir).unwrap();
+        let bad_err = approve_shot_recording(&shotlist_path, "shot_03", &bad_dir).unwrap_err();
+        assert!(bad_err.contains("manifest.json"));
+        let reloaded = load_shotlist_file(&shotlist_path).unwrap();
+        assert_eq!(reloaded.shotlist.shots[0].cvcap_path.as_deref(), Some(take1_path.as_str()));
+
+        // 5. Approve take 2 — take 1 MUST remain intact on disk
+        let take2_src = make_cap("take2.cvcap", 200);
+        let after_t2 = approve_shot_recording(&shotlist_path, "shot_03", &take2_src).unwrap();
+        let take2_path = after_t2.shotlist.shots[0].cvcap_path.clone().unwrap();
+        assert_ne!(take1_path, take2_path);
+        assert!(root.join(&take1_path).join("manifest.json").is_file());
+        assert!(root.join(&take2_path).join("manifest.json").is_file());
+
+        // 6. Revert back to take 1
+        let reverted = revert_shot_recording(&shotlist_path, "shot_03").unwrap();
+        assert_eq!(reverted.shotlist.shots[0].cvcap_path.as_deref(), Some(take1_path.as_str()));
+        assert_eq!(reverted.shotlist.shots[0].status, "recorded");
+        assert!(root.join(&take2_path).join("manifest.json").is_file());
+
+        // 7. Duplicate shotId in shotlist must be rejected
+        let dup_shotlist = Shotlist {
+            schema: SHOTLIST_SCHEMA.to_string(),
+            project_id: "proj_dup".to_string(),
+            project_title: "Dup".to_string(),
+            output_dir: "./captures".to_string(),
+            shots: vec![make_shot("shot_03"), make_shot("shot_03")],
+        };
+        assert!(validate_shotlist_struct(&dup_shotlist).unwrap_err().contains("Duplicate shotId"));
+
         let _ = fs::remove_dir_all(root);
     }
 }

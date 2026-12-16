@@ -10,9 +10,61 @@ use std::{
 
 pub const RATE: i32 = 16_000;
 const WINDOW: usize = 512;
+const EFFECTIVE_AUDIO_PEAK_MIN: f32 = 0.005;
+const EFFECTIVE_AUDIO_RMS_MIN: f32 = 0.001;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioTrackActivity {
+    pub peak: f32,
+    pub rms: f32,
+    pub has_effective_audio: bool,
+}
+
+/// Inspect a 48 kHz stereo PCM16 WAV file to determine whether it contains
+/// non-silent audio signal rather than a muted/disconnected microphone track.
+pub fn inspect_wav_activity(path: &Path) -> Option<AudioTrackActivity> {
+    let (mut file, size) = pcm(path, u64::MAX / 192).ok()?;
+    let mut buf = vec![0u8; 48000 * 4]; // 1 second chunks
+    let mut left = size;
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+    let mut sample_count = 0u64;
+
+    while left > 0 {
+        let n = left.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n]).ok()?;
+        left -= n as u64;
+        for b in buf[..n].chunks_exact(4) {
+            let s = (i16::from_le_bytes([b[0], b[1]]) as f32
+                + i16::from_le_bytes([b[2], b[3]]) as f32)
+                / 65536.0;
+            let abs = s.abs();
+            if abs > peak {
+                peak = abs;
+            }
+            sum_sq += (s as f64) * (s as f64);
+            sample_count += 1;
+        }
+    }
+
+    if sample_count == 0 {
+        return Some(AudioTrackActivity {
+            peak: 0.0,
+            rms: 0.0,
+            has_effective_audio: false,
+        });
+    }
+    let rms = (sum_sq / sample_count as f64).sqrt() as f32;
+    Some(AudioTrackActivity {
+        peak,
+        rms,
+        has_effective_audio: peak >= EFFECTIVE_AUDIO_PEAK_MIN && rms >= EFFECTIVE_AUDIO_RMS_MIN,
+    })
+}
 
 pub fn track(dir: &Path, tracks: &ManifestTracks) -> Result<PathBuf, String> {
     let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut candidates = Vec::new();
     for rel in [&tracks.mic_audio, &tracks.system_audio]
         .into_iter()
         .flatten()
@@ -22,11 +74,23 @@ pub fn track(dir: &Path, tracks: &ManifestTracks) -> Result<PathBuf, String> {
                 return Err("音轨超出采集包范围".into());
             }
             if path.is_file() {
-                return Ok(path);
+                candidates.push(path);
             }
         }
     }
-    Err("采集包中没有可用的麦克风或系统音轨".into())
+    if candidates.is_empty() {
+        return Err("采集包中没有可用的麦克风或系统音轨".into());
+    }
+    // Prefer the first track that actually has effective audio (so a silent mic
+    // track does not beat an active system audio track).
+    for candidate in &candidates {
+        if let Some(activity) = inspect_wav_activity(candidate) {
+            if activity.has_effective_audio {
+                return Ok(candidate.clone());
+            }
+        }
+    }
+    Ok(candidates.into_iter().next().unwrap())
 }
 
 fn pcm(path: &Path, duration_ms: u64) -> Result<(File, u64), String> {
@@ -169,5 +233,40 @@ mod tests {
         assert!(pcm(&path, 500).is_err());
         crate::audio_capture::write_stereo_wav(&path, &[0.0; 96], 44100).unwrap();
         assert!(pcm(&path, 500).is_err());
+    }
+
+    #[test]
+    fn silent_mic_does_not_beat_active_system_audio() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("capture.cvcap");
+        std::fs::create_dir(&root).unwrap();
+        let tracks: ManifestTracks = serde_json::from_value(serde_json::json!({
+            "micAudio": "mic.wav", "systemAudio": "system.wav"
+        }))
+        .unwrap();
+
+        // Silent mic (all zeros) vs active system audio (0.2 amplitude)
+        crate::audio_capture::write_stereo_wav(&root.join("mic.wav"), &vec![0.0; 9600], 48000)
+            .unwrap();
+        crate::audio_capture::write_stereo_wav(&root.join("system.wav"), &vec![0.2; 9600], 48000)
+            .unwrap();
+
+        let mic_activity = inspect_wav_activity(&root.join("mic.wav")).unwrap();
+        assert!(!mic_activity.has_effective_audio);
+        let sys_activity = inspect_wav_activity(&root.join("system.wav")).unwrap();
+        assert!(sys_activity.has_effective_audio);
+
+        let chosen = track(&root, &tracks).unwrap();
+        assert!(
+            chosen.ends_with("system.wav"),
+            "expected active system.wav to beat silent mic.wav, got {}",
+            chosen.display()
+        );
+
+        // When mic also has effective audio, mic wins
+        crate::audio_capture::write_stereo_wav(&root.join("mic.wav"), &vec![0.15; 9600], 48000)
+            .unwrap();
+        let chosen_with_mic = track(&root, &tracks).unwrap();
+        assert!(chosen_with_mic.ends_with("mic.wav"));
     }
 }

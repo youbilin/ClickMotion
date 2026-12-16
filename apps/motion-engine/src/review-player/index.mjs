@@ -21,6 +21,8 @@ export function generateReviewPlayer({
   videoFile = './master.mp4',
   timeline = {},
   title = 'ClickMotion Review',
+  evidence = [],
+  editDecisions = [],
 } = {}) {
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
@@ -31,6 +33,8 @@ export function generateReviewPlayer({
     startMs: s.startMs,
     endMs: s.endMs,
   }));
+  const evidenceMeta = Array.isArray(evidence) ? evidence : [];
+  const decisionsMeta = Array.isArray(editDecisions) ? editDecisions : [];
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -95,10 +99,13 @@ export function generateReviewPlayer({
     <h2>Revision Notes (${escapeHtml(title)})</h2>
     <p class="hint">Drag any box directly on the video frame to pin a timestamped visual note, then copy the structured brief for AI revision.</p>
     <div id="notesList" class="notes-list"></div>
+    ${evidenceMeta.length || decisionsMeta.length ? '<div id="evidencePanel" class="notes-list" aria-label="Evidence and Cut Decisions"></div>' : ''}
     <button id="copyBtn" class="copy-btn">Copy Revision Brief</button>
   </aside>
   <script>
     const SEGMENTS = ${JSON.stringify(segmentsMeta)};
+    const EVIDENCE = ${JSON.stringify(evidenceMeta)};
+    const EDIT_DECISIONS = ${JSON.stringify(decisionsMeta)};
     const video = document.getElementById('video');
     const canvas = document.getElementById('overlay');
     const ctx = canvas.getContext('2d');
@@ -106,7 +113,32 @@ export function generateReviewPlayer({
     const scrubber = document.getElementById('scrubber');
     const timeLabel = document.getElementById('timeLabel');
     const notesList = document.getElementById('notesList');
+    const evidencePanel = document.getElementById('evidencePanel');
     const copyBtn = document.getElementById('copyBtn');
+
+    if (evidencePanel && (EVIDENCE.length || EDIT_DECISIONS.length)) {
+      const items = [
+        ...EDIT_DECISIONS.map((d) => ({
+          label: (d.clipId || 'clip') + ' · ' + ((d.startMs || 0) / 1000).toFixed(2) + 's–' + ((d.endMs || 0) / 1000).toFixed(2) + 's',
+          text: d.reason || 'Adopted clip',
+          timeMs: d.startMs || 0,
+        })),
+        ...EVIDENCE.map((e) => ({
+          label: (e.observationId || 'obs') + ' · ' + ((e.timeMs || 0) / 1000).toFixed(2) + 's' + (e.status === 'needs-visual-confirmation' ? ' [Pending]' : ''),
+          text: e.reason || e.status || 'Observation',
+          timeMs: e.timeMs || 0,
+        })),
+      ];
+      evidencePanel.innerHTML = items.map((it) =>
+        '<div class="note-item" data-jump="' + it.timeMs + '"><div class="note-meta"><span>' + it.label + '</span></div><div>' + it.text + '</div></div>'
+      ).join('');
+      evidencePanel.addEventListener('click', (ev) => {
+        const card = ev.target.closest('[data-jump]');
+        if (!card) return;
+        video.currentTime = Number(card.getAttribute('data-jump')) / 1000;
+        video.pause();
+      });
+    }
     const notes = [];
     let dragStart = null;
     let draftBox = null;

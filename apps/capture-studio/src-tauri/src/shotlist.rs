@@ -108,11 +108,17 @@ fn history_path_for(shotlist_path: &Path) -> PathBuf {
 }
 
 pub fn load_shotlist_history(shotlist_path: &Path) -> ShotlistHistory {
+    load_shotlist_history_strict(shotlist_path).unwrap_or_default()
+}
+
+fn load_shotlist_history_strict(shotlist_path: &Path) -> Result<ShotlistHistory, String> {
     let path = history_path_for(shotlist_path);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|e| format!("Corrupt shotlist history {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ShotlistHistory::default()),
+        Err(e) => Err(format!("Failed to read shotlist history {}: {e}", path.display())),
+    }
 }
 
 fn save_shotlist_history(shotlist_path: &Path, history: &ShotlistHistory) -> Result<(), String> {
@@ -136,8 +142,28 @@ fn verify_cvcap_dir(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Missing or unreadable manifest.json in {}: {e}", dir.display()))?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid manifest.json in {}: {e}", dir.display()))?;
-    if !parsed.is_object() {
-        return Err(format!("manifest.json in {} must be a JSON object", dir.display()));
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| format!("manifest.json in {} must be a JSON object", dir.display()))?;
+    let schema_ok = obj
+        .get("schema")
+        .and_then(|v| v.as_str())
+        .map(|s| s.contains("cvcap/"))
+        .unwrap_or(false);
+    if !schema_ok {
+        return Err(format!("manifest.json in {} missing valid cvcap schema", dir.display()));
+    }
+    if !obj.get("video").map(|v| v.is_object()).unwrap_or(false) {
+        return Err(format!("manifest.json in {} missing video metadata", dir.display()));
+    }
+    let tracks = obj
+        .get("tracks")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| format!("manifest.json in {} missing tracks metadata", dir.display()))?;
+    if let Some(frames_idx) = tracks.get("framesIndex").and_then(|v| v.as_str()) {
+        if !dir.join(frames_idx).is_file() {
+            return Err(format!("Missing framesIndex \"{frames_idx}\" in {}", dir.display()));
+        }
     }
     Ok(())
 }
@@ -208,6 +234,9 @@ pub fn approve_shot_recording(
         Err(_) => dest_dir.to_string_lossy().to_string(),
     };
 
+    let mut history = load_shotlist_history_strict(shotlist_path)?;
+    let previous_shotlist = loaded.shotlist.clone();
+
     let previous_status = loaded.shotlist.shots[target_idx].status.clone();
     let previous_cvcap_path = loaded.shotlist.shots[target_idx].cvcap_path.clone();
 
@@ -215,9 +244,9 @@ pub fn approve_shot_recording(
     loaded.shotlist.shots[target_idx].cvcap_path = Some(stored_path.clone());
 
     // 4. Atomically write shotlist.json and record take history for undo/rollback.
+    //    If history persistence fails, roll back shotlist.json to preserve consistency.
     write_shotlist_atomic(shotlist_path, &loaded.shotlist)?;
 
-    let mut history = load_shotlist_history(shotlist_path);
     history.revision += 1;
     history.entries.push(ShotTakeHistoryEntry {
         shot_id: shot_id.to_string(),
@@ -226,7 +255,10 @@ pub fn approve_shot_recording(
         new_cvcap_path: stored_path,
         approved_at_ms: now_ms,
     });
-    save_shotlist_history(shotlist_path, &history)?;
+    if let Err(err) = save_shotlist_history(shotlist_path, &history) {
+        let _ = write_shotlist_atomic(shotlist_path, &previous_shotlist);
+        return Err(err);
+    }
 
     Ok(loaded)
 }
@@ -247,7 +279,7 @@ pub fn revert_shot_recording(
         .position(|s| s.shot_id == shot_id)
         .ok_or_else(|| format!("Shot \"{shot_id}\" not found in shotlist.json"))?;
 
-    let mut history = load_shotlist_history(shotlist_path);
+    let mut history = load_shotlist_history_strict(shotlist_path)?;
     let entry_idx = history
         .entries
         .iter()
@@ -265,13 +297,17 @@ pub fn revert_shot_recording(
         verify_cvcap_dir(&resolved)?;
     }
 
+    let previous_shotlist = loaded.shotlist.clone();
     loaded.shotlist.shots[target_idx].status = entry.previous_status;
     loaded.shotlist.shots[target_idx].cvcap_path = entry.previous_cvcap_path;
     write_shotlist_atomic(shotlist_path, &loaded.shotlist)?;
 
     history.entries.remove(entry_idx);
     history.revision += 1;
-    save_shotlist_history(shotlist_path, &history)?;
+    if let Err(err) = save_shotlist_history(shotlist_path, &history) {
+        let _ = write_shotlist_atomic(shotlist_path, &previous_shotlist);
+        return Err(err);
+    }
 
     Ok(loaded)
 }

@@ -26,7 +26,7 @@ pub mod workspace;
 
 use asset_server::AssetServer;
 use capture::list_capture_targets;
-use cvcap::{cluster_events_to_zooms, CvcapReader, EditRecipe};
+use cvcap::{plan_smart_zooms, CvcapReader, EditRecipe};
 use export::{export_cvcap_to_gif, export_cvcap_to_mp4, Mp4ExportOptions};
 use overlay::{close_selector_overlay, open_selector_overlay};
 use serde_json::{json, Value};
@@ -420,7 +420,7 @@ fn capture_recluster_zooms(package_dir: String) -> Value {
     let dir = PathBuf::from(package_dir);
     match CvcapReader::open(&dir, 4) {
         Ok(r) => {
-            let zooms = cluster_events_to_zooms(r.events(), r.manifest.video.duration_ms);
+            let zooms = plan_smart_zooms(r.events(), r.manifest.video.duration_ms);
             json!({ "ok": true, "zooms": zooms })
         }
         Err(e) => json!({ "ok": false, "message": e }),

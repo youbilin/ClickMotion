@@ -1,7 +1,6 @@
 import {
   CODEC_QOI,
   CVCAP_SCHEMA,
-  clusterEventsToZooms,
   defaultEditRecipe,
   encodeCvfHeader,
   encodeDeltaChunk,
@@ -15,6 +14,7 @@ import {
   openCvcapFromBuffers,
   validateShotlist,
 } from '@clickvideo/cvcap';
+import { planSmartZooms } from './renderer/smart-zoom.js';
 import type {
   AsrProgress,
   ModelId,
@@ -229,7 +229,7 @@ export async function reclusterZooms(pkg: OpenedPackage): Promise<ZoomEntry[]> {
     if (res?.ok && Array.isArray(res.zooms)) return res.zooms;
   }
   const events = await pkg.reader.getEvents();
-  return clusterEventsToZooms(events, pkg.reader.durationMs) as ZoomEntry[];
+  return planSmartZooms(events, pkg.reader.durationMs) as ZoomEntry[];
 }
 
 export async function loadShotlistByPath(path: string): Promise<LoadedShotlist> {
@@ -266,6 +266,15 @@ export async function approveShot(shotlistPath: string, shotId: string, packageD
     return res.loaded;
   }
   throw new Error('Shotlist write-back requires desktop runtime');
+}
+
+export async function revertShot(shotlistPath: string, shotId: string): Promise<LoadedShotlist> {
+  if (isTauriRuntime()) {
+    const res = await tauriInvoke('capture_revert_shot', { shotlistPath, shotId });
+    if (!res?.ok) throw new Error(res?.message || 'Failed to revert shot');
+    return res.loaded;
+  }
+  throw new Error('Shotlist revert requires desktop runtime');
 }
 
 export async function rejectShot(packageDir: string): Promise<void> {

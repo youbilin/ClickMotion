@@ -109,6 +109,7 @@ export function normalizeEditRecipe(raw) {
             fy: Math.max(0, Math.min(1, Number.isFinite(Number(z.fy)) ? Number(z.fy) : 0.5)),
             scale: Math.max(1.0, Math.min(3.0, Number(z.scale) || 1.6)),
             source: z.source === 'manual' ? 'manual' : 'auto',
+            ...(z.locked === true && { locked: true }),
             ...(Array.isArray(z.focusPoints) && {
               focusPoints: z.focusPoints.filter((p) => isPlainObject(p) && isFiniteNonNeg(p.t)
                 && Number.isFinite(p.fx) && Number.isFinite(p.fy))
@@ -118,6 +119,12 @@ export function normalizeEditRecipe(raw) {
           }))
           .filter((z) => z.endMs > z.startMs)
       : [],
+    ...(Array.isArray(raw.suppressedZoomRanges) && {
+      suppressedZoomRanges: raw.suppressedZoomRanges
+        .filter((r) => isPlainObject(r) && isFiniteNonNeg(r.startMs) && isFiniteNonNeg(r.endMs))
+        .map((r) => ({ startMs: Math.round(Number(r.startMs)), endMs: Math.round(Number(r.endMs)) }))
+        .filter((r) => r.endMs > r.startMs),
+    }),
     speedRamps: Array.isArray(raw.speedRamps)
       ? raw.speedRamps
           .filter(isPlainObject)

@@ -43,6 +43,7 @@ export interface ZoomEntry {
   fy: number;
   scale: number;
   source: 'auto' | 'manual';
+  locked?: boolean;
   focusPoints?: Array<{ t: number; fx: number; fy: number }>;
 }
 
@@ -115,6 +116,7 @@ export interface EditRecipe {
     velocityTilt?: boolean;
   };
   themeId?: string;
+  suppressedZoomRanges?: Array<{ startMs: number; endMs: number }>;
   cameraPhysics?: {
     stiffnessOmega?: number;
     dampingZeta?: number;

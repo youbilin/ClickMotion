@@ -41,7 +41,6 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   const [pickingFocus, setPickingFocus] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const dragBoxRef = useRef<{ startX: number; startY: number } | null>(null);
-  const suppressedZoomRangesRef = useRef<Array<{ startMs: number; endMs: number }>>([]);
 
   const durationMs = Math.max(400, pkg.reader.durationMs);
   const mediaPaths = pkg.reader.getMediaPaths();
@@ -320,14 +319,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           hasSystemAudio={Boolean(mediaPaths.systemAudio)}
           onChangeRecipe={commitRecipe}
           onReclusterZooms={async () => {
-            if (Array.isArray(pkg.events) && pkg.events.length > 0) {
+            const events = await pkg.reader.getEvents();
+            if (Array.isArray(events) && events.length > 0) {
               let nextSelected: string | null = null;
               commitRecipe((current) => {
                 const zooms = recalculateSmartZoomsWithProtection(
-                  pkg.events,
+                  events,
                   durationMs,
                   current.zooms,
-                  { suppressedRanges: suppressedZoomRangesRef.current },
+                  { suppressedRanges: current.suppressedZoomRanges ?? [] },
                 ) as ZoomEntry[];
                 nextSelected = zooms[0]?.id || null;
                 return { ...current, zooms };
@@ -350,14 +350,19 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           onDeleteSelectedZoom={() => {
             if (!selectedZoomId) return;
             const deleted = recipe.zooms.find((z) => z.id === selectedZoomId);
-            if (deleted && deleted.source === 'auto') {
-              suppressedZoomRangesRef.current = [
-                ...suppressedZoomRangesRef.current,
-                { startMs: deleted.startMs, endMs: deleted.endMs },
-              ];
-            }
+            const nextSuppressed =
+              deleted && deleted.source === 'auto'
+                ? [
+                    ...(recipe.suppressedZoomRanges ?? []),
+                    { startMs: deleted.startMs, endMs: deleted.endMs },
+                  ]
+                : recipe.suppressedZoomRanges;
             const nextZooms = recipe.zooms.filter((z) => z.id !== selectedZoomId);
-            commitRecipe({ ...recipe, zooms: nextZooms });
+            commitRecipe({
+              ...recipe,
+              zooms: nextZooms,
+              ...(nextSuppressed ? { suppressedZoomRanges: nextSuppressed } : {}),
+            });
             setSelectedZoomId(nextZooms[0]?.id || null);
           }}
           onDeleteSelectedRedaction={() => {

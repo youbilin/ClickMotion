@@ -47,22 +47,30 @@ export function recomputeTimelineOffsets(shots) {
  */
 export function evaluatePrivacyDeliveryGate({
   deliveryTier = 'local-author',
-  privacyAudit = {},
+  privacyAudit = null,
 } = {}) {
   if (deliveryTier === 'local-author') {
     return { allowed: true, reasons: [] };
   }
+  const audit = privacyAudit && typeof privacyAudit === 'object' ? privacyAudit : null;
+  if (!audit || Object.keys(audit).length === 0) {
+    return {
+      allowed: false,
+      reasons: ['Missing privacy audit for external delivery tier; verify or bake safe copy before delivery.'],
+      recoveryAction: 'return-to-capture-bake-safe-copy',
+    };
+  }
   const reasons = [];
-  if (Number(privacyAudit.unbakedMasks) > 0) {
+  if (Number(audit.unbakedMasks) > 0) {
     reasons.push('Unbaked privacy masks detected; bake pixel redactions before external delivery.');
   }
-  if (Number(privacyAudit.unbakedCuts) > 0) {
+  if (Number(audit.unbakedCuts) > 0) {
     reasons.push('Unbaked source cuts detected; physically remove trimmed frames/audio before delivery.');
   }
-  if (privacyAudit.unbakedPortraitRemoval === true) {
+  if (audit.unbakedPortraitRemoval === true) {
     reasons.push('Camera background removal is not baked; missing model could expose original background.');
   }
-  if (privacyAudit.missingRequiredCapability === true) {
+  if (audit.missingRequiredCapability === true) {
     reasons.push('Required privacy capability is unavailable; cannot produce safe external copy.');
   }
   return {

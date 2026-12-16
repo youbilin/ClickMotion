@@ -167,6 +167,11 @@ export function planSmartZooms(
 /**
  * Z8: Recalculate auto zooms while preserving manual/locked zooms and respecting
  * user-deleted (suppressed) ranges.
+ *
+ * @param {Array<any>} events
+ * @param {number} durationMs
+ * @param {Array<any>} [existingZooms]
+ * @param {{ suppressedRanges?: Array<{ startMs: number; endMs: number }>, [key: string]: any }} [options]
  */
 export function recalculateSmartZoomsWithProtection(
   events,
@@ -182,13 +187,28 @@ export function recalculateSmartZoomsWithProtection(
   );
 
   const candidates = planSmartZooms(events, durationMs, plannerOpts);
-  const keptAuto = candidates.filter((cand) => {
-    const hitsPreserved = preserved.some((p) => overlaps(cand.startMs, cand.endMs, p.startMs, p.endMs));
-    if (hitsPreserved) return false;
-    const hitsSuppressed = suppressed.some((r) => overlaps(cand.startMs, cand.endMs, r.startMs, r.endMs));
-    if (hitsSuppressed) return false;
-    return true;
-  });
+  const usedIds = new Set(preserved.map((z) => z.id).filter(Boolean));
+  let nextIdNum = 1;
+  const allocateId = () => {
+    while (usedIds.has(`z${nextIdNum}`)) nextIdNum += 1;
+    const id = `z${nextIdNum}`;
+    usedIds.add(id);
+    nextIdNum += 1;
+    return id;
+  };
+
+  const keptAuto = candidates
+    .filter((cand) => {
+      const hitsPreserved = preserved.some((p) => overlaps(cand.startMs, cand.endMs, p.startMs, p.endMs));
+      if (hitsPreserved) return false;
+      const hitsSuppressed = suppressed.some((r) => overlaps(cand.startMs, cand.endMs, r.startMs, r.endMs));
+      if (hitsSuppressed) return false;
+      return true;
+    })
+    .map((cand) => ({
+      ...cand,
+      id: usedIds.has(cand.id) ? allocateId() : (usedIds.add(cand.id), cand.id),
+    }));
 
   return [...preserved, ...keptAuto].sort((a, b) => a.startMs - b.startMs);
 }

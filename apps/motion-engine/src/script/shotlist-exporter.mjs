@@ -54,7 +54,10 @@ export function exportShotlistFromScript(
       : [String(ds?.title || seg.id || '执行桌面操作')];
 
     const preservedPath = ds?.cvcapPath || prev?.cvcapPath || null;
-    const preservedStatus = prev?.status === 'recorded' && preservedPath ? 'recorded' : 'pending';
+    const preservedStatus =
+      (prev?.status === 'recorded' || prev?.status === 'approved') && preservedPath
+        ? prev.status
+        : 'pending';
 
     shots.push({
       shotId,

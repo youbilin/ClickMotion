@@ -10,6 +10,20 @@ import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
 import { validateDataScene } from '../primitives/data-stage.js';
 import { grainOpacity } from './film-grain.js';
+import { evaluatePrivacyDeliveryGate } from '../script/timeline-revision.mjs';
+
+function auditCvcapMountPrivacy(cvcapDir) {
+  const editPath = path.join(path.resolve(String(cvcapDir)), 'edit.json');
+  if (!fs.existsSync(editPath)) {
+    return { unbakedMasks: 0, unbakedCuts: 0, unbakedPortraitRemoval: false };
+  }
+  const edit = JSON.parse(fs.readFileSync(editPath, 'utf8'));
+  const unbakedMasks = Array.isArray(edit?.redactions) ? edit.redactions.length : 0;
+  const unbakedCuts = Array.isArray(edit?.cuts) ? edit.cuts.length : 0;
+  const bgMode = edit?.cameraPip?.backgroundMode;
+  const unbakedPortraitRemoval = Boolean(bgMode && bgMode !== 'none');
+  return { unbakedMasks, unbakedCuts, unbakedPortraitRemoval };
+}
 
 export function resolveCanvasDimensions(aspectRatio = '16:9', resolution = '1080p') {
   const res = String(resolution || '1080p').toLowerCase();
@@ -42,6 +56,7 @@ export function composeTimeline({
   resolution = '1080p',
   fps = 60,
   outputDir = null,
+  baseDir = null,
 } = {}) {
   const sourceScript = voiceResult?.updatedScript || script;
   if (!sourceScript || !Array.isArray(sourceScript.segments) || sourceScript.segments.length === 0) {
@@ -73,19 +88,28 @@ export function composeTimeline({
         || webCaptures[shotId]?.cvcapDir
         || null;
 
-      if (boundCvcap && fs.existsSync(path.resolve(String(boundCvcap)))) {
+      const resolvePath = (p) => {
+        const s = String(p);
+        return path.isAbsolute(s) ? s : (baseDir ? path.resolve(baseDir, s) : path.resolve(s));
+      };
+      const resolvedCvcap = boundCvcap ? resolvePath(boundCvcap) : null;
+
+      if (resolvedCvcap && fs.existsSync(resolvedCvcap)) {
         const mountId = seg.id;
-        cvcapMounts[mountId] = path.resolve(String(boundCvcap));
+        cvcapMounts[mountId] = resolvedCvcap;
         props.cvcapUrl = `/cvcap/${mountId}`;
       } else {
         const boundImg = props.imagePath
           || webCaptures[seg.id]?.imagePath
           || webCaptures[shotId]?.imagePath
           || null;
-        if (boundImg && fs.existsSync(path.resolve(String(boundImg)))) {
-          const assetKey = `${seg.id}${path.extname(boundImg) || '.png'}`;
-          assetMounts[assetKey] = path.resolve(String(boundImg));
+        const resolvedImg = boundImg ? resolvePath(boundImg) : null;
+        if (resolvedImg && fs.existsSync(resolvedImg)) {
+          const assetKey = `${seg.id}${path.extname(resolvedImg) || '.png'}`;
+          assetMounts[assetKey] = resolvedImg;
           props.imageUrl = `/assets/${assetKey}`;
+        } else if (resolvedCvcap) {
+          throw new Error(`Missing cvcap media for segment "${seg.id}": ${resolvedCvcap}`);
         }
       }
 
@@ -219,6 +243,16 @@ export async function renderMaster({
 
   if (timeline.geometryAudit?.ok === false) {
     throw new Error('Geometry audit failed. Correct the reported layout errors and run compose_scenes again.');
+  }
+
+  for (const [mountId, cvcapDir] of Object.entries(timeline.cvcapMounts || {})) {
+    const privacyAudit = auditCvcapMountPrivacy(cvcapDir);
+    const gate = evaluatePrivacyDeliveryGate({ deliveryTier: 'viewer-mp4', privacyAudit });
+    if (!gate.allowed) {
+      throw new Error(
+        `PRIVACY_DELIVERY_BLOCKED: Cannot render cvcap mount "${mountId}" with unbaked privacy edits (${gate.reasons.join(' ')}).`,
+      );
+    }
   }
 
   const outDir = path.resolve(

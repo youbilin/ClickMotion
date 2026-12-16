@@ -1555,6 +1555,7 @@ mod tests {
             scale: 1.6,
             source: "manual".into(),
             focus_points: vec![],
+            locked: None,
         });
         writer.finish(Some(1000), false).unwrap();
         if mixed {

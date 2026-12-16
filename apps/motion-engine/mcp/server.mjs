@@ -235,8 +235,20 @@ export async function handleToolCall(name, args = {}, context = {}) {
       const capturesDir = path.resolve(args.outputDir || path.join(wsDir, 'captures'));
       fs.mkdirSync(capturesDir, { recursive: true });
 
-      const shotlist = exportShotlistFromScript(script, { outputDir: capturesDir });
       const shotlistPath = path.resolve(args.shotlistPath || path.join(wsDir, 'shotlist.json'));
+      let existingShotlist = null;
+      if (fs.existsSync(shotlistPath)) {
+        try {
+          existingShotlist = JSON.parse(fs.readFileSync(shotlistPath, 'utf8'));
+        } catch {
+          existingShotlist = null;
+        }
+      }
+      const shotlist = exportShotlistFromScript(script, {
+        outputDir: capturesDir,
+        existingShotlist,
+        selectedShotIds: args.selectedShotIds || null,
+      });
       fs.writeFileSync(shotlistPath, JSON.stringify(shotlist, null, 2), 'utf8');
       const deepLink = buildShotlistDeepLink(shotlistPath);
 
@@ -322,10 +334,14 @@ export async function handleToolCall(name, args = {}, context = {}) {
       const mergedCvcap = { ...(args.cvcapPaths || {}) };
       const shotlistFile = path.join(wsDir, 'shotlist.json');
       if (fs.existsSync(shotlistFile)) {
+        const shotlistDir = path.dirname(shotlistFile);
         const sl = JSON.parse(fs.readFileSync(shotlistFile, 'utf8'));
         for (const s of sl.shots || []) {
           if (s.cvcapPath && !mergedCvcap[s.shotId]) {
-            mergedCvcap[s.shotId] = s.cvcapPath;
+            const rawPath = String(s.cvcapPath);
+            mergedCvcap[s.shotId] = path.isAbsolute(rawPath)
+              ? rawPath
+              : path.resolve(shotlistDir, rawPath);
           }
         }
       }
@@ -340,6 +356,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         aspectRatio: args.aspectRatio,
         resolution: args.resolution || '1080p',
         fps: args.fps || 60,
+        baseDir: wsDir,
       });
       await layoutCanvases(timeline);
       await compileCodeSteps(timeline);

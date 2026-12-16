@@ -739,6 +739,21 @@ mod tests {
             down: false,
         });
         writer.push_event(EventRecord {
+            t: 300,
+            kind: "click".to_string(),
+            nx: 0.2,
+            ny: 0.3,
+            keys: None,
+            delta_y: None,
+            target: Some(EventTarget {
+                name: "Sign In".to_string(),
+                control_type: "Button".to_string(),
+                bbox: Some(NormRect { x: 0.15, y: 0.25, w: 0.12, h: 0.06 }),
+                source: "uia".to_string(),
+                is_password: false,
+            }),
+        });
+        writer.push_event(EventRecord {
             t: 500,
             kind: "click".to_string(),
             nx: 0.4,

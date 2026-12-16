@@ -3,8 +3,10 @@ import { ResolutionSelector } from './ResolutionSelector';
 import type { CaptureResolution, LoadedShotlist, OpenedPackage } from '../types';
 import {
   approveShot,
+  openPackageByDir,
   openSelectorForRecording,
   rejectShot,
+  revertShot,
   showShotGuideOverlay,
 } from '../bridge';
 
@@ -93,10 +95,37 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
   };
 
   const handleRetake = async () => {
-    if (activePackage) {
+    if (activePackage && activePackage.packageDir !== currentShot?.cvcapPath) {
       await rejectShot(activePackage.packageDir);
     }
     await handleStartShot();
+  };
+
+  const handleRevertShot = async () => {
+    if (!currentShot) return;
+    setNotice('');
+    try {
+      const updated = await revertShot(loaded.filePath, currentShot.shotId);
+      onUpdateShotlist(updated);
+      setNotice(`已恢复镜头 ${currentShot.shotId} 的上一版本。`);
+    } catch (err: any) {
+      setNotice(err?.message || '恢复上一版本失败');
+    }
+  };
+
+  const handleOpenRecordedTake = async () => {
+    if (!currentShot?.cvcapPath) return;
+    setNotice('');
+    try {
+      const baseDir = loaded.filePath.replace(/[\\/][^\\/]+$/, '');
+      const rawPath = currentShot.cvcapPath;
+      const isAbs = /^(?:[a-zA-Z]:[\\/]|\/)/.test(rawPath);
+      const resolved = isAbs ? rawPath : `${baseDir}/${rawPath.replace(/^\.\//, '')}`;
+      const pkg = await openPackageByDir(resolved);
+      onOpenForPolish(pkg, activeIdx, shotlist.shots.length);
+    } catch (err: any) {
+      setNotice(err?.message || '无法打开已录素材');
+    }
   };
 
   return (
@@ -196,8 +225,18 @@ export const ShotlistView: React.FC<ShotlistViewProps> = ({
 
             <div className="action-row" style={{ marginTop: 8 }}>
               <button type="button" className="btn-primary" onClick={handleStartShot}>
-                {activePackage ? '重录本镜' : '开始本镜'}
+                {activePackage || currentShot.status !== 'pending' ? '重录本镜' : '开始本镜'}
               </button>
+              {!activePackage && currentShot.cvcapPath && (
+                <button type="button" className="btn-secondary" onClick={handleOpenRecordedTake}>
+                  查看已录素材
+                </button>
+              )}
+              {currentShot.status !== 'pending' && (
+                <button type="button" className="btn-secondary" onClick={handleRevertShot}>
+                  恢复上一版
+                </button>
+              )}
               {activePackage && (
                 <>
                   <button

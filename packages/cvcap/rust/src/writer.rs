@@ -1,5 +1,5 @@
 use crate::format::{
-    cluster_events_to_zooms, CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord,
+    plan_smart_zooms, CursorSample, CvfHeader, CvcapManifest, EditRecipe, EventRecord,
     DirtyRect, FrameKind, IndexRecord, ManifestSource, ManifestTracks, ManifestVideo, RedactionEntry,
     TileEncoding, CVCAP_SCHEMA, CVCF_VERSION, DEFAULT_KEYFRAME_INTERVAL_MS, DEFAULT_TILE_SIZE,
     DELTA_TILE_RATIO_LIMIT,
@@ -424,7 +424,7 @@ impl CvcapWriter {
             .map_err(|e| format!("Write events.jsonl failed: {e}"))?;
 
         if auto_zoom && self.edit_recipe.zooms.is_empty() && !self.events.is_empty() {
-            self.edit_recipe.zooms = cluster_events_to_zooms(&self.events, total_duration);
+            self.edit_recipe.zooms = plan_smart_zooms(&self.events, total_duration);
         }
 
         for ev in &self.events {

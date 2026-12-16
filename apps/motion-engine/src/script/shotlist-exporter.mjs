@@ -1,5 +1,21 @@
 import { SHOTLIST_SCHEMA, validateShotlist } from '../../../../packages/cvcap/index.js';
 
+// Assign IDs once in script order, before filtering or resolving capture paths.
+export function desktopShotIds(segments) {
+  const ids = new Map();
+  const seen = new Set();
+  for (const seg of segments) {
+    if (!seg.desktopShot && seg.sourceKind !== 'desktop-capture') continue;
+    const base = String(seg.desktopShot?.shotId || `shot_${String(ids.size + 1).padStart(2, '0')}`);
+    let id = base;
+    let suffix = 2;
+    while (seen.has(id)) id = `${base}_copy_${suffix++}`;
+    seen.add(id);
+    ids.set(seg, id);
+  }
+  return ids;
+}
+
 /**
  * Extracts desktop-capture segments from `script.json` into a validated
  * `clickvideo.shotlist/1` task list for ClickCapture.
@@ -29,22 +45,9 @@ export function exportShotlistFromScript(
       ? selectedShotIds
       : null;
 
-  const seenIds = new Set();
   const shots = [];
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
+  for (const [seg, shotId] of desktopShotIds(segments)) {
     const ds = seg.desktopShot;
-    if (!ds && seg.sourceKind !== 'desktop-capture') continue;
-
-    const baseShotId = String(ds?.shotId || `shot_${String(shots.length + 1).padStart(2, '0')}`);
-    let shotId = baseShotId;
-    let copyIdx = 2;
-    while (seenIds.has(shotId)) {
-      shotId = `${baseShotId}_copy_${copyIdx}`;
-      copyIdx += 1;
-    }
-    seenIds.add(shotId);
 
     if (selectedSet && !selectedSet.has(shotId)) continue;
 
@@ -53,7 +56,7 @@ export function exportShotlistFromScript(
       ? ds.steps.slice(0, 4).map((s) => String(s).trim()).filter(Boolean)
       : [String(ds?.title || seg.id || '执行桌面操作')];
 
-    const preservedPath = ds?.cvcapPath || prev?.cvcapPath || null;
+    const preservedPath = prev?.cvcapPath || ds?.cvcapPath || null;
     const preservedStatus =
       (prev?.status === 'recorded' || prev?.status === 'approved') && preservedPath
         ? prev.status

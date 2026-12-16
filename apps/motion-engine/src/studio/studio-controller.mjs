@@ -16,9 +16,13 @@ export function createStudioController(initialTimeline) {
   let proposalSeq = 1;
 
   function findObject(timeline, shotId, objectId) {
-    const shot = (timeline.shots || []).find((s) => s.shotId === shotId);
+    const shot = (timeline.shots || timeline.segments || []).find(
+      s => (s.desktopShot?.shotId || s.shotId || s.props?.shotId || s.id) === shotId,
+    );
     if (!shot) return { shot: null, obj: null };
-    const collections = [shot.captions, shot.overlays, shot.objects];
+    const globalCues = timeline.captions?.filter(c =>
+      shot.id && (c.sceneId === shot.id || c.segmentId === shot.id));
+    const collections = [shot.captions, shot.overlays, shot.objects, globalCues];
     for (const col of collections) {
       if (!Array.isArray(col)) continue;
       const obj = col.find((o) => o.id === objectId);
@@ -55,15 +59,20 @@ export function createStudioController(initialTimeline) {
     return { ok: true, revision: state.revision, object: structuredClone(obj) };
   }
 
+  function restore(snapshot) {
+    const revision = state.revision + 1;
+    for (const key of new Set([...fieldAudit.keys(), ...snapshot.fieldAudit.keys()])) {
+      if (fieldAudit.get(key) !== snapshot.fieldAudit.get(key)) fieldAudit.set(key, revision);
+    }
+    state = { revision, timeline: { ...snapshot.timeline, revision } };
+  }
+
   function undo() {
     if (undoStack.length === 0) {
       return { ok: false, error: 'NOTHING_TO_UNDO', revision: state.revision };
     }
     redoStack.push(snapshot());
-    const prev = undoStack.pop();
-    state = { revision: prev.revision, timeline: prev.timeline };
-    fieldAudit.clear();
-    for (const [k, v] of prev.fieldAudit.entries()) fieldAudit.set(k, v);
+    restore(undoStack.pop());
     return { ok: true, revision: state.revision, timeline: structuredClone(state.timeline) };
   }
 
@@ -72,10 +81,7 @@ export function createStudioController(initialTimeline) {
       return { ok: false, error: 'NOTHING_TO_REDO', revision: state.revision };
     }
     undoStack.push(snapshot());
-    const next = redoStack.pop();
-    state = { revision: next.revision, timeline: next.timeline };
-    fieldAudit.clear();
-    for (const [k, v] of next.fieldAudit.entries()) fieldAudit.set(k, v);
+    restore(redoStack.pop());
     return { ok: true, revision: state.revision, timeline: structuredClone(state.timeline) };
   }
 

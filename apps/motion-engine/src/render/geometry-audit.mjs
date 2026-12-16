@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { checkMountPrivacy } from './mount-privacy.mjs';
 import { startStageHost } from './stage-host.mjs';
 import { launchBrowser } from './browser.mjs';
 import { transitionDuration } from './carry-over.js';
@@ -103,6 +104,8 @@ async function contactSheet(page, timeline, dir) {
 }
 
 export async function auditGeometry(timeline, dir, { skipGeometryAudit, generateContactSheet } = {}) {
+  const blocked = checkMountPrivacy(timeline);
+  if (blocked) return { geometryAudit: null, contactSheetPath: null, privacyBlock: blocked };
   if (skipGeometryAudit && !generateContactSheet) return { geometryAudit: null, contactSheetPath: null };
   const host = await startStageHost(timeline);
   let browser;

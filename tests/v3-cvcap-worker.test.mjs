@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { launchBrowser } from '../apps/motion-engine/src/render/browser.mjs';
 import { startStageHost } from '../apps/motion-engine/src/render/stage-host.mjs';
 import {
-  CvcapWriter, decodeIndexRecords, openCvcap, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers,
+  CvcapWriter, decodeIndexRecords, openCvcap, openCvcapFromBaseUrl, openCvcapFromBlob, openCvcapFromBuffers, validateCvcap,
 } from '../packages/cvcap/index.js';
 import { installCvcapDecodeWorker } from '../packages/cvcap/src/cvcap-decode.worker.js';
 import { socketSource } from '../packages/cvcap/src/cvf-socket.js';
@@ -283,6 +280,66 @@ function packageFetch({ manifest, framesIdx }, streamResponse) {
   };
 }
 
+test('Capture rejects missing or invalid edits before preview and preserves legacy masks', async t => {
+  const { root, pkgDir, options } = await makePackage();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const manifest = JSON.parse(options.manifest);
+  const recipe = JSON.parse(readFileSync(join(pkgDir, 'edit.json')));
+  const mask = { id: 'm', x: 0.1, y: 0.3, w: 0.2, h: 0.4, mode: 'solid', startMs: 0, endMs: 400 };
+  recipe.redactions = [mask];
+  recipe.cameraPip = { enabled: true, backgroundMode: 'blur' };
+  const openHttp = (body, status = 200) => {
+    const fetch = packageFetch({ ...options, manifest: JSON.stringify(manifest) }, () => new Response(options.screenCvf));
+    return openCvcapFromBaseUrl('http://localhost/pkg/demo', {
+      strictEdit: true,
+      fetch: (url, opts) => url.endsWith('/' + (manifest.tracks.edit ?? 'edit.json'))
+        ? new Response(body, { status }) : fetch(url, opts),
+    });
+  };
+  const openBlob = editJson => openCvcapFromBlob({
+    ...options, manifest, screenCvf: new Blob([options.screenCvf]), strictEdit: true, editJson,
+  });
+  manifest.tracks.edit = 'custom.json';
+  writeFileSync(join(pkgDir, 'manifest.json'), JSON.stringify(manifest));
+  const nodeReader = await openCvcap(pkgDir);
+  t.after(() => nodeReader.close());
+  // The declared path takes precedence even if an old edit.json is present.
+  await assert.rejects(openHttp('', 404), /custom.json/);
+  await assert.rejects(openBlob(null), /custom.json/);
+  await assert.rejects(nodeReader.getEditRecipe(), /custom.json/);
+  assert.equal((await validateCvcap(pkgDir)).ok, false);
+  for (const bad of ['', '{', 'null', '{}', JSON.stringify({ ...recipe, redactions: [null] }),
+    JSON.stringify({ ...recipe, redactions: [{ ...mask, w: 0 }] }),
+    JSON.stringify({ ...recipe, cuts: [{ startMs: 200, endMs: 100 }] }),
+    JSON.stringify({ ...recipe, cameraPip: { backgroundMode: 'blur', backgroundRemoval: 'none' } })]) {
+    await assert.rejects(openHttp(bad), /Invalid edit.json/);
+    await assert.rejects(openBlob(bad), /Invalid edit.json/);
+    writeFileSync(join(pkgDir, 'custom.json'), bad);
+    await assert.rejects(nodeReader.getEditRecipe(), /Invalid edit.json/);
+    assert.equal((await validateCvcap(pkgDir)).ok, false);
+  }
+  const valid = JSON.stringify(recipe);
+  writeFileSync(join(pkgDir, 'custom.json'), valid);
+  assert.equal((await validateCvcap(pkgDir)).ok, true);
+  assert.deepEqual((await nodeReader.getEditRecipe()).redactions, [mask]);
+  for (const track of ['custom.json', null, undefined]) {
+    manifest.tracks.edit = track;
+    for (const open of [openHttp, openBlob]) {
+      const reader = await open(valid);
+      const edit = await reader.getEditRecipe();
+      assert.deepEqual(edit.redactions, [mask]);
+      assert.equal(edit.cameraPip.backgroundRemoval, 'blur');
+      await reader.close();
+    }
+  }
+  await assert.rejects(openHttp('', 503), /503/);
+  await assert.rejects(openHttp(''), /Invalid edit.json/);
+  for (const reader of [await openHttp('', 404), await openBlob(null)]) {
+    assert.deepEqual((await reader.getEditRecipe()).redactions, []);
+    await reader.close();
+  }
+});
+
 test('V3 HTTP seeks read only the header and indexed keyframe/delta, including after worker fallback', async (t) => {
   const fixture = await makePackage();
   t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
@@ -517,40 +574,6 @@ test('V3 Chromium reads only the CVF header, indexed anchor and delta from Click
   assert.deepEqual(new Uint8Array(data), fixture.expected);
 });
 
-test('V3 Chromium requests only the indexed anchor and delta over the real Rust socket', async (t) => {
-  const fixture = await makePackage();
-  const build = runCargo('build', 'apps/capture-studio/src-tauri/asset-server/Cargo.toml',
-    ['--locked', '--example', 'serve_fixture', '--message-format=json'], { stdio: 'pipe' });
-  assert.equal(build.status, 0, String(build.stderr));
-  const executable = String(build.stdout).trim().split('\n').map((line) => JSON.parse(line))
-    .find((entry) => entry.target?.name === 'serve_fixture' && entry.executable).executable;
-  const server = spawn(executable, [fixture.pkgDir], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-  const ended = once(server, 'exit');
-  t.after(async () => {
-    server.stdin.end();
-    await ended;
-    rmSync(fixture.root, { recursive: true, force: true });
-  });
-  const lines = createInterface({ input: server.stdout });
-  const [baseUrl] = await Promise.race([once(lines, 'line'), ended]);
-  assert.match(baseUrl, /\/pkg\/fixture$/);
-  const host = await startStageHost();
-  t.after(() => host.close());
-  const browser = await launchBrowser();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const http = [];
-  page.on('request', (req) => { if (/\.(idx|cvf)$/.test(req.url())) http.push(req.url()); });
-  await page.goto(host.stageUrl);
-  const { data, reads, workerCount } = await seekInChromium(page, baseUrl);
-  assert.deepEqual(http, []);
-  assert.equal(workerCount, 1);
-  assert.deepEqual(new Uint8Array(data), fixture.expected);
-  const { framesIdx } = fixture.options;
-  assert.deepEqual(reads, [[0, 0, framesIdx.length], [1, 0, 16],
-    ...decodeIndexRecords(framesIdx).slice(2, 4).map(({ offset, length }) => [1, offset, length])]);
-});
-
 function seekInChromium(page, baseUrl) {
   return page.evaluate(async (url) => {
     const { openCvcapFromBaseUrl } = await import('/packages/cvcap/browser.js');
@@ -741,80 +764,4 @@ test('V3 WASM reports corrupt tile errors without switching backend or poisoning
   assert.equal(worker.terminated, false);
   assert.deepEqual((await reader.getFrameAt(0)).data, fixture.first);
   await reader.close();
-});
-
-test('V3 built ClickCapture decodes CVF in Chromium workers and handles a missing WASM asset', async (t) => {
-  const host = await startStageHost({ cvcapMounts: { ui: 'apps/capture-studio/dist-web' } });
-  t.after(() => host.close());
-  const browser = await launchBrowser();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(10000);
-  const zstdRequests = [];
-  const wasmRequests = [];
-  page.on('request', (request) => {
-    if (request.url().includes('/zstd-codec-')) zstdRequests.push(request.url());
-    if (request.url().endsWith('.wasm')) wasmRequests.push(request.url());
-  });
-  // Observe the real worker response so a silent main-thread fallback cannot pass.
-  await page.addInitScript(() => {
-    window.Worker = class extends Worker {
-      constructor(...args) {
-        super(...args);
-        window.currentWorker = this;
-        window.workerBackend = null;
-        window.seekResult = null;
-        window.workerResult = null;
-        this.addEventListener('error', (event) => { window.workerResult = event.message || 'worker error'; });
-        this.addEventListener('message', async ({ data }) => {
-          if (data.error) window.workerResult = data.error.message;
-          if (data.type === 'ready') window.workerBackend = data.backend;
-          if (data.requestId === -1 && data.error) window.seekResult = data.error.message;
-          if (data.type === 'frame') {
-            // Keep the 4K buffer in Chromium. Only send the digest to the test.
-            const pixels = new Uint8Array(data.frame.data, 0, data.frame.byteLength);
-            const result = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.slice())));
-            if (data.requestId === -1) window.seekResult = result;
-            else window.workerResult = result;
-          }
-        });
-      }
-    };
-  });
-  await page.goto(`${host.baseUrl}/cvcap/ui/index.html`);
-  const largePkg = makeRust4kPackage(t);
-  const rgba = Buffer.alloc(3840 * 2160 * 4);
-  const digest = (pixels) => [...createHash('sha256').update(pixels).digest()];
-  for (const [codec, backend, large] of [
-    ['qoi', 'rust-wasm'], ['lz4', 'rust-wasm'], ['webp', 'native-webp'], ['zpng', 'rust-wasm'],
-    ['zpng', 'rust-wasm', true],
-    ['qoi', 'js'], ['lz4', 'js'], ['zpng', 'js'],
-    ['zpng', 'js', true],
-  ]) {
-    if (codec === 'qoi' && backend === 'js') await page.route('**/*.wasm', (route) => route.abort());
-    const previousRequests = wasmRequests.length;
-    const fixture = large ? { pkgDir: largePkg } : await makePackage(`cvf-tile-${codec}`);
-    if (!large) t.after(() => rmSync(fixture.root, { recursive: true, force: true }));
-    const [worker] = await Promise.all([
-      page.waitForEvent('worker'),
-      page.locator('input[webkitdirectory]').setInputFiles(fixture.pkgDir),
-    ]);
-    assert.match(worker.url(), /cvcap-decode\.worker-.*\.js$/);
-    await page.waitForFunction(() => window.workerResult != null);
-    const result = await page.evaluate(() => window.workerResult);
-    assert.ok(Array.isArray(result), `${codec}: ${typeof result === 'string' ? result : 'missing frame'}`);
-    assert.deepEqual(result, digest(large ? paintRust4kFrame(rgba, 0) : fixture.first), codec);
-    assert.equal(await page.evaluate(() => window.workerBackend), backend, codec);
-    assert.equal(wasmRequests.length - previousRequests, codec === 'webp' ? 0 : 1);
-    await page.evaluate((timeMs) => window.currentWorker.postMessage({ type: 'get-frame', requestId: -1, timeMs }), large ? 500 : 366);
-    await page.waitForFunction(() => window.seekResult != null);
-    const seek = await page.evaluate(() => window.seekResult);
-    assert.ok(Array.isArray(seek), `${codec} seek: ${typeof seek === 'string' ? seek : 'missing frame'}`);
-    assert.deepEqual(seek, digest(large ? paintRust4kFrame(rgba, 5) : fixture.expected), `${codec} ${backend} seek`);
-    assert.equal(zstdRequests.length > 0, codec === 'zpng' && backend === 'js');
-    await Promise.all([
-      worker.waitForEvent('close', { timeout: 5000 }),
-      page.getByRole('button', { name: '←' }).click(),
-    ]);
-  }
 });

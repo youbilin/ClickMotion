@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -61,6 +61,9 @@ export async function probeMedia(filePath, { ffprobeBin = 'ffprobe' } = {}) {
     height: Number(videoStream.height) || 0,
     fps,
     durationMs,
+    videoEndMs: Number(videoStream.duration) > 0
+      ? Math.round((Number(videoStream.duration) + Number(videoStream.start_time || 0) - Number(info.format?.start_time || 0)) * 1000)
+      : durationMs,
     nbFrames,
     hasAudio: Boolean(audioStream),
     videoCodec: videoStream.codec_name || 'unknown',
@@ -224,43 +227,39 @@ export async function detectVisualChanges(
   };
 }
 
+// Spend scarce overview slots on the onset of separate bursts before showing
+// follow-up changes such as the disappearance of a short-lived notification.
+export function overviewCandidates(changes, limit) {
+  if (limit <= 0) return [];
+  if (changes.length <= limit) return changes;
+  const starts = [];
+  const rest = [];
+  for (const change of changes) {
+    if (!starts.length || change.timeMs - starts.at(-1).timeMs >= 600) starts.push(change);
+    else rest.push(change);
+  }
+  const spread = (items, n) => Array.from({ length: n }, (_, index) =>
+    items[n === 1 ? 0 : Math.round(index * (items.length - 1) / (n - 1))]);
+  if (starts.length >= limit) return spread(starts, limit);
+  return [...starts, ...spread(rest, limit - starts.length)].sort((a, b) => a.timeMs - b.timeMs);
+}
+
 function extractFrameAtMs({ assetPath, meta, timeMs, outDir, ffmpegBin = 'ffmpeg' }) {
-  mkdirSync(outDir, { recursive: true });
-  const frameDurationMs = Math.ceil(1000 / Math.max(1, meta.fps || 30));
-  const maxSeekMs = Math.max(0, meta.durationMs - frameDurationMs);
-  const clampedMs = Math.max(0, Math.min(maxSeekMs, Math.round(timeMs)));
-  const framePath = join(outDir, `frame-${clampedMs}ms.png`);
-
-  execFileSync(
-    ffmpegBin,
-    [
-      '-v', 'error',
-      '-y',
-      '-ss', (clampedMs / 1000).toFixed(3),
-      '-i', assetPath,
-      '-frames:v', '1',
-      framePath,
-    ],
-  );
-
-  if (!existsSync(framePath) || statSync(framePath).size === 0) {
-    // Fallback for end-of-stream edge cases: grab the last decodable frame
-    execFileSync(
-      ffmpegBin,
-      [
-        '-v', 'error',
-        '-y',
-        '-sseof', '-0.1',
-        '-i', assetPath,
-        '-frames:v', '1',
-        framePath,
-      ],
-    );
-  }
-
-  if (!existsSync(framePath) || statSync(framePath).size === 0) {
-    return { ok: false, clampedMs, framePath: null };
-  }
+  // Never substitute another time or a prior file for an audio-only tail.
+  const endMs = Math.min(meta.videoEndMs, meta.durationMs);
+  if (!Number.isFinite(timeMs) || timeMs < 0 || timeMs > endMs ||
+      (timeMs === endMs && endMs < meta.durationMs)) return { ok: false };
+  const lastFrameMs = Math.max(0, endMs - Math.ceil(1000 / Math.max(1, meta.fps)));
+  const clampedMs = Math.min(lastFrameMs, Math.round(timeMs));
+  const png = execFileSync(ffmpegBin, [
+    '-v', 'error', '-ss', (clampedMs / 1000).toFixed(3), '-i', assetPath,
+    '-map', '0:v:0', '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+  ], { maxBuffer: 128 * 1024 * 1024 });
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) return { ok: false };
+  const dir = join(outDir, meta.digest);
+  mkdirSync(dir, { recursive: true });
+  const framePath = join(dir, `frame-${clampedMs}ms-${randomUUID()}.png`);
+  writeFileSync(framePath, png, { flag: 'wx' });
   return { ok: true, clampedMs, framePath };
 }
 
@@ -300,6 +299,9 @@ export async function inspectMedia({
   }
 
   const meta = await probeMedia(assetPath, { ffprobeBin });
+  if (authScope.assetDigest && meta.digest !== authScope.assetDigest) {
+    return { ok: false, error: 'SOURCE_CHANGED', sentImages: 0 };
+  }
 
   if (action === 'overview') {
     const visual = await detectVisualChanges(assetPath, {
@@ -311,12 +313,9 @@ export async function inspectMedia({
     const remainingBudget = Math.max(0, (budget?.maxImageCalls ?? 0) - (budget?.usedImageCalls ?? 0));
     const overviewFrames = [];
     if (canSendImages && outDir && remainingBudget > 0) {
-      const candidateTimes = visual.changes.length > 0
-        ? visual.changes.slice(0, Math.min(remainingBudget, 4)).map((c) => ({
-            timeMs: c.timeMs,
-            observationId: c.observationId,
-          }))
-        : [{ timeMs: Math.round(meta.durationMs / 2), observationId: null }];
+      const candidateTimes = visual.changes.length
+        ? overviewCandidates(visual.changes, Math.min(remainingBudget, 4))
+        : [{ timeMs: Math.round(meta.videoEndMs / 2), observationId: null }];
       for (const cand of candidateTimes) {
         const extracted = extractFrameAtMs({
           assetPath,
@@ -343,6 +342,9 @@ export async function inspectMedia({
         numSamples: visual.numSamples,
         analysisWidth: visual.analysisWidth,
         analysisHeight: visual.analysisHeight,
+        sampledImageTimesMs: overviewFrames.map(f => f.timeMs),
+        unpicturedObservationIds: visual.changes.filter(c => !overviewFrames.some(f => f.observationId === c.observationId))
+          .map(c => c.observationId),
       },
       overviewFrames,
       imagesReturned: overviewFrames.length,

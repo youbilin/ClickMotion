@@ -81,9 +81,10 @@ export function evaluatePrivacyDeliveryGate({
 }
 
 function findSegmentIndex(segments, shotId) {
-  return segments.findIndex(
-    (s) => s.shotId === shotId || s.props?.shotId === shotId || s.id === shotId,
+  const idx = segments.findIndex(
+    (s) => s.desktopShot?.shotId === shotId || s.shotId === shotId || s.props?.shotId === shotId,
   );
+  return idx >= 0 ? idx : segments.findIndex(s => s.id === shotId);
 }
 
 function recomputeComposedSegments(segments, { shiftedFromMs, deltaMs, captions = [], voiceovers = [] }) {
@@ -171,9 +172,11 @@ export function applyShotTakeSwap(
         durationMs: s.durationMs,
         assetDigest: s.assetDigest || null,
         cvcapPath: prevCvcapPath,
+        cvcapUrl: s.props?.cvcapUrl ?? null,
       };
       return {
         ...s,
+        ...(cvcapPath && { props: { ...s.props, cvcapUrl: `/cvcap/${s.id}` } }),
         activeTakeId: takeId,
         durationMs: nextDurationMs,
         assetDigest,
@@ -262,6 +265,7 @@ export function revertShotTakeSwap(timeline, { shotId }) {
       if (i !== idx) return { ...s };
       return {
         ...s,
+        ...(Object.hasOwn(prev, 'cvcapUrl') && { props: { ...s.props, cvcapUrl: prev.cvcapUrl } }),
         activeTakeId: prev.takeId,
         durationMs: prev.durationMs,
         assetDigest: prev.assetDigest,
@@ -278,6 +282,8 @@ export function revertShotTakeSwap(timeline, { shotId }) {
     const nextCvcapMounts = { ...(timeline.cvcapMounts || {}) };
     if (prev.cvcapPath) {
       nextCvcapMounts[target.id] = prev.cvcapPath;
+    } else {
+      delete nextCvcapMounts[target.id];
     }
 
     return {

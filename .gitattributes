@@ -1,0 +1,3 @@
+packages/cvcap/** -text
+*.crate binary
+*.sh text eol=lf

@@ -79,6 +79,11 @@ impl Codec {
             "16",
             "-slicecrc",
             "1",
+            // Bound the uncommitted tail when the encoder is interrupted.
+            "-cluster_time_limit",
+            "250",
+            "-flush_packets",
+            "1",
             "-f",
             "matroska",
         ]);
@@ -225,6 +230,9 @@ fn threshold_is_strict_and_probe_failure_keeps_tiles() {
     assert_eq!(track.write(Path::new("."), 64, 64, 60, &[]).unwrap(), None);
     assert!(!track.choose(0, 100));
     assert!(!track.finish().unwrap());
+    let mut forced = Track::new("nonexistent-cvcap-test-encoder".into(), true);
+    assert!(forced.choose(0, 100));
+    assert!(forced.write(Path::new("."), 64, 64, 60, &[]).is_err());
 }
 fn stop(slot: &mut Option<Child>) {
     if let Some(mut child) = slot.take() {

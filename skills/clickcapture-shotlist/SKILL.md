@@ -1,11 +1,11 @@
 ---
 name: clickcapture-shotlist
-description: Coordinate Windows desktop screen recordings between ClickMotion (`export_shotlist`) and ClickCapture (`apps/capture-studio`) using `shotlist.json`, `cvcap://shoot?list=...` deep links, and lossless `.cvcap` packages. Use whenever a video requires real native Windows GUI operations alongside ClickMotion scenes.
+description: Coordinate Windows desktop screen recordings between ClickMotion (`export_shotlist`) and ClickCapture using `shotlist.json`, `cvcap://shoot?list=...` deep links, and lossless `.cvcap` packages. Use whenever a video requires real native Windows GUI operations alongside ClickMotion scenes.
 ---
 
 # ClickCapture Shotlist & `.cvcap` Handoff Skill
 
-ClickVideo V2 strictly separates **ClickMotion** (`apps/motion-engine`) from **ClickCapture** (`apps/capture-studio`) via the shared `packages/cvcap` contract.
+ClickVideo V2 strictly separates **ClickMotion** (`apps/motion-engine`) from **ClickCapture** via the shared `packages/cvcap` contract.
 
 ## 1. Media Boundary Rule
 

@@ -63,6 +63,8 @@ pub struct CvcapWriter {
     prev_rgba: Option<Vec<u8>>,
     zpng_keyframe: crate::zpng::Encoder,
     frame_count: usize,
+    has_mkv: bool,
+    sidecar_counts: Option<(usize, usize)>,
     last_keyframe_idx: u32,
     last_keyframe_ms: Option<u32>,
     last_t_ms: u32,
@@ -135,6 +137,8 @@ impl CvcapWriter {
             prev_rgba: None,
             zpng_keyframe: Default::default(),
             frame_count: 0,
+            has_mkv: false,
+            sidecar_counts: None,
             last_keyframe_idx: 0,
             last_keyframe_ms: None,
             last_t_ms: 0,
@@ -234,6 +238,7 @@ impl CvcapWriter {
         }
         let (kind, offset, length) = if let Some(index) = mkv {
             // The first changed tile frame after an MKV run must stand alone.
+            self.has_mkv = true;
             self.last_keyframe_ms = None;
             self.last_keyframe_idx = frame_idx;
             match &mut self.prev_rgba {
@@ -388,13 +393,24 @@ impl CvcapWriter {
         self.camera_rel = rel;
     }
 
+    /// Read the recording events before committing a producer-supplied edit recipe.
+    pub fn events(&self) -> &[EventRecord] {
+        &self.events
+    }
+
     pub fn edit_recipe_mut(&mut self) -> &mut EditRecipe {
         &mut self.edit_recipe
     }
 
-    pub fn finish(mut self, duration_ms: Option<u64>, auto_zoom: bool) -> Result<CvcapManifest, String> {
-        self.finished = true;
-        let mkv = self.ffv1.take().map(crate::ffv1::Track::finish).transpose()?.unwrap_or(false);
+    /// Flush a consistent prefix without publishing a finished manifest.
+    /// The caller records the corresponding byte lengths in its own journal.
+    pub fn checkpoint(&mut self) -> Result<CvcapManifest, String> {
+        if self.frame_count == 0 { return Err("No captured frames".into()); }
+        self.flush_prefix()?;
+        Ok(self.manifest(u64::from(self.last_t_ms) + 1, self.has_mkv))
+    }
+
+    fn flush_prefix(&mut self) -> Result<(), String> {
         self.cvf_writer
             .flush()
             .map_err(|e| format!("Flush screen.cvf failed: {e}"))?;
@@ -402,57 +418,33 @@ impl CvcapWriter {
             .flush()
             .map_err(|e| format!("Flush frames.idx failed: {e}"))?;
 
+        let (cursor, events) = self.sidecar_counts.unwrap_or_default();
+        let create = self.sidecar_counts.is_none();
+        write_records(&self.package_dir.join("cursor.jsonl"), &self.cursor_samples[cursor..], create)?;
+        write_records(&self.package_dir.join("events.jsonl"), &self.events[events..], create)?;
+        self.sidecar_counts = Some((self.cursor_samples.len(), self.events.len()));
+        Ok(())
+    }
+
+    pub fn finish(mut self, duration_ms: Option<u64>, auto_zoom: bool) -> Result<CvcapManifest, String> {
+        self.finished = true;
+        let mkv = self.ffv1.take().map(crate::ffv1::Track::finish).transpose()?.unwrap_or(false);
+        self.flush_prefix()?;
         let frame_step_ms = (1000 / self.config.nominal_fps.max(1)) as u64;
         let total_duration = duration_ms.unwrap_or_else(|| {
             (self.last_t_ms as u64) + if self.frame_count > 0 { frame_step_ms } else { 0 }
         });
 
-        let mut cursor_buf = String::new();
-        for c in &self.cursor_samples {
-            cursor_buf.push_str(&serde_json::to_string(c).map_err(|e| e.to_string())?);
-            cursor_buf.push('\n');
-        }
-        fs::write(self.package_dir.join("cursor.jsonl"), cursor_buf)
-            .map_err(|e| format!("Write cursor.jsonl failed: {e}"))?;
+        apply_recording_edits(&mut self.edit_recipe, &self.events, total_duration, auto_zoom);
+        let manifest = self.manifest(total_duration, mkv);
+        // Only a published manifest makes a package visible to other applications.
+        atomic_write_json(&self.package_dir.join("edit.json"), &self.edit_recipe)?;
+        atomic_write_json(&self.package_dir.join("manifest.json"), &manifest)?;
+        Ok(manifest)
+    }
 
-        let mut events_buf = String::new();
-        for ev in &self.events {
-            events_buf.push_str(&serde_json::to_string(ev).map_err(|e| e.to_string())?);
-            events_buf.push('\n');
-        }
-        fs::write(self.package_dir.join("events.jsonl"), events_buf)
-            .map_err(|e| format!("Write events.jsonl failed: {e}"))?;
-
-        if auto_zoom && self.edit_recipe.zooms.is_empty() && !self.events.is_empty() {
-            self.edit_recipe.zooms = plan_smart_zooms(&self.events, total_duration);
-        }
-
-        for ev in &self.events {
-            if let Some(ref target) = ev.target {
-                if target.is_password {
-                    if let Some(b) = target.bbox {
-                        let dup = self.edit_recipe.redactions.iter().any(|r| {
-                            (r.x - b.x).abs() < 0.01 && (r.y - b.y).abs() < 0.01
-                        });
-                        if !dup {
-                            let idx = self.edit_recipe.redactions.len() + 1;
-                            self.edit_recipe.redactions.push(RedactionEntry {
-                                id: format!("red_pwd_{idx}"),
-                                x: b.x,
-                                y: b.y,
-                                w: b.w,
-                                h: b.h,
-                                mode: "blur".to_string(),
-                                start_ms: 0,
-                                end_ms: total_duration,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        let manifest = CvcapManifest {
+    fn manifest(&self, total_duration: u64, mkv: bool) -> CvcapManifest {
+        CvcapManifest {
             schema: CVCAP_SCHEMA.to_string(),
             id: self.config.id.clone(),
             shot_id: self.config.shot_id.clone(),
@@ -494,14 +486,54 @@ impl CvcapWriter {
                         .is_file()
                         .then(|| "audio/system.wav".to_string())
                 }),
-                camera: self.camera_rel.take(),
+                camera: self.camera_rel.clone(),
                 edit: Some("edit.json".to_string()),
             },
-        };
+        }
+    }
+}
 
-        atomic_write_json(&self.package_dir.join("manifest.json"), &manifest)?;
-        atomic_write_json(&self.package_dir.join("edit.json"), &self.edit_recipe)?;
-        Ok(manifest)
+fn write_records<T: Serialize>(path: &Path, records: &[T], create: bool) -> Result<(), String> {
+    if !create && records.is_empty() { return Ok(()); }
+    let file = if create { File::create(path) } else { File::options().append(true).open(path) }
+        .map_err(|e| format!("Open {}: {e}", path.display()))?;
+    let mut out = BufWriter::new(file);
+    for record in records {
+        serde_json::to_writer(&mut out, record).map_err(|e| e.to_string())?;
+        out.write_all(b"\n").map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| format!("Flush {}: {e}", path.display()))
+}
+
+/// Use the same automatic zoom and password masks on completed and recovered takes.
+pub fn apply_recording_edits(recipe: &mut EditRecipe, events: &[EventRecord], total_duration: u64, auto_zoom: bool) {
+    if auto_zoom && recipe.zooms.is_empty() && !events.is_empty() {
+        recipe.zooms = plan_smart_zooms(events, total_duration);
+    }
+
+    for ev in events {
+        if let Some(ref target) = ev.target {
+            if target.is_password {
+                if let Some(b) = target.bbox {
+                    let dup = recipe.redactions.iter().any(|r| {
+                        (r.x - b.x).abs() < 0.01 && (r.y - b.y).abs() < 0.01
+                    });
+                    if !dup {
+                        let idx = recipe.redactions.len() + 1;
+                        recipe.redactions.push(RedactionEntry {
+                            id: format!("red_pwd_{idx}"),
+                            x: b.x,
+                            y: b.y,
+                            w: b.w,
+                            h: b.h,
+                            mode: "blur".to_string(),
+                            start_ms: 0,
+                            end_ms: total_duration,
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 

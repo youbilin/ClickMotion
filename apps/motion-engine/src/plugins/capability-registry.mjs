@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /**
@@ -37,7 +37,7 @@ export function validateCapabilityManifest(manifest) {
 }
 
 export function createCapabilityRegistry({ storePath = null } = {}) {
-  const installed = new Map(); // id -> { manifest, enabled, previousManifest }
+  let installed = new Map(); // id -> { manifest, enabled, previousManifest }
 
   if (storePath && existsSync(storePath)) {
     try {
@@ -57,16 +57,28 @@ export function createCapabilityRegistry({ storePath = null } = {}) {
     }
   }
 
-  function persist() {
+  function commit(id, entry) {
+    const next = new Map(installed);
+    if (entry) next.set(id, entry);
+    else next.delete(id);
+    persist(next);
+    installed = next;
+  }
+
+  function persist(next) {
     if (!storePath) return;
     mkdirSync(dirname(storePath), { recursive: true });
     const payload = {
       schema: 'clickmotion.capability-registry/1',
-      installed: Array.from(installed.values()),
+      installed: Array.from(next.values()),
     };
     const tmpPath = `${storePath}.tmp-${process.pid}-${Date.now()}`;
-    writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
-    renameSync(tmpPath, storePath);
+    try {
+      writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+      renameSync(tmpPath, storePath);
+    } finally {
+      rmSync(tmpPath, { force: true });
+    }
   }
 
   function installOrUpgrade(manifest, { expectedSha256 = null, selfCheck = () => true, consentNetworkExpansion = false } = {}) {
@@ -106,20 +118,18 @@ export function createCapabilityRegistry({ storePath = null } = {}) {
       };
     }
 
-    installed.set(manifest.id, {
+    commit(manifest.id, {
       manifest: structuredClone(manifest),
-      enabled: true,
+      enabled: existing?.enabled ?? true,
       previousManifest: existing ? structuredClone(existing.manifest) : null,
     });
-    persist();
     return { ok: true, id: manifest.id, version: manifest.version };
   }
 
   function disable(id) {
     const rec = installed.get(id);
     if (!rec) return { ok: false, error: 'NOT_INSTALLED' };
-    rec.enabled = false;
-    persist();
+    commit(id, { ...rec, enabled: false });
     return { ok: true, id, enabled: false };
   }
 
@@ -134,8 +144,7 @@ export function createCapabilityRegistry({ storePath = null } = {}) {
         message: 'Shared model/package is still referenced; retained safely.',
       };
     }
-    installed.delete(id);
-    persist();
+    commit(id, null);
     return { ok: true, id, removed: true };
   }
 

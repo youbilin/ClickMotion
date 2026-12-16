@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * Cross-platform Cargo runner for V2 Rust crates (`packages/cvcap/rust`, `apps/capture-studio/src-tauri`).
- * Mirrors `scripts/desktop.mjs` toolchain fallback: uses MSVC when installed, or automatically
- * selects `stable-x86_64-pc-windows-gnu` with `-C link-self-contained=yes` on Windows hosts without MSVC.
- *
- * Usage:
- *   node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml [-- ...]
- *   node scripts/v2-rust.mjs check apps/capture-studio/src-tauri/Cargo.toml
- *   node scripts/v2-rust.mjs run packages/cvcap/rust/Cargo.toml --bin cvcap_cli -- generate <dir>
- */
-
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -91,12 +80,6 @@ export function resolveWindowsCargoEnv() {
 export function runCargo(subcmd, manifestPath, extraArgs = [], { stdio = 'inherit' } = {}) {
   const { cargoBin, toolchainArgs, env } = resolveWindowsCargoEnv();
   const absManifest = resolve(ROOT, manifestPath);
-  if (process.platform === 'win32' && subcmd === 'test'
-      && absManifest === resolve(ROOT, 'apps/capture-studio/src-tauri/Cargo.toml')) {
-    for (const target of ['X86_64_PC_WINDOWS_MSVC', 'X86_64_PC_WINDOWS_GNU', 'AARCH64_PC_WINDOWS_MSVC']) {
-      env[`CARGO_TARGET_${target}_RUNNER`] ??= 'node ../../../scripts/run-capture-test.mjs';
-    }
-  }
   return spawnSync(
     cargoBin,
     [...toolchainArgs, subcmd, '--manifest-path', absManifest, ...extraArgs],

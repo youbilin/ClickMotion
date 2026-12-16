@@ -2,6 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStudioController } from '../apps/motion-engine/src/studio/studio-controller.mjs';
 
+test('An old proposal cannot overwrite a manual edit after undo and branching on a composed caption', () => {
+  const studio = createStudioController({
+    segments: [{ id: 'seg-4', desktopShot: { shotId: 'take4' } }],
+    captions: [{ id: 'cap4', sceneId: 'seg-4', y: 0 }],
+  });
+  const first = studio.editObject('take4', 'cap4', { y: 15 });
+  const proposal = studio.proposePatch({ shotId: 'take4', objectId: 'cap4',
+    baseRevision: first.revision, patch: { y: 33 } });
+  studio.undo();
+  assert.ok(studio.editObject('take4', 'cap4', { y: -50 }).revision > first.revision);
+  assert.deepEqual(studio.applyProposal(proposal.proposalId).skippedConflicts, ['y']);
+  assert.equal(studio.getState().timeline.captions[0].y, -50);
+});
+
 test('M5/V4-6: Direct caption move, undo, and selective AI conflict merge preserve user edits', () => {
   const studio = createStudioController({
     revision: 1,

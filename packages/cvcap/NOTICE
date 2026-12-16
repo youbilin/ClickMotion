@@ -1,0 +1,10 @@
+CVCap
+Copyright (c) 2026 ClickDemo contributors
+
+The SDK at the repository split includes code from packages/cvcap in
+ClickVideo commit 1b803df, originally under the MIT license. See LICENSE-MIT.
+Changes in this snapshot include reader and decoder fixes, recipe handling,
+and a basic zoom planner in place of the recorder's camera policy.
+The Apache License 2.0 applies to the new SDK contributions. The original
+MIT permissions and all applicable third-party notices remain in effect.
+See THIRD_PARTY_WASM.txt for the bundled decoder dependencies.

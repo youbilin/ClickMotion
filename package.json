@@ -1,28 +1,27 @@
 {
-  "name": "clickvideo",
+  "name": "clickmotion",
   "version": "2.0.0",
-  "description": "ClickVideo V2: Decoupled lossless desktop recorder (ClickCapture), narrative AI video engine (ClickMotion), and .cvcap lossless tile protocol.",
-  "license": "MIT",
+  "private": true,
   "type": "module",
   "bin": {
     "clickmotion": "apps/motion-engine/src/cli.mjs",
     "clickvideo-mcp": "mcp/server.mjs"
   },
+  "license": "MPL-2.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node scripts/test.mjs --test-concurrency=1",
     "clean": "node scripts/clean.mjs",
-    "build:capture": "node scripts/build-capture-studio.mjs",
-    "smoke:capture": "node scripts/smoke-capture-studio.mjs",
-    "test:rust:cvcap": "node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml",
-    "check:rust:capture": "node scripts/v2-rust.mjs check apps/capture-studio/src-tauri/Cargo.toml",
+    "test:rust:cvcap": "node scripts/v2-rust.mjs test packages/cvcap/rust/Cargo.toml --locked",
     "install:skills": "node scripts/install-skills.mjs",
     "mcp:config": "node scripts/install-skills.mjs --mcp-config",
     "mcp": "node mcp/server.mjs",
-    "motion:doctor": "node apps/motion-engine/src/cli.mjs doctor"
+    "motion:doctor": "node apps/motion-engine/src/cli.mjs doctor",
+    "build:wasm": "node packages/cvcap/build-wasm.mjs",
+    "build": "npm run check && npm run build:wasm"
   },
   "dependencies": {},
   "devDependencies": {}

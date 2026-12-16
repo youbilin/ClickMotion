@@ -1,8 +1,8 @@
 {
   "name": "@clickvideo/motion-engine",
   "version": "2.0.0",
-  "description": "ClickMotion — depth-first narrative engine, 7 primitives, .cvcap cinema stage, and 6-tool MCP",
-  "license": "MIT",
+  "description": "ClickMotion video engine, CLI and eight MCP tools",
+  "license": "MPL-2.0",
   "type": "module",
   "bin": {
     "clickmotion": "src/cli.mjs"
@@ -23,5 +23,6 @@
   },
   "optionalDependencies": {
     "elkjs": "0.12.2"
-  }
+  },
+  "private": true
 }

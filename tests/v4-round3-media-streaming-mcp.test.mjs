@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { createInspectionTask } from '../apps/motion-engine/src/media/inspection-task.mjs';
+import { sha256File } from '../apps/motion-engine/src/media/inspect-media.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -78,6 +80,13 @@ test('Round 3: MCP server exposes inspect_media (with native image blocks) and e
       srcMp4,
     ]);
 
+    const inspectionTask = createInspectionTask({
+      taskId: 'sample', recipient: 'test', workspaceDir: dir, assetPath: srcMp4,
+      assetDigest: await sha256File(srcMp4), maxImageCalls: 4,
+      allowImages: true, expiresAt: Date.now() + 60000,
+    });
+    inspectionTask.bindClient('test');
+    const access = { taskId: 'sample', clientCapabilities: { vision: true }, authScope: { allowed: true, allowImages: true } };
     const overviewReply = await handleMessage({
       jsonrpc: '2.0',
       id: 2,
@@ -87,10 +96,10 @@ test('Round 3: MCP server exposes inspect_media (with native image blocks) and e
         arguments: {
           workspaceDir: dir,
           action: 'overview',
-          assetPath: srcMp4,
+          assetPath: srcMp4, ...access,
         },
       },
-    });
+    }, { inspectionTask });
     assert.equal(overviewReply.result.isError, undefined);
     assert.equal(overviewReply.result.structuredContent.ok, true);
     const overviewImages = overviewReply.result.content.filter((c) => c.type === 'image');
@@ -108,10 +117,10 @@ test('Round 3: MCP server exposes inspect_media (with native image blocks) and e
           workspaceDir: dir,
           action: 'detail',
           assetPath: srcMp4,
-          timeMs: 1500,
+          timeMs: 1500, ...access,
         },
       },
-    });
+    }, { inspectionTask });
     assert.equal(detailReply.result.structuredContent.ok, true);
     const detailImages = detailReply.result.content.filter((c) => c.type === 'image');
     assert.equal(detailImages.length, 1);

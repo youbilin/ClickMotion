@@ -1,5 +1,0 @@
-{
-  "bundle": {
-    "resources": ["THIRD_PARTY_NOTICES.md", "licenses/", "resources/bin/"]
-  }
-}

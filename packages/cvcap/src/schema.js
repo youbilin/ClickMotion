@@ -82,7 +82,7 @@ export function normalizeEditRecipe(raw) {
     ...(typeof raw.themeId === 'string' && { themeId: raw.themeId }),
     ...(isPlainObject(raw.cameraPhysics) && { cameraPhysics: { ...raw.cameraPhysics } }),
     ...(isPlainObject(raw.keystrokeHud) && { keystrokeHud: { ...raw.keystrokeHud } }),
-    ...(isPlainObject(raw.cameraPip) && { cameraPip: { ...raw.cameraPip } }),
+    ...(isPlainObject(raw.cameraPip) && { cameraPip: normalizeCameraPip(raw.cameraPip) }),
     frame: {
       background,
       padding: Number.isFinite(Number(rawFrame.padding)) ? Math.max(0, Math.min(180, Number(rawFrame.padding))) : base.frame.padding,
@@ -172,6 +172,14 @@ export function normalizeEditRecipe(raw) {
   };
 }
 
+function normalizeCameraPip(pip) {
+  const { backgroundMode, ...result } = pip;
+  if (backgroundMode != null && (result.backgroundRemoval == null || result.backgroundRemoval === 'none')) {
+    result.backgroundRemoval = backgroundMode;
+  }
+  return result;
+}
+
 export function validateManifest(manifest) {
   const errors = [];
   if (!isPlainObject(manifest)) {
@@ -237,6 +245,10 @@ export function validateManifest(manifest) {
     || (typeof manifest.tracks.screenStream === 'string' && manifest.tracks.screenStream))) {
     errors.push('manifest.tracks.screenMkv or screenStream is required for mkv-ffv1');
   }
+  const edit = manifest.tracks?.edit;
+  if (edit != null && (typeof edit !== 'string' || !edit.trim())) {
+    errors.push('manifest.tracks.edit must be a non-empty path');
+  }
 
   return { ok: errors.length === 0, errors };
 }
@@ -256,9 +268,43 @@ export function validateEditRecipe(recipe) {
   if (!isPlainObject(recipe.cursor)) errors.push('edit.cursor must be an object');
   if (!Array.isArray(recipe.zooms)) errors.push('edit.zooms must be an array');
   if (!Array.isArray(recipe.speedRamps)) errors.push('edit.speedRamps must be an array');
+  // Validate before normalization can silently drop a cut or replace a mask.
+  const hasTimes = (entry) => isPlainObject(entry)
+    && Number.isSafeInteger(entry.startMs) && entry.startMs >= 0
+    && Number.isSafeInteger(entry.endMs);
   if (!Array.isArray(recipe.cuts)) errors.push('edit.cuts must be an array');
+  else if (recipe.cuts.some(c => !hasTimes(c) || c.endMs <= c.startMs)) {
+    errors.push('edit.cuts contains an invalid interval');
+  }
   if (!Array.isArray(recipe.redactions)) errors.push('edit.redactions must be an array');
+  else if (recipe.redactions.some(r => !hasTimes(r) || r.endMs < r.startMs
+      || !isFiniteNonNeg(r.x) || r.x >= 1 || !isFiniteNonNeg(r.y) || r.y >= 1
+      || !isFinitePositive(r.w) || r.w > 1 || !isFinitePositive(r.h) || r.h > 1
+      || !['blur', 'gaussian-blur', 'mosaic', 'solid'].includes(r.mode))) {
+    errors.push('edit.redactions contains an invalid mask');
+  }
+  const pip = recipe.cameraPip;
+  if (pip != null && (!isPlainObject(pip) || ('backgroundMode' in pip && 'backgroundRemoval' in pip))) {
+    errors.push('edit.cameraPip is invalid or has conflicting background settings');
+  }
   return { ok: errors.length === 0, errors };
+}
+
+export class EditRecipeError extends Error {}
+
+/** A missing file is distinct from an empty file or JSON null. */
+export function readPackageEdit(editTrack, input) {
+  if (input == null && editTrack == null) return defaultEditRecipe();
+  if (input == null) throw new EditRecipeError(`Missing edit.json track: ${editTrack}`);
+  let recipe;
+  try {
+    recipe = typeof input === 'string' ? JSON.parse(input) : input;
+  } catch {
+    throw new EditRecipeError('Invalid edit.json: malformed JSON');
+  }
+  const check = validateEditRecipe(recipe);
+  if (!check.ok) throw new EditRecipeError(`Invalid edit.json: ${check.errors.join('; ')}`);
+  return normalizeEditRecipe(recipe);
 }
 
 export function validateCursorSample(sample) {

@@ -120,6 +120,11 @@ test('Round 4: Capability registry persists installed and disabled plugins to di
     assert.equal(listed[0].id, 'local-ocr');
     assert.equal(listed[0].enabled, false);
     assert.equal(regB.resolveCapability('media.ocr').ok, false);
+    assert.ok(regB.installOrUpgrade({ ...manifest, version: '1.1.0' }).ok);
+    assert.equal(createCapabilityRegistry({ storePath }).resolveCapability('media.ocr').ok, false);
+    const broken = createCapabilityRegistry({ storePath: dir });
+    assert.throws(() => broken.installOrUpgrade(manifest));
+    assert.equal(broken.resolveCapability('media.ocr').ok, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

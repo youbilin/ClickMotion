@@ -51,6 +51,12 @@ test('installed V3 examples run through all six tools, geometry checks and previ
   assert.ok(timeline.segments.find((seg) => seg.desktopShot).props.cvcapUrl);
   assert.ok(timeline.segments.find((seg) => seg.primitive === 'code-magic-move').props.steps[0].tokens.length);
   const preview = await run('render_master', { mode: 'preview', encoder: 'libx264', segmentCache: false });
+  assert.deepEqual(called, new Set(['research_and_script', 'export_shotlist', 'capture_web',
+    'voice_and_captions', 'compose_scenes', 'render_master']));
+  const denied = await run('inspect_media', { action: 'detail', assetPath: preview.outputPath });
+  assert.equal(denied.error, 'AUTH_DENIED');
+  const state = await run('edit_media', { action: 'state', assetPath: preview.outputPath });
+  assert.equal(state.revision, 0);
   assert.deepEqual(called, new Set(TOOLS.map((tool) => tool.name)));
   const { streams } = await probeMedia(preview.outputPath);
   assert.equal(+streams.find((stream) => stream.codec_type === 'video').nb_frames, Math.ceil(scene.totalDurationMs / 500));

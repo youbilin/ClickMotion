@@ -10,20 +10,8 @@ import { defaultFfmpegBinary } from './media.mjs';
 import { startStageHost } from './stage-host.mjs';
 import { validateDataScene } from '../primitives/data-stage.js';
 import { grainOpacity } from './film-grain.js';
-import { evaluatePrivacyDeliveryGate } from '../script/timeline-revision.mjs';
-
-function auditCvcapMountPrivacy(cvcapDir) {
-  const editPath = path.join(path.resolve(String(cvcapDir)), 'edit.json');
-  if (!fs.existsSync(editPath)) {
-    return { unbakedMasks: 0, unbakedCuts: 0, unbakedPortraitRemoval: false };
-  }
-  const edit = JSON.parse(fs.readFileSync(editPath, 'utf8'));
-  const unbakedMasks = Array.isArray(edit?.redactions) ? edit.redactions.length : 0;
-  const unbakedCuts = Array.isArray(edit?.cuts) ? edit.cuts.length : 0;
-  const bgMode = edit?.cameraPip?.backgroundMode;
-  const unbakedPortraitRemoval = Boolean(bgMode && bgMode !== 'none');
-  return { unbakedMasks, unbakedCuts, unbakedPortraitRemoval };
-}
+import { checkMountPrivacy } from './mount-privacy.mjs';
+import { desktopShotIds } from '../script/shotlist-exporter.mjs';
 
 export function resolveCanvasDimensions(aspectRatio = '16:9', resolution = '1080p') {
   const res = String(resolution || '1080p').toLowerCase();
@@ -72,6 +60,7 @@ export function composeTimeline({
   const composedSegments = [];
   let cursorMs = 0;
 
+  const shotIds = desktopShotIds(sourceScript.segments);
   for (const seg of sourceScript.segments) {
     validateDataScene(seg);
     const durationMs = Math.max(800, Math.round(Number(seg.durationMs) || 3500));
@@ -80,7 +69,7 @@ export function composeTimeline({
     const props = { ...(seg.props || {}) };
 
     if (seg.primitive === 'cvcap-stage') {
-      const shotId = seg.desktopShot?.shotId || seg.webCapture?.shotId || seg.id;
+      const shotId = shotIds.get(seg) || seg.webCapture?.shotId || seg.id;
       const boundCvcap = cvcapPaths[seg.id]
         || cvcapPaths[shotId]
         || seg.desktopShot?.cvcapPath
@@ -121,6 +110,7 @@ export function composeTimeline({
 
     composedSegments.push({
       ...seg,
+      ...(shotIds.has(seg) && { desktopShot: { ...seg.desktopShot, shotId: shotIds.get(seg) } }),
       startMs,
       durationMs,
       endMs,
@@ -164,6 +154,8 @@ export function composeTimeline({
  * Renders deterministic snapshots at specific timestamps for visual & safe-zone QA.
  */
 export async function captureStageFrames({ timeline, timestampsMs = [0] } = {}) {
+  const blocked = checkMountPrivacy(timeline);
+  if (blocked) throw new Error(blocked);
   const host = await startStageHost({
     cvcapMounts: timeline.cvcapMounts || {},
     assetMounts: timeline.assetMounts || {},
@@ -245,15 +237,8 @@ export async function renderMaster({
     throw new Error('Geometry audit failed. Correct the reported layout errors and run compose_scenes again.');
   }
 
-  for (const [mountId, cvcapDir] of Object.entries(timeline.cvcapMounts || {})) {
-    const privacyAudit = auditCvcapMountPrivacy(cvcapDir);
-    const gate = evaluatePrivacyDeliveryGate({ deliveryTier: 'viewer-mp4', privacyAudit });
-    if (!gate.allowed) {
-      throw new Error(
-        `PRIVACY_DELIVERY_BLOCKED: Cannot render cvcap mount "${mountId}" with unbaked privacy edits (${gate.reasons.join(' ')}).`,
-      );
-    }
-  }
+  const blocked = checkMountPrivacy(timeline);
+  if (blocked) throw new Error(blocked);
 
   const outDir = path.resolve(
     workspaceDir || (outputPath ? path.dirname(path.resolve(outputPath)) : path.dirname(path.resolve(timelinePath || 'timeline.json'))),

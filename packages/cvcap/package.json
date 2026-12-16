@@ -2,7 +2,7 @@
   "name": "@clickvideo/cvcap",
   "version": "2.0.0",
   "description": "Shared lossless tiled capture package (.cvcap) and shotlist.json protocol for ClickCapture and ClickMotion",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -17,5 +17,6 @@
   },
   "dependencies": {
     "zstd-codec": "0.1.5"
-  }
+  },
+  "private": true
 }

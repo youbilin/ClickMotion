@@ -220,14 +220,17 @@ impl CvcapReader {
     pub fn get_edit_recipe(&self) -> Result<EditRecipe, String> {
         let rel = self.manifest.tracks.edit.as_deref().unwrap_or("edit.json");
         let path = self.package_dir.join(rel);
-        if !path.is_file() {
+        if self.manifest.tracks.edit.is_none() && !path.try_exists().map_err(|e| e.to_string())? {
             return Ok(EditRecipe::default());
         }
         let raw = fs::read_to_string(path).map_err(|e| format!("Read edit.json failed: {e}"))?;
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid edit.json: {e}"))
+        let recipe: EditRecipe = serde_json::from_str(&raw).map_err(|e| format!("Invalid edit.json: {e}"))?;
+        recipe.validate_for_editing()?;
+        Ok(recipe)
     }
 
     pub fn save_edit_recipe(&self, recipe: &EditRecipe) -> Result<(), String> {
+        recipe.validate_for_editing()?;
         let rel = self.manifest.tracks.edit.as_deref().unwrap_or("edit.json");
         let path = self.package_dir.join(rel);
         let bytes = serde_json::to_vec_pretty(recipe).map_err(|e| e.to_string())?;

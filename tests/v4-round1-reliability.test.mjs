@@ -3,37 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CvcapWriter, normalizeEditRecipe } from '../packages/cvcap/index.js';
+import { CvcapWriter } from '../packages/cvcap/index.js';
+import { captureStageFrames } from '../apps/motion-engine/src/render/master-renderer.mjs';
 import { handleToolCall } from '../apps/motion-engine/mcp/server.mjs';
 import { evaluatePrivacyDeliveryGate } from '../apps/motion-engine/src/script/timeline-revision.mjs';
-import { recalculateSmartZoomsWithProtection } from '../apps/capture-studio/ui/src/renderer/smart-zoom.js';
 
 test('Round 1: privacy gate rejects missing audit on viewer-mp4 tier', () => {
   const res = evaluatePrivacyDeliveryGate({ deliveryTier: 'viewer-mp4' });
   assert.equal(res.allowed, false);
   assert.equal(res.recoveryAction, 'return-to-capture-bake-safe-copy');
-});
-
-test('Round 1: normalizeEditRecipe preserves zoom locked flag and suppressedZoomRanges, and smart-zoom avoids duplicate IDs', () => {
-  const normalized = normalizeEditRecipe({
-    zooms: [
-      { id: 'z1', startMs: 1000, endMs: 2500, fx: 0.3, fy: 0.4, scale: 1.8, source: 'manual', locked: true },
-    ],
-    suppressedZoomRanges: [{ startMs: 4000, endMs: 5500 }],
-  });
-  assert.equal(normalized.zooms[0].locked, true);
-  assert.deepEqual(normalized.suppressedZoomRanges, [{ startMs: 4000, endMs: 5500 }]);
-
-  const events = [
-    { t: 6000, kind: 'click', nx: 0.7, ny: 0.7 },
-    { t: 6500, kind: 'click', nx: 0.72, ny: 0.71 },
-  ];
-  const merged = recalculateSmartZoomsWithProtection(events, 10000, normalized.zooms, {
-    suppressedRanges: normalized.suppressedZoomRanges,
-  });
-  const ids = merged.map((z) => z.id);
-  assert.equal(new Set(ids).size, ids.length, `Duplicate zoom IDs detected: ${ids.join(', ')}`);
-  assert.ok(merged.some((z) => z.id === 'z1' && z.locked === true));
 });
 
 test('Round 1: MCP export_shotlist preserves bindings, compose_scenes resolves relative paths, and render_master blocks unbaked privacy edits', async () => {
@@ -74,6 +52,18 @@ test('Round 1: MCP export_shotlist preserves bindings, compose_scenes resolves r
     };
 
     const firstExport = (await handleToolCall('export_shotlist', { workspaceDir: wsDir, script })).structuredContent;
+    assert.equal(firstExport.shotlist.outputDir, './captures');
+    assert.ok(fs.statSync(path.join(wsDir, 'captures')).isDirectory());
+    const custom = path.join(wsDir, 'subfolder', 'shotlist.json');
+    const send = async outputDir => (await handleToolCall('export_shotlist', {
+      workspaceDir: wsDir, script, shotlistPath: custom, outputDir,
+    })).structuredContent.shotlist.outputDir;
+    assert.equal(await send('./local-takes'), './local-takes');
+    assert.ok(fs.statSync(path.join(wsDir, 'subfolder', 'local-takes')).isDirectory());
+    assert.equal(await send(), './local-takes');
+    const absolute = path.join(wsDir, 'external');
+    assert.equal(await send(absolute), absolute);
+    assert.ok(fs.statSync(absolute).isDirectory());
     firstExport.shotlist.shots[0].status = 'recorded';
     firstExport.shotlist.shots[0].cvcapPath = './test.cvcap';
     fs.writeFileSync(firstExport.shotlistPath, JSON.stringify(firstExport.shotlist, null, 2));
@@ -93,11 +83,30 @@ test('Round 1: MCP export_shotlist preserves bindings, compose_scenes resolves r
     const timeline = JSON.parse(fs.readFileSync(composed.timelinePath, 'utf8'));
     assert.deepEqual(Object.keys(timeline.cvcapMounts), ['seg3']);
 
+    assert.equal(composed.contactSheetPath, null);
+    assert.match(composed.privacyBlock, /PRIVACY_DELIVERY_BLOCKED/);
+    assert.equal(fs.existsSync(path.join(wsDir, 'contact-sheet.png')), false);
     // render_master must block unbaked cuts & redactions
     await assert.rejects(
       () => handleToolCall('render_master', { workspaceDir: wsDir, fps: 5, resolution: '720p', maxWorkers: 1 }),
       /PRIVACY_DELIVERY_BLOCKED/,
     );
+    const manifestPath = path.join(capDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath));
+    manifest.tracks.edit = 'recipe.json';
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const recipePath = path.join(capDir, 'recipe.json');
+    fs.renameSync(path.join(capDir, 'edit.json'), recipePath);
+    const recipe = JSON.parse(fs.readFileSync(recipePath));
+    for (const value of [recipe, { ...recipe, cuts: [], redactions: [], cameraPip: { backgroundRemoval: 'onnx-portrait' } }, {}, null]) {
+      if (value) fs.writeFileSync(recipePath, JSON.stringify(value));
+      else fs.unlinkSync(recipePath);
+      const scene = await handleToolCall('compose_scenes', { workspaceDir: wsDir, script, generateContactSheet: true });
+      assert.equal(scene.structuredContent.contactSheetPath, null);
+      await assert.rejects(() => captureStageFrames({ timeline }), /PRIVACY_DELIVERY_BLOCKED/);
+      assert.equal(fs.existsSync(path.join(wsDir, 'contact-sheet.png')), false);
+      await assert.rejects(() => handleToolCall('render_master', { workspaceDir: wsDir }), /PRIVACY_DELIVERY_BLOCKED/);
+    }
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
   }

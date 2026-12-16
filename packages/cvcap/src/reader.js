@@ -5,10 +5,9 @@ import { DEFAULT_TILE_SIZE, FRAME_KEYFRAME } from './constants.js';
 import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import {
-  defaultEditRecipe,
   normalizeEditRecipe,
+  readPackageEdit,
   validateCursorSample,
-  validateEditRecipe,
   validateEventRecord,
   validateManifest,
 } from './schema.js';
@@ -24,7 +23,7 @@ function parseJsonLines(text) {
     .map((line) => JSON.parse(line));
 }
 
-function resolveInsidePackage(packageDir, relPath) {
+export function resolveInsidePackage(packageDir, relPath) {
   if (!relPath || typeof relPath !== 'string') return null;
   const full = resolve(packageDir, relPath);
   const root = resolve(packageDir);
@@ -32,6 +31,16 @@ function resolveInsidePackage(packageDir, relPath) {
     throw new Error(`Invalid package-relative track path: ${relPath}`);
   }
   return full;
+}
+
+function readEditFile(path, track) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return readPackageEdit(track, text);
 }
 
 /**
@@ -168,17 +177,10 @@ export async function validateCvcap(packageDir) {
     }
   }
 
-  if (manifest.tracks.edit) {
-    const editPath = resolveInsidePackage(dir, manifest.tracks.edit);
-    if (existsSync(editPath)) {
-      try {
-        const editObj = JSON.parse(readFileSync(editPath, 'utf8'));
-        const eCheck = validateEditRecipe(editObj);
-        errors.push(...eCheck.errors);
-      } catch (err) {
-        errors.push(`Invalid edit.json: ${err.message}`);
-      }
-    }
+  try {
+    readEditFile(resolveInsidePackage(dir, manifest.tracks.edit ?? 'edit.json'), manifest.tracks.edit);
+  } catch (err) {
+    errors.push(err.message);
   }
 
   return { ok: errors.length === 0, errors };
@@ -299,11 +301,7 @@ export async function openCvcap(packageDir, options = {}) {
     },
 
     async getEditRecipe() {
-      if (!editPath || !existsSync(editPath)) {
-        return defaultEditRecipe();
-      }
-      const parsed = JSON.parse(readFileSync(editPath, 'utf8'));
-      return normalizeEditRecipe(parsed);
+      return readEditFile(editPath, manifest.tracks.edit);
     },
 
     async saveEditRecipe(recipe) {

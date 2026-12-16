@@ -1,4 +1,4 @@
-name: ClickVideo V2 CI
+name: ClickMotion and CVCap
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  v2-node-and-e2e:
+  motion-node:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -33,20 +33,19 @@ jobs:
         run: npm ci --prefix packages/cvcap
       - name: Install system FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - name: Install isolated V2 app dependencies
+      - name: Install ClickMotion
         run: |
           npm ci --prefix apps/motion-engine
-          npm ci --prefix apps/capture-studio/ui
       - name: Install Playwright Chromium for ClickMotion
         run: npx --prefix apps/motion-engine playwright install chromium
-      - name: Static V2 checks & visual constitution
+      - name: Check repository boundaries
         run: node scripts/check.mjs
-      - name: Build ClickCapture React workbench
-        run: node scripts/build-capture-studio.mjs
-      - name: Run V2 unit, Chromium stage & closed-loop E2E tests
+      - name: Build CVCap decoder
+        run: npm run build:wasm
+      - name: Run Motion unit, Chromium stage & closed-loop E2E tests
         run: node scripts/test.mjs --test-concurrency=1
 
-  v2-rust-cvcap:
+  cvcap-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -56,48 +55,8 @@ jobs:
         with:
           workspaces: packages/cvcap/rust
       - name: Run CVCap Rust crate tests
-        run: cargo test --manifest-path packages/cvcap/rust/Cargo.toml
+        run: cargo test --locked --manifest-path packages/cvcap/rust/Cargo.toml
       - name: Verify codec benchmark fixtures without timing thresholds
         run: cargo run --locked --manifest-path packages/cvcap/rust/Cargo.toml --features codec-bench --example codec_bench -- --smoke
       - name: Verify CVCap package writes and random seeks
         run: cargo run --locked --manifest-path packages/cvcap/rust/Cargo.toml --features seek-profile --example package_bench -- --smoke
-      - name: Test ClickCapture loopback transport
-        run: cargo test --locked --manifest-path apps/capture-studio/src-tauri/asset-server/Cargo.toml
-
-  v2-capture-studio-windows:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/capture-studio/src-tauri
-      - name: Build ClickCapture UI
-        run: |
-          npm ci --prefix packages/cvcap
-          npm ci --prefix apps/capture-studio/ui
-          node scripts/build-capture-studio.mjs
-      - name: Ensure FFmpeg and FFprobe are available for sync_matrix
-        shell: pwsh
-        run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-          }
-          ffmpeg -version
-          ffprobe -version
-      - name: Verify and stage ClickCapture speech runtime
-        shell: pwsh
-        run: |
-          $lib = & ./scripts/prepare-capture-runtime.ps1 -Destination "$env:RUNNER_TEMP/clickcapture-sherpa"
-          "SHERPA_ONNX_LIB_DIR=$lib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Run ClickCapture Rust unit tests and check
-        run: |
-          node scripts/v2-rust.mjs test apps/capture-studio/src-tauri/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo check --manifest-path apps/capture-studio/src-tauri/Cargo.toml

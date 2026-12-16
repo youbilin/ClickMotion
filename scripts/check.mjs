@@ -2,7 +2,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { disallowedMedia, mediaNoticesErrors, sameNames } from './capture-compliance.mjs';
+export function sameNames(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length
+    && expected.every((name) => actual.includes(name));
+}
+
 import { SKILL_NAMES } from './install-skills.mjs';
 
 const ROOT = process.cwd();
@@ -21,11 +25,26 @@ function walk(dir, filterFn, acc = []) {
 
 const errors = [];
 
-// 1. Parse every JS/MJS file in V2 codebase
+import { verifySnapshot } from './verify-cvcap.mjs';
+verifySnapshot();
+const policy = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+const sdkDir = path.join(ROOT, 'packages/cvcap');
+const metadata = JSON.parse(fs.readFileSync(path.join(sdkDir, 'package.json'), 'utf8'));
+if (!policy.private || !metadata.private || metadata.license !== 'Apache-2.0') {
+  errors.push('Verify application publication settings and SDK licensing.');
+}
+for (const name of ['LICENSE', 'LICENSE-MIT', 'NOTICE', 'THIRD_PARTY_WASM.txt']) {
+  if (!fs.existsSync(path.join(sdkDir, name))) errors.push('Missing CVCap notice ' + name);
+}
+
+if (policy.license !== 'MPL-2.0') errors.push('Check the Motion package license.');
+for (const name of ['apps/capture-studio', 'vendor/cvcap', 'docs/v4', 'migration', '.github/workflows/release.yml']) {
+  if (fs.existsSync(path.join(ROOT, name))) errors.push('Unexpected public source path ' + name);
+}
+// 1. Parse every JS/MJS file in this repository
 const jsFiles = [
   ...walk(path.join(ROOT, 'packages/cvcap'), (_, n) => /\.(m?js)$/i.test(n)),
   ...walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js)$/i.test(n)),
-  ...walk(path.join(ROOT, 'apps/capture-studio'), (_, n) => /\.(m?js)$/i.test(n)),
   ...walk(path.join(ROOT, 'scripts'), (_, n) => /\.(m?js)$/i.test(n)),
   ...walk(path.join(ROOT, 'tests'), (_, n) => /\.(m?js)$/i.test(n)),
   ...walk(path.join(ROOT, 'mcp'), (_, n) => /\.(m?js)$/i.test(n)),
@@ -65,14 +84,7 @@ for (const f of walk(path.join(ROOT, 'packages/cvcap'), (_, n) => /\.(m?js|rs|ts
     errors.push(`Boundary violation: packages/cvcap file references apps/ (${path.relative(ROOT, f)})`);
   }
 }
-for (const f of walk(path.join(ROOT, 'apps/capture-studio'), (_, n) => /\.(m?js|rs|ts|tsx)$/i.test(n))) {
-  const src = fs.readFileSync(f, 'utf8');
-  for (const bad of ['apps/motion-engine', ...LEGACY_PATHS]) {
-    if (src.includes(bad)) {
-      errors.push(`Boundary violation: capture-studio references "${bad}" (${path.relative(ROOT, f)})`);
-    }
-  }
-}
+
 for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|ts|tsx|html|css)$/i.test(n))) {
   const src = fs.readFileSync(f, 'utf8');
   for (const bad of ['apps/capture-studio', ...LEGACY_PATHS]) {
@@ -81,10 +93,10 @@ for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|t
     }
   }
 }
-console.log('✔ V2 3-unit boundary isolation verified');
+console.log('✔ Application and SDK boundary isolation verified');
 
 // Keep the optional EPL layout engine inside ClickMotion.
-for (const unit of ['apps/motion-engine', 'apps/capture-studio', 'packages/cvcap']) {
+for (const unit of ['apps/motion-engine', 'packages/cvcap']) {
   const motion = unit === 'apps/motion-engine';
   for (const manifest of walk(path.join(ROOT, unit), (_, name) => name === 'package.json')) {
     const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
@@ -102,36 +114,7 @@ for (const unit of ['apps/motion-engine', 'apps/capture-studio', 'packages/cvcap
   }
 }
 
-const desktop = path.join(ROOT, 'apps/capture-studio/src-tauri');
-const readText = (file) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-const packaging = [
-  ...walk(desktop, (_, n) => /\.(?:nsh|nsi|ps1|sh|toml|json|ya?ml|bat|cmd|m?js)$/i.test(n) || n === 'build.rs'),
-  path.join(ROOT, '.github/workflows/release.yml'),
-  ...walk(path.join(ROOT, 'scripts'), (_, n) => /^(?:build|prepare|package|bundle|release)-capture/.test(n)),
-];
-for (const file of packaging) {
-  if (disallowedMedia(readText(file))) errors.push(`Forbidden desktop media build in ${path.relative(ROOT, file)}`);
-}
-for (const dir of ['resources', 'bundle']) {
-  for (const file of walk(path.join(desktop, dir), () => true)) {
-    if (disallowedMedia(path.relative(desktop, file))) errors.push(`Forbidden desktop media file ${file}`);
-  }
-}
-errors.push(...mediaNoticesErrors(readText(path.join(desktop, 'THIRD_PARTY_NOTICES.md')),
-  readText(path.join(desktop, 'licenses/LGPL-2.1.txt'))));
-const release = JSON.parse(readText(path.join(desktop, 'tauri.release.conf.json')));
-if (!sameNames(release.bundle?.resources, ['THIRD_PARTY_NOTICES.md', 'licenses/', 'resources/bin/'])) {
-  errors.push('Unexpected ClickCapture NSIS resource list');
-}
-if (process.platform === 'win32' && fs.existsSync(path.join(desktop, 'resources/bin'))) {
-  try {
-    execFileSync(process.execPath, ['scripts/verify-capture-media.mjs', desktop], { stdio: 'inherit' });
-  } catch {
-    errors.push('Staged ClickCapture media verification failed');
-  }
-}
-
-// 4. ClickMotion Visual Constitution & 6-tool MCP cap
+// 4. ClickMotion Visual Constitution & 8-tool MCP cap
 for (const f of walk(path.join(ROOT, 'apps/motion-engine'), (_, n) => /\.(m?js|html|css)$/i.test(n))) {
   const src = fs.readFileSync(f, 'utf8');
   if (src.includes('mountSceneShell')) {
@@ -150,28 +133,10 @@ if (!sameNames(TOOLS.map((tool) => tool.name), ['research_and_script', 'export_s
   console.log(`✔ ClickMotion Visual Constitution, ${PRIMITIVES.length} primitives and ${TOOLS.length}-tool MCP verified`);
 }
 
-// 5. ClickCapture minimalism & >=12px overlay typography
-for (const f of walk(path.join(ROOT, 'apps/capture-studio/overlay'), (_, n) => /\.(html|css)$/i.test(n))) {
-  const src = fs.readFileSync(f, 'utf8');
-  for (const m of src.matchAll(/font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi)) {
-    if (Number(m[1]) < 12) {
-      errors.push(`Overlay font-size ${m[1]}px < 12px in ${path.relative(ROOT, f)}`);
-    }
-  }
-}
-for (const f of walk(path.join(ROOT, 'apps/capture-studio/ui/src'), (_, n) => /\.(ts|tsx|css)$/i.test(n))) {
-  const src = fs.readFileSync(f, 'utf8');
-  for (const anti of ['timeline-zoom', 'audio-mixer', 'subtitle-editor']) {
-    if (src.includes(anti)) {
-      errors.push(`ClickCapture anti-goal UI identifier "${anti}" found in ${path.relative(ROOT, f)}`);
-    }
-  }
-}
-console.log('✔ ClickCapture minimalism & >=12px overlay typography verified');
-
 // 6. Secret / credential shape scan
-const SECRET_RE = /(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-(?!\.\.)[A-Za-z0-9]{20,})/;
+const SECRET_RE = /(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-ws-[A-Za-z0-9._-]{16,}|sk-(?!\.\.)[A-Za-z0-9]{20,})/;
 const scanFiles = [
+  ...walk(path.join(ROOT, 'tests'), (_, n) => /\.(m?js|json)$/i.test(n)),
   ...walk(path.join(ROOT, 'packages/cvcap'), (_, n) => /\.(m?js|rs|ts|tsx|json|md)$/i.test(n)),
   ...walk(path.join(ROOT, 'apps'), (_, n) => /\.(m?js|rs|ts|tsx|json|md|html|css)$/i.test(n)),
   ...walk(path.join(ROOT, 'scripts'), (_, n) => /\.(m?js)$/i.test(n)),
@@ -186,26 +151,13 @@ for (const f of scanFiles) {
 }
 console.log(`✔ ${scanFiles.length} source files scanned — no credential-shaped strings`);
 
-// 7. Required V2 documentation set
-const requiredDocs = [
-  'README.md',
-  'ROADMAP.md',
-  'llms.txt',
-  'docs/ARCHITECTURE.md',
-  'docs/MCP.md',
-  'docs/USAGE.md',
-  'docs/v2/README.md',
-  'docs/v2/CVCAP_PROTOCOL.md',
-  'docs/v2/CLICKCAPTURE_SPEC.md',
-  'docs/v2/CLICKMOTION_SPEC.md',
-];
+const requiredDocs = ["README.md","LICENSE","docs/v2/CVCAP_PROTOCOL.md","mcp/server.mjs","apps/motion-engine/package.json","tests/v3-cvcap-worker.test.mjs"];
 for (const doc of requiredDocs) {
   if (!fs.existsSync(path.join(ROOT, doc))) {
     errors.push(`Missing required documentation file: ${doc}`);
   }
 }
-console.log(`✔ V2 documentation set complete (${requiredDocs.length} files)`);
-
+if (fs.existsSync(path.join(ROOT,'apps/capture-studio'))) errors.push('Unexpected second application');
 // 8. The shipped skills and the installer must agree.
 if (!sameNames(SKILL_NAMES, ['clickmotion-v3', 'clickmotion-v2', 'clickcapture-shotlist'])) {
   errors.push('Installer must include ClickMotion V3, V2 and ClickCapture shotlist skills.');
@@ -219,7 +171,7 @@ for (const skillName of SKILL_NAMES) {
   const skillText = fs.readFileSync(skillFile, 'utf8');
   if (skillName === 'clickmotion-v3') {
     if (skillText.trimEnd().split('\n').length >= 250) errors.push('Keep the ClickMotion V3 router below 250 lines.');
-    for (const ref of ['references/primitives.md', 'references/voice-and-audio.md']) {
+    for (const ref of ['references/media.md', 'references/primitives.md', 'references/voice-and-audio.md']) {
       if (!skillText.includes('](' + ref + ')') || !fs.existsSync(path.join(path.dirname(skillFile), ref))) {
         errors.push('Missing ClickMotion V3 reference or link: ' + ref);
       }
@@ -243,7 +195,7 @@ for (const skillName of SKILL_NAMES) {
 console.log(`✔ Agent Skills verified (${SKILL_NAMES.length} skills)`);
 
 if (errors.length > 0) {
-  console.error('\n✖ V2 repository check failed:\n- ' + errors.join('\n- '));
+  console.error('\n✖ ClickMotion repository check failed:\n- ' + errors.join('\n- '));
   process.exit(1);
 }
-console.log('\nAll V2 checks passed.');
+console.log('\nAll ClickMotion checks passed.');

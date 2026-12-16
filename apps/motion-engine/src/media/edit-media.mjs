@@ -1,7 +1,22 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
+  renameSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { updateJson } from '../project-store.mjs';
 import { probeMedia, sha256File } from './inspect-media.mjs';
+
+// apply() is synchronous for engine consumers. Bound memory use for large originals.
+function currentDigest(file) {
+  const hash = createHash('sha256');
+  const buf = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(file, 'r');
+  try {
+    let n;
+    while ((n = readSync(fd, buf, 0, buf.length, null))) hash.update(buf.subarray(0, n));
+    return hash.digest('hex');
+  } finally { closeSync(fd); }
+}
 
 /**
  * Non-destructive MP4 editing session supporting:
@@ -12,9 +27,11 @@ import { probeMedia, sha256File } from './inspect-media.mjs';
  */
 export async function createMediaEditSession({
   assetPath,
+  workspaceDir = null,
   ffmpegBin = 'ffmpeg',
   ffprobeBin = 'ffprobe',
 }) {
+  assetPath = realpathSync(assetPath);
   const sourceMeta = await probeMedia(assetPath, { ffprobeBin });
   let revision = 0;
   let activeClips = [
@@ -28,6 +45,30 @@ export async function createMediaEditSession({
   const drafts = new Map();
   const seenOperations = new Map();
   const history = [];
+  const key = createHash('sha256').update(assetPath).digest('hex');
+  const statePath = workspaceDir && join(workspaceDir, '.clickmotion', 'edits', key, sourceMeta.digest + '.json');
+  let lastSaved = statePath && existsSync(statePath) ? readFileSync(statePath, 'utf8') : null;
+  if (lastSaved !== null) {
+    const saved = JSON.parse(lastSaved);
+    if (saved.digest !== sourceMeta.digest || !Number.isSafeInteger(saved.revision) ||
+        !Array.isArray(saved.drafts) || !Array.isArray(saved.history)) throw new Error('Invalid edit history');
+    revision = saved.revision;
+    activeClips = validateClips(saved.activeClips);
+    for (const item of saved.history) history.push({ ...item, clips: validateClips(item.clips) });
+    for (const draft of saved.drafts) {
+      if (draft.assetDigest !== sourceMeta.digest) throw new Error('Invalid draft source');
+      draft.clips = validateClips(draft.clips);
+      drafts.set(draft.draftId, draft);
+      seenOperations.set(draft.operationId, draft);
+    }
+  }
+
+  function save(next) {
+    if (!statePath) return;
+    lastSaved = updateJson(statePath, () => ({
+      digest: sourceMeta.digest, revision, activeClips, drafts: [...drafts.values()], history, ...next,
+    }), lastSaved);
+  }
 
   function validateClips(clips) {
     if (!Array.isArray(clips) || clips.length === 0) {
@@ -63,12 +104,17 @@ export async function createMediaEditSession({
         currentRevision: revision,
       };
     }
-    if (operationId && seenOperations.has(operationId)) {
-      return { ok: true, idempotent: true, draft: seenOperations.get(operationId) };
-    }
     const normalizedClips = validateClips(clips);
+    if (operationId && seenOperations.has(operationId)) {
+      const draft = seenOperations.get(operationId);
+      if (draft.baseRevision !== revision || draft.intent !== intent ||
+          JSON.stringify(draft.clips) !== JSON.stringify(normalizedClips)) {
+        return { ok: false, error: 'OPERATION_CONFLICT' };
+      }
+      return { ok: true, idempotent: true, draft: structuredClone(draft) };
+    }
     const totalDurationMs = normalizedClips.reduce((acc, c) => acc + (c.endMs - c.startMs), 0);
-    const draftId = `draft-${drafts.size + 1}-rev${revision}`;
+    const draftId = 'draft-' + randomUUID();
     const draft = {
       draftId,
       baseRevision,
@@ -78,17 +124,23 @@ export async function createMediaEditSession({
       clips: normalizedClips,
       totalDurationMs,
     };
+    save({ drafts: [...drafts.values(), draft] });
     drafts.set(draftId, draft);
     if (operationId) seenOperations.set(operationId, draft);
-    return { ok: true, draft };
+    return { ok: true, draft: structuredClone(draft) };
   }
 
   async function renderDraft(draftId, outputPath) {
     const draft = drafts.get(draftId);
     if (!draft) {
-      throw new Error(`Draft not found: ${draftId}`);
+      return { ok: false, error: 'DRAFT_NOT_FOUND' };
+    }
+    if (draft.assetDigest !== await sha256File(assetPath)) return { ok: false, error: 'SOURCE_CHANGED' };
+    if (resolve(outputPath) === assetPath || (existsSync(outputPath) && realpathSync(outputPath) === assetPath)) {
+      return { ok: false, error: 'OUTPUT_IS_SOURCE' };
     }
     mkdirSync(dirname(outputPath), { recursive: true });
+    const temp = join(dirname(outputPath), '.' + randomUUID() + '.mp4');
 
     const filters = [];
     const concatInputs = [];
@@ -122,19 +174,17 @@ export async function createMediaEditSession({
       '-c:v', 'libx264',
       '-pix_fmt', 'yuv420p',
       ...(sourceMeta.hasAudio ? ['-c:a', 'aac'] : []),
-      outputPath,
+      temp,
     ];
-    execFileSync(ffmpegBin, args);
-
-    const outMeta = await probeMedia(outputPath, { ffprobeBin });
-    const sourceDigestAfter = await sha256File(assetPath);
-    return {
-      ok: true,
-      draftId,
-      outputPath,
-      outputMeta: outMeta,
-      sourceUnchanged: sourceDigestAfter === sourceMeta.digest,
-    };
+    try {
+      execFileSync(ffmpegBin, args);
+      const outputMeta = await probeMedia(temp, { ffprobeBin });
+      if (await sha256File(assetPath) !== draft.assetDigest) return { ok: false, error: 'SOURCE_CHANGED' };
+      renameSync(temp, outputPath);
+      return { ok: true, draftId, outputPath, outputMeta: { ...outputMeta, filePath: outputPath }, sourceUnchanged: true };
+    } finally {
+      rmSync(temp, { force: true });
+    }
   }
 
   function apply(draftId, { expectedRevision = revision } = {}) {
@@ -156,24 +206,31 @@ export async function createMediaEditSession({
         currentRevision: revision,
       };
     }
+    if (currentDigest(assetPath) !== draft.assetDigest) return { ok: false, error: 'SOURCE_CHANGED' };
+    save({ revision: revision + 1, activeClips: draft.clips, history: [...history, { revision, clips: activeClips }] });
     history.push({ revision, clips: activeClips });
     revision += 1;
     activeClips = draft.clips;
-    return { ok: true, revision, activeClips };
+    return { ok: true, revision, activeClips: structuredClone(activeClips) };
   }
 
-  function undo() {
+  function undo({ expectedRevision = revision } = {}) {
+    if (expectedRevision !== revision) return { ok: false, error: 'REVISION_CONFLICT', currentRevision: revision };
     if (history.length === 0) {
       return { ok: false, error: 'NOTHING_TO_UNDO', revision };
     }
-    const prev = history.pop();
-    revision = prev.revision;
+    const prev = history.at(-1);
+    // Persisted revisions must not be reused on a new branch after undo.
+    const nextRevision = statePath ? revision + 1 : prev.revision;
+    save({ revision: nextRevision, activeClips: prev.clips, history: history.slice(0, -1) });
+    history.pop();
+    revision = nextRevision;
     activeClips = prev.clips;
-    return { ok: true, revision, activeClips };
+    return { ok: true, revision, activeClips: structuredClone(activeClips) };
   }
 
   return {
-    getState: () => ({ revision, sourceMeta, activeClips: [...activeClips] }),
+    getState: () => structuredClone({ revision, sourceMeta, activeClips, draftIds: [...drafts.keys()] }),
     propose,
     renderDraft,
     apply,

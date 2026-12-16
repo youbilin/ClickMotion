@@ -4,7 +4,7 @@ import { socketEndpoint, socketSource } from './cvf-socket.js';
 import { interpolateCursorAt } from './cursor.js';
 import { CvcapFrameDecoder } from './decoder.js';
 import { CvcapWorkerTransportError, createCvcapDecodeWorker } from './decode-worker-client.js';
-import { defaultEditRecipe, normalizeEditRecipe, validateManifest } from './schema.js';
+import { EditRecipeError, normalizeEditRecipe, readPackageEdit, validateManifest } from './schema.js';
 import { codecIdFromEncoding, decodeCvfHeader, decodeIndexRecords, findFrameIndexAt } from './tile-diff.js';
 
 function parseJsonLines(text) {
@@ -51,6 +51,7 @@ function createBrowserReader(manifest, stream, {
   cursorJsonl = '',
   eventsJsonl = '',
   editJson = null,
+  strictEdit = false,
   mediaUrls = {},
   onSaveEdit = null,
   cacheFrames,
@@ -68,11 +69,11 @@ function createBrowserReader(manifest, stream, {
   const events = parseJsonLines(typeof eventsJsonl === 'string' ? eventsJsonl : new TextDecoder().decode(eventsJsonl))
     .sort((a, b) => a.t - b.t);
 
-  let currentEdit = normalizeEditRecipe(
-    typeof editJson === 'string' && editJson.trim()
-      ? JSON.parse(editJson)
-      : (editJson || defaultEditRecipe()),
-  );
+  // Frame-only callers can supply just the stream and index. Editors must
+  // account for every declared edit before exposing a preview.
+  let currentEdit = strictEdit
+    ? readPackageEdit(manifest.tracks.edit, editJson)
+    : normalizeEditRecipe(typeof editJson === 'string' && editJson.trim() ? JSON.parse(editJson) : editJson);
 
   // Budget 256 MiB for the browser LRU by default, retaining at least four frames.
   const frameBytes = manifest.video.width * manifest.video.height * 4;
@@ -199,8 +200,18 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
   const fetchTextOptional = async (rel) => {
     if (!rel) return '';
     const res = await fetchImpl(`${root}/${rel}`);
-    if (!res.ok) return '';
-    return res.text();
+    return res.ok ? res.text() : '';
+  };
+  const fetchEdit = async (rel) => {
+    if (!options.strictEdit) return fetchTextOptional(rel);
+    try {
+      const res = await fetchImpl(`${root}/${rel}`, { cache: 'no-store' });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.text();
+    } catch (error) {
+      throw new EditRecipeError(`Failed to read edit.json track ${rel}: ${error.message}`);
+    }
   };
   const fetchBytes = async (rel) => {
     const res = await fetchImpl(`${root}/${rel}`);
@@ -208,7 +219,7 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     return new Uint8Array(await res.arrayBuffer());
   };
 
-  const res = await fetchImpl(`${root}/manifest.json`);
+  const res = await fetchImpl(`${root}/manifest.json`, options.strictEdit ? { cache: 'no-store' } : undefined);
   if (!res.ok) throw new Error(`Failed to fetch manifest.json: ${res.status}`);
   const manifest = browserManifest(await res.json(), options.readNativeFrame);
   const streamUrl = `${root}/${manifest.tracks.screenStream}`;
@@ -238,7 +249,7 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
     video,
     fetchTextOptional(manifest.tracks.cursor),
     fetchTextOptional(manifest.tracks.events),
-    fetchTextOptional(manifest.tracks.edit || 'edit.json'),
+    fetchEdit(manifest.tracks.edit ?? 'edit.json'),
   ]).catch((error) => {
     video.then(({ stream }) => stream.close?.(), () => {});
     throw error;
@@ -255,7 +266,8 @@ export async function openCvcapFromBaseUrl(baseUrl, options = {}) {
       framesIdx,
       cursorJsonl,
       eventsJsonl,
-      editJson: editText ? JSON.parse(editText) : null,
+      editJson: editText,
+      strictEdit: options.strictEdit,
       mediaUrls,
       cacheFrames: options.cacheFrames,
       decodeInWorker: options.decodeInWorker,

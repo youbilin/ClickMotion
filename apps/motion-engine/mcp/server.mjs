@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildShotlistDeepLink } from '../../../packages/cvcap/index.js';
+import { updateJson } from '../src/project-store.mjs';
+import { randomUUID } from 'node:crypto';
+import { buildShotlistDeepLink, validateShotlist } from '../../../packages/cvcap/index.js';
 import { buildArgumentSpine } from '../src/script/argument-spine.mjs';
 import { buildChoreographyScript } from '../src/script/choreography.mjs';
 import { mineRepositoryEvidence } from '../src/script/evidence-mining.mjs';
@@ -9,11 +11,12 @@ import { captureWeb } from '../src/web-capture/index.mjs';
 import { compileCodeSteps } from '../src/render/compile-code.mjs';
 import { layoutCanvases } from '../src/render/canvas-layout.mjs';
 import { auditGeometry } from '../src/render/geometry-audit.mjs';
+import { preserveTakeSelections, reviseTake } from '../src/script/revise-take.mjs';
 import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
 import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
 import { VOICE_ALIGNERS, voiceAndCaptions } from '../src/voice/index.mjs';
-import { inspectMedia } from '../src/media/inspect-media.mjs';
+import { createInspectionTask } from '../src/media/inspection-task.mjs';
 import { createMediaEditSession } from '../src/media/edit-media.mjs';
 
 export const SERVER_INFO = Object.freeze({
@@ -70,6 +73,7 @@ export const TOOLS = Object.freeze([
         script: { type: 'object' },
         outputDir: { type: 'string' },
         shotlistPath: { type: 'string' },
+        selectedShotIds: { type: 'array', minItems: 1, items: { type: 'string' } },
       },
     },
   },
@@ -104,6 +108,11 @@ export const TOOLS = Object.freeze([
         workspaceDir: { type: 'string' },
         scriptPath: { type: 'string' },
         script: { type: 'object' },
+        action: { type: 'string', enum: ['compose', 'preview_take', 'apply_take', 'revert_take'] },
+        shotId: { type: 'string' },
+        takeShotlistPath: { type: 'string' },
+        baseRevision: { type: 'integer', minimum: 1 },
+        assetDigest: { type: 'string' },
         voiceManifestPath: { type: 'string' },
         voiceResult: { type: 'object' },
         skipGeometryAudit: { type: 'boolean' },
@@ -173,13 +182,13 @@ export const TOOLS = Object.freeze([
     description: 'Inspect local MP4/video files offline via streaming low-res change detection and on-demand frame extraction. Returns native MCP image blocks when vision & allowImages are authorized.',
     inputSchema: {
       type: 'object',
-      required: ['action', 'assetPath'],
+      required: ['action'],
       properties: {
         workspaceDir: { type: 'string' },
         action: { type: 'string', enum: ['capabilities', 'overview', 'detail'] },
         assetPath: { type: 'string' },
         timeMs: { type: 'number' },
-        outDir: { type: 'string' },
+        taskId: { type: 'string' },
         clientCapabilities: { type: 'object', properties: { vision: { type: 'boolean' } } },
         authScope: {
           type: 'object',
@@ -260,21 +269,9 @@ function mcpResult(payload, imagePaths = []) {
   };
 }
 
-const mediaSessions = new Map();
-
-async function getOrCreateMediaSession(assetPath) {
-  const resolved = path.resolve(assetPath);
-  let session = mediaSessions.get(resolved);
-  if (!session) {
-    session = await createMediaEditSession({ assetPath: resolved });
-    mediaSessions.set(resolved, session);
-  }
-  return session;
-}
-
 export async function handleToolCall(name, args = {}, context = {}) {
   const wsDir = path.resolve(args.workspaceDir || path.join(process.cwd(), '.clickmotion-workspace'));
-  fs.mkdirSync(wsDir, { recursive: true });
+  if (name !== 'inspect_media') fs.mkdirSync(wsDir, { recursive: true });
 
   switch (name) {
     case 'research_and_script': {
@@ -320,24 +317,32 @@ export async function handleToolCall(name, args = {}, context = {}) {
     case 'export_shotlist': {
       const script = readJsonIfPath(args.script, args.scriptPath, path.join(wsDir, 'script.json'));
       if (!script) throw new Error('export_shotlist could not locate script.json.');
-      const capturesDir = path.resolve(args.outputDir || path.join(wsDir, 'captures'));
-      fs.mkdirSync(capturesDir, { recursive: true });
-
-      const shotlistPath = path.resolve(args.shotlistPath || path.join(wsDir, 'shotlist.json'));
-      let existingShotlist = null;
-      if (fs.existsSync(shotlistPath)) {
-        try {
-          existingShotlist = JSON.parse(fs.readFileSync(shotlistPath, 'utf8'));
-        } catch {
-          existingShotlist = null;
-        }
+      const mainPath = path.resolve(args.shotlistPath || path.join(wsDir, 'shotlist.json'));
+      const original = fs.existsSync(mainPath) ? fs.readFileSync(mainPath, 'utf8') : null;
+      const existingShotlist = original === null ? null : JSON.parse(original);
+      if (fs.existsSync(mainPath) && (!validateShotlist(existingShotlist).ok ||
+          existingShotlist.projectId !== (script.projectId || 'proj_motion'))) {
+        throw new Error('Refusing to overwrite invalid or unrelated shotlist.');
+      }
+      const selection = args.selectedShotIds;
+      if (selection != null && (!Array.isArray(selection) || !selection.length)) {
+        throw new Error('Select at least one shot to re-record.');
       }
       const shotlist = exportShotlistFromScript(script, {
-        outputDir: capturesDir,
-        existingShotlist,
-        selectedShotIds: args.selectedShotIds || null,
+        // Capture resolves relative paths against the list, even after a move.
+        outputDir: args.outputDir || existingShotlist?.outputDir || './captures',
+        existingShotlist, selectedShotIds: selection,
       });
-      fs.writeFileSync(shotlistPath, JSON.stringify(shotlist, null, 2), 'utf8');
+      if (selection && shotlist.shots.length !== new Set(selection).size) throw new Error('Unknown shot ID.');
+      if (!shotlist.shots.length && existingShotlist?.shots.length) throw new Error('Refusing to empty the shotlist.');
+      // Keep the same base directory for all relative bindings and an independent history.
+      const shotlistPath = selection
+        ? path.join(path.dirname(mainPath), `retake-${randomUUID()}.json`)
+        : mainPath;
+      if (args.outputDir || !existingShotlist) {
+        fs.mkdirSync(path.resolve(path.dirname(shotlistPath), shotlist.outputDir), { recursive: true });
+      }
+      updateJson(shotlistPath, () => shotlist, selection ? null : original);
       const deepLink = buildShotlistDeepLink(shotlistPath);
 
       return mcpResult({
@@ -414,6 +419,9 @@ export async function handleToolCall(name, args = {}, context = {}) {
     }
 
     case 'compose_scenes': {
+      if (args.action && args.action !== 'compose') {
+        return mcpResult(await reviseTake(wsDir, args));
+      }
       const script = readJsonIfPath(args.script, args.scriptPath, path.join(wsDir, 'script.json'));
       if (!script) throw new Error('compose_scenes could not locate script.json.');
       const voiceResult = readJsonIfPath(args.voiceResult, args.voiceManifestPath, path.join(wsDir, 'voice-manifest.json'));
@@ -424,6 +432,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
       if (fs.existsSync(shotlistFile)) {
         const shotlistDir = path.dirname(shotlistFile);
         const sl = JSON.parse(fs.readFileSync(shotlistFile, 'utf8'));
+        if (sl.projectId !== (script.projectId || 'proj_motion')) throw new Error('Shotlist belongs to another project');
         for (const s of sl.shots || []) {
           if (s.cvcapPath && !mergedCvcap[s.shotId]) {
             const rawPath = String(s.cvcapPath);
@@ -434,7 +443,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         }
       }
 
-      const { timeline } = composeTimeline({
+      let { timeline } = composeTimeline({
         script,
         cvcapPaths: mergedCvcap,
         webCaptures: args.webCaptures || {},
@@ -446,16 +455,20 @@ export async function handleToolCall(name, args = {}, context = {}) {
         fps: args.fps || 60,
         baseDir: wsDir,
       });
+      const timelinePath = path.join(wsDir, 'timeline.json');
+      const original = fs.existsSync(timelinePath) ? fs.readFileSync(timelinePath, 'utf8') : null;
+      const previous = original === null ? null : JSON.parse(original);
+      if (previous) timeline = preserveTakeSelections(previous, timeline);
+      timeline.revision = previous ? (Number(previous.revision) || 1) + 1 : 1;
       await layoutCanvases(timeline);
       await compileCodeSteps(timeline);
-      const { geometryAudit, contactSheetPath } = await auditGeometry(timeline, wsDir, args);
-      const timelinePath = path.join(wsDir, 'timeline.json');
+      const { geometryAudit, contactSheetPath, privacyBlock } = await auditGeometry(timeline, wsDir, args);
       if (geometryAudit) timeline.geometryAudit = geometryAudit;
-      fs.writeFileSync(timelinePath, JSON.stringify(timeline, null, 2), 'utf8');
+      updateJson(timelinePath, () => timeline, original);
 
       return mcpResult({
         workspaceDir: wsDir,
-        timelinePath, geometryAudit, contactSheetPath,
+        timelinePath, revision: timeline.revision, geometryAudit, contactSheetPath, privacyBlock,
         totalDurationMs: timeline.totalDurationMs,
         segmentCount: timeline.segments.length,
         width: timeline.width,
@@ -488,19 +501,8 @@ export async function handleToolCall(name, args = {}, context = {}) {
     }
 
     case 'inspect_media': {
-      const assetPath = path.resolve(args.assetPath);
-      const outDir = args.outDir
-        ? path.resolve(args.outDir)
-        : path.join(wsDir, 'media-frames');
-      const res = await inspectMedia({
-        action: args.action,
-        assetPath,
-        clientCapabilities: args.clientCapabilities || { vision: true },
-        authScope: args.authScope || { allowed: true, allowImages: true, revoked: false },
-        budget: args.budget || { maxImageCalls: 6, usedImageCalls: 0 },
-        timeMs: args.timeMs ?? 0,
-        outDir,
-      });
+      const task = context.inspectionTask || createInspectionTask();
+      const res = await task.inspect(args, wsDir, context.signal);
       const imagePaths = [];
       if (res.ok && res.framePath) {
         imagePaths.push(res.framePath);
@@ -515,7 +517,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
 
     case 'edit_media': {
       const assetPath = path.resolve(args.assetPath);
-      const session = await getOrCreateMediaSession(assetPath);
+      const session = await createMediaEditSession({ assetPath, workspaceDir: wsDir });
       const action = args.action || (args.clips && args.outputPath ? 'cut' : 'state');
 
       if (action === 'state') {
@@ -543,7 +545,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         return mcpResult(res);
       }
       if (action === 'undo') {
-        return mcpResult(session.undo());
+        return mcpResult(session.undo({ expectedRevision: args.expectedRevision }));
       }
       if (action === 'cut') {
         const state = session.getState();
@@ -556,7 +558,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
         if (!proposed.ok) return mcpResult(proposed);
         const outputPath = path.resolve(args.outputPath || path.join(wsDir, `${proposed.draft.draftId}.mp4`));
         const rendered = await session.renderDraft(proposed.draft.draftId, outputPath);
-        return mcpResult({ ok: true, draft: proposed.draft, render: rendered });
+        return mcpResult({ ok: rendered.ok, draft: proposed.draft, render: rendered });
       }
       throw new Error(`Unsupported edit_media action: ${action}`);
     }
@@ -621,6 +623,9 @@ export async function handleMessage(msg, context = {}) {
 }
 
 export function startStdioServer() {
+  // The launcher grants one recipient access to one version of one file per process.
+  const grant = process.env.CLICKMOTION_INSPECTION_GRANT;
+  const inspectionTask = createInspectionTask(grant ? JSON.parse(grant) : null);
   let buffer = '';
   const active = new Map();
   const tasks = new Set();
@@ -639,7 +644,9 @@ export function startStdioServer() {
     const controller = new AbortController();
     active.set(msg.id, controller);
     try {
+      if (msg.method === 'initialize') inspectionTask.bindClient(msg.params?.clientInfo?.name);
       const reply = await handleMessage(msg, {
+        inspectionTask,
         signal: controller.signal,
         onProgress: (value) => {
           const progressToken = msg.params?._meta?.progressToken;

@@ -360,7 +360,7 @@ pub struct CameraPip {
     pub size_ratio: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "backgroundMode", skip_serializing_if = "Option::is_none")]
     pub background_removal: Option<String>,
 }
 
@@ -457,6 +457,29 @@ pub struct EditRecipe {
     pub suppressed_zoom_ranges: Option<Vec<SuppressedZoomRange>>,
 }
 
+impl EditRecipe {
+    // Keep in sync with validateEditRecipe in src/schema.js. A reversed
+    // interval or an empty mask could otherwise disappear during rendering.
+    pub(crate) fn validate_for_editing(&self) -> Result<(), String> {
+        if self.schema != EDIT_SCHEMA || !matches!(self.aspect_ratio.as_str(), "16:9" | "9:16" | "1:1") {
+            return Err("Invalid edit.json: unsupported schema or aspect ratio".into());
+        }
+        if self.cuts.iter().any(|c| c.end_ms <= c.start_ms) {
+            return Err("Invalid edit.json: invalid cut interval".into());
+        }
+        if self.redactions.iter().any(|r| {
+            r.end_ms < r.start_ms
+                || !(0.0..1.0).contains(&r.x)
+                || !(0.0..1.0).contains(&r.y)
+                || !(r.w > 0.0 && r.w <= 1.0 && r.h > 0.0 && r.h <= 1.0)
+                || !matches!(r.mode.as_str(), "blur" | "gaussian-blur" | "mosaic" | "solid")
+        }) {
+            return Err("Invalid edit.json: invalid redaction mask".into());
+        }
+        Ok(())
+    }
+}
+
 impl Default for EditRecipe {
     fn default() -> Self {
         Self {
@@ -531,6 +554,10 @@ pub struct Shotlist {
 }
 
 pub fn cluster_events_to_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<ZoomEntry> {
+    basic_zooms(events, duration_ms, false)
+}
+
+fn basic_zooms(events: &[EventRecord], duration_ms: u64, exclude_password_clicks: bool) -> Vec<ZoomEntry> {
     const MIN_HOLD: u64 = 1400;
     if duration_ms < MIN_HOLD {
         return Vec::new();
@@ -540,7 +567,7 @@ pub fn cluster_events_to_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<
         .filter(|e| {
             matches!(e.kind.as_str(), "click" | "dblclick" | "typing-burst")
                 && e.t < duration_ms
-                && !(e.kind == "typing-burst" && e.target.as_ref().is_some_and(|t| t.is_password))
+                && !((exclude_password_clicks || e.kind == "typing-burst") && e.target.as_ref().is_some_and(|t| t.is_password))
                 && (0.0..=1.0).contains(&e.nx)
                 && (0.0..=1.0).contains(&e.ny)
         })
@@ -608,146 +635,10 @@ pub fn cluster_events_to_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<
     zooms
 }
 
-/// V4-2 Smart Camera & Zoom Planner (mirrors Capture UI `planSmartZooms`).
-/// Keeps `cluster_events_to_zooms` intact for legacy compatibility while
-/// providing region-stable, lookahead-aware, password-safe initial zoom generation.
+/// Source-compatible entry point. The SDK generates only basic clusters.
+/// Readers always preserve explicit zooms and focus points from the producer.
 pub fn plan_smart_zooms(events: &[EventRecord], duration_ms: u64) -> Vec<ZoomEntry> {
-    const SAME_REGION_HOLD_MS: u64 = 4800;
-    const CROSS_REGION_GAP_MS: u64 = 2400;
-    const TAIL_HOLD_MS: u64 = 1400;
-    const LOOKAHEAD_MS: u64 = 340;
-    const PING_PONG_WINDOW_MS: u64 = 1200;
-    const DEFAULT_SCALE: f64 = 1.65;
-
-    if duration_ms < TAIL_HOLD_MS {
-        return Vec::new();
-    }
-
-    let mut list: Vec<&EventRecord> = events
-        .iter()
-        .filter(|e| {
-            matches!(e.kind.as_str(), "click" | "dblclick" | "typing-burst")
-                && !e.target.as_ref().is_some_and(|t| t.is_password)
-                && e.t < duration_ms
-                && e.nx.is_finite()
-                && (0.0..=1.0).contains(&e.nx)
-                && e.ny.is_finite()
-                && (0.0..=1.0).contains(&e.ny)
-        })
-        .collect();
-    list.sort_by_key(|e| e.t);
-
-    let mut zooms: Vec<ZoomEntry> = Vec::new();
-    let mut prev_event_t: u64 = 0;
-    let mut prev_focus_t: u64 = 0;
-    let mut last_box: Option<NormRect> = None;
-
-    for e in list {
-        let bbox = e
-            .target
-            .as_ref()
-            .and_then(|t| t.bbox)
-            .filter(|b| b.w > 0.0 && b.h > 0.0);
-        let end_ms = e.t.saturating_add(TAIL_HOLD_MS).min(duration_ms);
-
-        if let Some(prev) = zooms.last_mut() {
-            let gap = e.t.saturating_sub(prev_event_t);
-            let (fx, fy) = prev
-                .focus_points
-                .last()
-                .map_or((prev.fx, prev.fy), |p| (p.fx, p.fy));
-            let half = 0.5 / prev.scale.max(1.0);
-            let cx = fx.clamp(half, 1.0 - half);
-            let cy = fy.clamp(half, 1.0 - half);
-            let distance = (e.nx - cx).abs().max((e.ny - cy).abs());
-            let same_box = last_box.is_some_and(|b| {
-                e.nx >= b.x && e.nx <= b.x + b.w && e.ny >= b.y && e.ny <= b.y + b.h
-            });
-            let in_same_region = distance <= half * 0.65 || same_box;
-
-            // Z1 & Z2: Stay stably zoomed when continuing in the same region
-            if in_same_region && gap <= SAME_REGION_HOLD_MS {
-                prev_event_t = e.t;
-                prev.end_ms = prev.end_ms.max(end_ms);
-                if bbox.is_some() {
-                    last_box = bbox;
-                }
-                continue;
-            }
-
-            // Z4: Cross-region move -> lookahead pan or ping-pong pullback
-            if !in_same_region && gap <= CROSS_REGION_GAP_MS {
-                let is_ping_pong = !prev.focus_points.is_empty()
-                    && e.t.saturating_sub(prev_focus_t) <= PING_PONG_WINDOW_MS;
-
-                let prev_t_before = prev_event_t;
-                prev_event_t = e.t;
-                prev.end_ms = prev.end_ms.max(end_ms);
-
-                if is_ping_pong {
-                    let mid_x = (cx + e.nx) * 0.5;
-                    let mid_y = (cy + e.ny) * 0.5;
-                    let span = (e.nx - cx).abs().max((e.ny - cy).abs());
-                    let target_scale = if span > 0.45 { 1.15 } else { 1.3 };
-                    prev.scale = prev.scale.min(target_scale).max(1.0);
-                    let lead_t = prev_focus_t
-                        .saturating_add(60)
-                        .max(e.t.saturating_sub(LOOKAHEAD_MS));
-                    prev.focus_points.push(FocusPoint {
-                        t: lead_t,
-                        fx: mid_x,
-                        fy: mid_y,
-                    });
-                    prev_focus_t = e.t;
-                } else {
-                    let lead_t = prev_t_before
-                        .saturating_add(120)
-                        .max(e.t.saturating_sub(LOOKAHEAD_MS));
-                    let clamped_t = lead_t.max(prev.start_ms.saturating_add(1)).min(e.t);
-                    prev.focus_points.push(FocusPoint {
-                        t: clamped_t,
-                        fx: e.nx,
-                        fy: e.ny,
-                    });
-                    prev_focus_t = e.t;
-                }
-                last_box = bbox;
-                continue;
-            }
-        }
-
-        let start_ms = e.t.saturating_sub(280).min(end_ms - TAIL_HOLD_MS);
-        if let Some(prev) = zooms.last_mut() {
-            if start_ms <= prev_event_t || start_ms < prev.start_ms.saturating_add(TAIL_HOLD_MS) {
-                continue;
-            }
-            prev.end_ms = prev.end_ms.min(start_ms);
-        }
-
-        let scale = match bbox.map(|b| b.w * b.h) {
-            Some(a) if a < 0.015 => 1.95,
-            Some(a) if a < 0.05 => 1.75,
-            Some(a) if a < 0.16 => 1.45,
-            Some(_) => 1.25,
-            None => DEFAULT_SCALE,
-        };
-        zooms.push(ZoomEntry {
-            id: format!("z{}", zooms.len() + 1),
-            start_ms,
-            end_ms,
-            fx: e.nx,
-            fy: e.ny,
-            scale,
-            source: "auto".into(),
-            focus_points: vec![],
-            locked: None,
-        });
-        prev_event_t = e.t;
-        prev_focus_t = e.t;
-        last_box = bbox;
-    }
-
-    zooms
+    basic_zooms(events, duration_ms, true)
 }
 
 #[cfg(test)]
@@ -775,47 +666,7 @@ mod focus_tests {
     }
 
     #[test]
-    fn smart_zoom_same_region_lookahead_and_password_exclusion() {
-        let ev = |t: u64, kind: &str, nx: f64, ny: f64, is_password: bool| EventRecord {
-            t,
-            kind: kind.to_string(),
-            nx,
-            ny,
-            keys: None,
-            delta_y: None,
-            target: Some(EventTarget {
-                name: String::new(),
-                control_type: String::new(),
-                bbox: None,
-                source: "uia".to_string(),
-                is_password,
-            }),
-        };
-
-        // 1. Same-region clicks 2000ms apart stay in a single zoom segment (no zoom-out dip)
-        let same_region = vec![
-            ev(1000, "click", 0.50, 0.50, false),
-            ev(3000, "click", 0.52, 0.51, false),
-        ];
-        let zooms = plan_smart_zooms(&same_region, 8000);
-        assert_eq!(zooms.len(), 1);
-        assert!(zooms[0].end_ms >= 4400);
-
-        // 2. Cross-region click inserts lookahead focusPoint before impact
-        let cross_region = vec![
-            ev(1000, "click", 0.15, 0.20, false),
-            ev(2500, "click", 0.85, 0.80, false),
-        ];
-        let zooms = plan_smart_zooms(&cross_region, 8000);
-        assert_eq!(zooms.len(), 1);
-        assert_eq!(zooms[0].focus_points.len(), 1);
-        assert!(zooms[0].focus_points[0].t <= 2500 - 150);
-
-        // 3. Password clicks never trigger auto-zoom
-        let pwd = vec![ev(1000, "click", 0.50, 0.50, true)];
-        assert!(plan_smart_zooms(&pwd, 8000).is_empty());
-
-        // 4. EditRecipe preserves locked zoom and suppressedZoomRanges
+    fn explicit_zoom_protection_survives_round_trip() {
         let mut recipe = EditRecipe::default();
         recipe.zooms.push(ZoomEntry {
             id: "z1".into(),

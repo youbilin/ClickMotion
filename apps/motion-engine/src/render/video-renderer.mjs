@@ -9,6 +9,7 @@ import {
 import { videoCodecArgs } from './hw-encoder.mjs';
 import { runMediaCommand } from './media.mjs';
 import { fileHash, physicalCpuCount, planSegments } from './segment-cache.mjs';
+import { checkMountPrivacy } from './mount-privacy.mjs';
 import { startStageHost } from './stage-host.mjs';
 import { transitionDuration } from './carry-over.js';
 
@@ -202,6 +203,8 @@ async function renderWithEncoder(options) {
 }
 
 export async function renderVideo(options) {
+  const blocked = checkMountPrivacy(options.timeline);
+  if (blocked) throw new Error(blocked);
   const requested = options.frameDriver ?? (process.env.CLICKMOTION_FRAME_DRIVER || 'auto');
   return withFrameDriver(requested, (frameDriver) =>
     renderWithEncoder({ ...options, frameDriver }), options.signal);

@@ -85,10 +85,12 @@ async function main() {
       : '[]';
     const parsed = JSON.parse(clipsRaw);
     const clips = Array.isArray(parsed) ? parsed : parsed.clips;
-    const session = await createMediaEditSession({ assetPath });
+    const workspaceDir = path.resolve(flags.workspaceDir || flags.workspace || path.dirname(outPath));
+    const session = await createMediaEditSession({ assetPath, workspaceDir });
+    const baseRevision = session.getState().revision;
     const prop = session.propose({
-      baseRevision: 0,
-      operationId: flags['operation-id'] || 'cli-edit-01',
+      baseRevision,
+      operationId: flags['operation-id'],
       intent: flags.intent || 'cli-deterministic-cut',
       clips,
     });
@@ -97,8 +99,9 @@ async function main() {
       process.exit(1);
     }
     const rendered = await session.renderDraft(prop.draft.draftId, outPath);
-    const applied = session.apply(prop.draft.draftId, { expectedRevision: 0 });
-    console.log(JSON.stringify({ ok: true, draft: prop.draft, render: rendered, applied }, null, 2));
+    const applied = rendered.ok && session.apply(prop.draft.draftId, { expectedRevision: baseRevision });
+    if (!applied?.ok) process.exitCode = 1;
+    console.log(JSON.stringify({ ok: Boolean(applied?.ok), draft: prop.draft, render: rendered, applied }, null, 2));
     return;
   }
 

@@ -7,6 +7,8 @@ description: Author or revise ClickMotion V3 technical explainers with the six C
 
 Use one `workspaceDir` per production. Reuse existing verified inputs and resume at the earliest affected step. The CLI mirrors MCP via `node apps/motion-engine/src/cli.mjs <command> --input args.json` from the repository root. Use JSON for arrays, nested objects and booleans. Run `doctor` to check local media tools and Chromium.
 
+For existing MP4 files, use `inspect_media` to request evidence and `edit_media` to create and review non-destructive cuts. The six production tools below remain available. See [media access and examples](references/media.md).
+
 ## Choose the next operation
 
 1. **Write** with `research_and_script` (CLI `research`). Read the relevant source. Supply `topic`, a concrete `nonObviousInsight` of at least 12 characters, at least two `hardProofs` and one explicit cost in `tradeOffs`. Each proof needs a `claim` and a verifiable `filePath`, `symbol`, `command`, `metricValue` or `beforeAfter`. Verify statements independently. The gate checks their shape.

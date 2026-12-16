@@ -6,6 +6,8 @@ import { detectBrowserInfo } from './render/browser.mjs';
 import { detectMediaBinaries } from './render/media.mjs';
 import { probeHardwareEncoders } from './render/hw-encoder.mjs';
 import { generateReviewPlayer } from './review-player/index.mjs';
+import { inspectMedia } from './media/inspect-media.mjs';
+import { createMediaEditSession } from './media/edit-media.mjs';
 
 function parseFlags(args) {
   const flags = {};
@@ -29,7 +31,7 @@ async function main() {
   const flags = parseFlags(rest);
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
-    console.log('ClickMotion CLI (V2)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | tools');
+    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | edit-media | tools');
     return;
   }
 
@@ -49,6 +51,54 @@ async function main() {
 
   if (cmd === 'tools') {
     console.log(JSON.stringify(TOOLS.map((t) => ({ name: t.name, description: t.description })), null, 2));
+    return;
+  }
+
+  if (cmd === 'inspect-media') {
+    const assetPath = path.resolve(flags.file || '');
+    const action = flags.action || 'overview';
+    const result = await inspectMedia({
+      action,
+      assetPath,
+      clientCapabilities: { vision: Boolean(flags.vision) },
+      authScope: {
+        allowed: flags.denied ? false : true,
+        allowImages: Boolean(flags['allow-images']),
+        revoked: Boolean(flags.revoked),
+      },
+      budget: {
+        maxImageCalls: flags['max-images'] ? Number(flags['max-images']) : 4,
+        usedImageCalls: 0,
+      },
+      timeMs: flags['time-ms'] ? Number(flags['time-ms']) : 0,
+      outDir: flags['out-dir'] ? path.resolve(flags['out-dir']) : null,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  if (cmd === 'edit-media') {
+    const assetPath = path.resolve(flags.file || '');
+    const outPath = path.resolve(flags.out || 'output-cut.mp4');
+    const clipsRaw = flags.clips
+      ? (fs.existsSync(flags.clips) ? fs.readFileSync(flags.clips, 'utf8') : flags.clips)
+      : '[]';
+    const parsed = JSON.parse(clipsRaw);
+    const clips = Array.isArray(parsed) ? parsed : parsed.clips;
+    const session = await createMediaEditSession({ assetPath });
+    const prop = session.propose({
+      baseRevision: 0,
+      operationId: flags['operation-id'] || 'cli-edit-01',
+      intent: flags.intent || 'cli-deterministic-cut',
+      clips,
+    });
+    if (!prop.ok) {
+      console.error(JSON.stringify(prop, null, 2));
+      process.exit(1);
+    }
+    const rendered = await session.renderDraft(prop.draft.draftId, outPath);
+    const applied = session.apply(prop.draft.draftId, { expectedRevision: 0 });
+    console.log(JSON.stringify({ ok: true, draft: prop.draft, render: rendered, applied }, null, 2));
     return;
   }
 

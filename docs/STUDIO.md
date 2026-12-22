@@ -1,4 +1,6 @@
-# ClickMotion 本地工作台 · 第十一轮
+# ClickMotion 本地工作台 · 第十二轮
+
+**智能运镜**　打开《ALPEN · 雪线之上》，停在第 58 帧，点右侧「智能运镜」和「对比原取景」。切换横竖版，分别试调放大上限与平滑。自己的 MP4 先在多段剪辑中「标记主体」，再切换画幅选择跟随目标。见[第十二轮操作、样片与复测](ROUND-12.md)。
 
 **主体取景与字幕避让**　在「新建多段剪辑」中导入 MP4，点时间线的画面块，选择「标记主体」。在未裁切的原片上框选主体、脸部或操作区域，可逐帧修正，也可从一个关键帧向后短程跟踪。点「保存并预览排版」，对照横竖两版的取景和字幕。见[第十一轮演示与复测](ROUND-11.md)。
 
@@ -37,6 +39,7 @@ Windows 双击 [ClickMotion.cmd](../ClickMotion.cmd)，或在仓库根目录执�
 
 ## 随附实验
 
+- 用 `node scripts/alpen-example.mjs --render` 生成一份竖版跟随、横版推近的缆车工程与两条 MP4。撤销一次回到固定取景。
 - 用 `node scripts/pelagia-example.mjs --render` 生成《PELAGIA · 水母来信》。第 90 帧查看字幕如何避开主体，撤销一次可查看原稿的 4 段问题。
 - 用 `node scripts/north-example.mjs --render` 生成《NORTH · 山间末班车》和横竖两条 MP4。回到工作台打开后撤销一次，再点击「智能排版」对照原稿与建议。
 - 用 `node scripts/studio-example.mjs --render` 生成一份有 19 个可编辑图层的《月相》工程和成片。回到工作台点「打开」，选择「月相 · 动态片头」。

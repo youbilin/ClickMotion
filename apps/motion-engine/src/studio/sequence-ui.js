@@ -1,4 +1,4 @@
-import {duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
+import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
 import {project} from './scene.js';
 
 const $=id=>document.getElementById(id);
@@ -29,7 +29,9 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       seek(start);
     }
   }
-  for(const mode of ['landscape','portrait'])$(mode).onclick=()=>control(s=>s.aspect=mode);
+  for(const mode of ['landscape','portrait'])$(mode).onclick=()=>{
+    if(mode!==aspectOf(get().scene))modify(t=>{(t.sequence??t).aspect=mode;});
+  };
   $('trace').onclick=run(async()=>{
     stop();
     const {scene,frame}=get();
@@ -179,7 +181,9 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('frame').max=$('seek').max=len-1;
     $('last').textContent='/ '+(len-1);
     $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
-    for(const id of ['aspect','library','trace','sourceTime','stock'])$(id).hidden=!s;
+    $('aspect').hidden=!!t.series;
+    for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===aspectOf(t));
+    for(const id of ['library','trace','sourceTime','stock'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
     $('timing').hidden=!o||(!s&&o.kind!=='component');
     if(!s&&o?.kind==='component'){
@@ -196,7 +200,6 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('stock').disabled=s.assets.length>=12;
     $('board').textContent=s.clips.length+' 个镜头';
     $('import').hidden=$('settings').hidden=$('cities').hidden=$('example').hidden=true;
-    for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===s.aspect);
     const clips=pictures(s);
     for(const a of s.assets){
       const first=clips.find(v=>v.asset===a.id);

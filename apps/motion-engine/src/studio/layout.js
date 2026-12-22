@@ -100,9 +100,9 @@ function position(box,safe,peers,sub){
   return best;
 }
 
-export function arrange(ctx,t,aspect){
+export function arrange(ctx,t,aspect,only){
   const view=asFormat(t,aspect),objects=view.shots[0].objects;
-  const fixed=o=>o.locked||styleOf(view,o)?.manual||o.kind==='model';
+  const fixed=o=>(only&&o.id!==only)||o.locked||styleOf(view,o)?.manual||o.kind==='model';
   const sub=o=>styleOf(view,o)?.role==='subtitle';
   const candidates=objects.filter(o=>hasText(view,o)||o.kind==='model');
   const priority=o=>fixed(o)?0:sub(o)?1:2;

@@ -35,7 +35,9 @@
     <hr><button id="example">打开动效示例</button>
   </aside>
   <article>
-    <div class="bar"><span id="board">画布</span><div class="tools" id="aspect" hidden><button id="landscape">横版 16∶9</button><button id="portrait">竖版 9∶16</button></div><small id="resolution">1280 × 720　/　30 fps</small></div>
+    <div class="bar"><span id="board">画布</span><div class="tools" id="aspect" hidden><button id="landscape">横版 16∶9</button><button id="portrait">竖版 9∶16</button></div><div class="tools"><small id="resolution">1280 × 720　/　30 fps</small>
+      <button id="layoutOpen" title="检查横竖版文字布局"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="3" width="16" height="12" rx="2"/><path d="M6 3v12m0-7h11"/></svg>智能排版<span id="layoutCount" hidden></span></button>
+    </div></div>
     <section><canvas width="1280" height="720"></canvas><span id="stageMessage" hidden role="status"></span></section>
     <div class="bar"><span id="clock"></span><div><button id="back" title="返回起点">|◀</button><button id="play" title="播放 / 暂停（空格）">▶</button><button id="next" title="下一帧">▶|</button></div><small id="total">6.00 秒</small></div>
   </article>
@@ -52,7 +54,18 @@
     <button id="lock" hidden>锁定图层</button>
     <div id="inspector" hidden>
       <input id="layerName" aria-label="图层名称" placeholder="图层名称" maxlength="48">
-      <input id="copy" aria-label="标题文字" maxlength="256">
+      <textarea id="copy" rows="2" aria-label="标题文字" maxlength="256"></textarea>
+      <div id="formatTools" hidden>
+        <div class="bar"><span id="formatLabel"></span><button id="formatReset">还原</button></div>
+        <label id="roleRow">文字排版<select id="formatRole"><option value="">原始单行</option><option value="title">自适应标题</option><option value="subtitle">底部字幕</option></select></label>
+        <div id="lineTools" class="pair">
+          <label>宽 %<input id="formatWidth" type="number" min="20" max="100"></label>
+          <label>行数<input id="formatLines" type="number" min="1" max="8"></label>
+        </div>
+        <label id="scaleRow">本版缩放 %<input id="formatScale" type="number" step="any" min="1" max="300"></label>
+        <button id="formatPin"></button>
+        <small id="formatHint"></small>
+      </div>
       <div id="motionPanel" hidden>
         <div class="bar"><span id="motionName"></span><small id="motionVersion"></small></div>
         <button id="editMotion">编辑内部图形…</button>
@@ -94,6 +107,32 @@
   </div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="layoutLab" aria-label="智能排版">
+  <div class="bar labTop">
+    <strong>智能排版</strong>
+    <div class="tools labSwitch"><button id="layoutBefore">当前排版</button><button id="layoutAfter">智能建议</button></div>
+    <button id="layoutGuides" aria-pressed="true">安全线</button>
+    <button id="layoutCancel">取消</button><button id="layoutApply" class="primary">采用横竖两版</button>
+  </div>
+  <div class="labBody">
+    <div class="labStage">
+      <div class="labPair">
+        <figure><figcaption>横版 <small>16∶9</small><span id="wideStatus"></span></figcaption><div><canvas id="wideProof" width="1280" height="720"></canvas></div></figure>
+        <figure><figcaption>竖版 <small>9∶16</small><span id="tallStatus"></span></figcaption><div><canvas id="tallProof" width="720" height="1280"></canvas></div></figure>
+      </div>
+      <div class="bar"><span id="layoutClock"></span><input id="layoutTime" type="range" min="0" aria-label="预览排版帧"><small id="layoutFrame"></small></div>
+    </div>
+    <div class="labReview">
+      <h3>逐帧检查 <small id="layoutProgress" role="status"></small></h3>
+      <div id="layoutList"></div>
+      <div class="labNotes">
+        <button id="layoutLocate" hidden>定位到图层</button>
+        <div id="layoutSummary"></div>
+        <p>虚线为文字安全区，绿色横线为字幕底线。检查文字和模型范围，不分析视频内容。</p>
+      </div>
+    </div>
+  </div>
+</dialog>
 <dialog id="author" aria-label="编辑动效组件">
   <div class="bar draftTop">
     <strong>组件编辑</strong><input id="draftName" maxlength="32" aria-label="组件名称">

@@ -1,6 +1,8 @@
 import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
 import {duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
+import {setupLayout,formatMove,positionAt} from './layout-ui.js';
+import {asFormat,formats,safeArea,placement,styleOf,arrange} from './layout.js';
 import {setupSequence} from './sequence-ui.js';
 import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
@@ -112,7 +114,8 @@ function draw(){
   // While playing, resolve only the model pass at the displayed size.
   // Paused inspection, comparisons and exports always use the full canvas.
   const scale=anim&&models.hasModels()?Math.min(1,Math.max(.5,canvas.clientWidth/canvas.width)):1;
-  if(models.ready())boxes=paint(ctx,scene,frame,picture(),instanceId,false,scale);
+  const image=models.ready()?picture():undefined;
+  if(models.ready())boxes=paint(ctx,scene,frame,image,instanceId,false,scale);
   else{ctx.clearRect(0,0,canvas.width,canvas.height);boxes=[];}
   if(!anim&&canGroup(target()))for(const b of boxes){
     if(marked.has(b.id)){
@@ -139,8 +142,9 @@ function draw(){
   $('clock').textContent=(frame/fps).toFixed(2)+' s';
   $('head').style.setProperty('--pct',frame/Math.max(1,frames-1));
   const o=target();
+  layout.clock(scene,o,frame,image,!!anim);
   if(o){
-    const {x,y}=at(o,frame);
+    const {x,y}=positionAt(scene,o,frame);
     $('x').value=Math.round(x);
     $('y').value=Math.round(y);
     $('key').textContent=o.keys.some(k=>k.frame===frame)?'◆　删除当前关键帧':'◇　添加位置关键帧';
@@ -250,6 +254,7 @@ function refresh(){
   const o=target();
   models.inspect(o);
   motions.inspect(scene,o);
+  layout.inspect(scene,o);
   $('editMotion').disabled=!!o?.locked;
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
@@ -316,7 +321,7 @@ $('export').onclick=run(async()=>{
     if(current!==studio)return;
     if(instanceId!==version||scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
     $('result').href=key;
-    $('result').download=scene.name+(version?'-'+version:scene.sequence?'-'+scene.sequence.aspect:'')+'.mp4';
+    $('result').download=scene.name+(version?'-'+version:scene.sequence||scene.aspect?'-'+(scene.sequence?.aspect??scene.aspect):'')+'.mp4';
     $('result').hidden=false;
     notice('已导出至工程目录'+(stats?.reused?' · 复用 '+stats.reused+' 张图层画面':''));
   }finally{$('export').disabled=false;}
@@ -357,10 +362,25 @@ for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
   });
 }
 $('layerName').onchange=e=>edit({label:e.target.value.trim()});
-$('copy').onchange=e=>edit({text:e.target.value});
+$('copy').onchange=e=>{
+  const text=e.target.value,o=target();
+  if(scene.series||o.layout||o.locked)return edit({text});
+  // A newly typed long title starts with a fitted layout in both formats.
+  // Existing untouched projects retain their original single-line rendering.
+  const needsFit=/[\r\n]/.test(text)||formats.some(mode=>{
+    const view=asFormat(scene,mode),area=safeArea(view);
+    return placement(ctx,view,{...o,text},frame).type.w>area.right-area.left;
+  });
+  if(!needsFit)return edit({text});
+  modify(t=>{
+    t.shots[0].objects.find(l=>l.id===selected).text=text;
+    for(const mode of formats)arrange(ctx,t,mode,selected);
+  });
+};
 $('color').onchange=e=>edit({color:e.target.value});
 $('size').onchange=e=>edit({size:+e.target.value});
-$('x').onchange=$('y').onchange=()=>edit(move(target(),frame,+$('x').value,+$('y').value));
+const reposition=(o,x,y)=>styleOf(scene,o)?formatMove(scene,o,frame,x,y):move(o,frame,x,y);
+$('x').onchange=$('y').onchange=()=>edit(reposition(target(),+$('x').value,+$('y').value));
 $('key').onclick=()=>{
   const o=target(),{x,y}=at(o,frame);
   const keys=o.keys.filter(k=>k.frame!==frame);
@@ -401,14 +421,14 @@ canvas.onpointerdown=e=>{
   if(e.shiftKey)return;
   if(!hit||!allowed(target(),'x')||!allowed(target(),'y'))return;
   canvas.setPointerCapture(e.pointerId);
-  const o=target(),p=at(o,frame);
+  const o=target(),p=positionAt(scene,o,frame);
   const [px,py]=projectPoint(scene,x,y,true);
   drag={original:structuredClone(o),dx:p.x-px,dy:p.y-py};
 };
 canvas.onpointermove=e=>{
   if(!drag)return;
   const [x,y]=projectPoint(scene,...point(e),true);
-  drag.patch=move(drag.original,frame,Math.round(x+drag.dx),Math.round(y+drag.dy));
+  drag.patch=reposition(drag.original,Math.round(x+drag.dx),Math.round(y+drag.dy));
   Object.assign(target(),drag.patch);
   draw();
 };
@@ -437,6 +457,7 @@ setupAuthor({get:()=>({scene,frame,o:target(),ids:groupIds()}),stop,button,notic
 });
 const motions=setupMotions({get:()=>({scene,frame,o:target()}),add:addLayer,draw,stop,modify,button,seek});
 const models=setupModels({get:()=>({scene,frame,o:target()}),run,stop,edit,add:addLayer,draw,seek,notice,button});
+const layout=setupLayout({get:()=>({scene,frame,o:target()}),modify,stop,seek,select,notice,ready:models.ready});
 const player=sequencePlayer({draw,notice,playing:()=>!!anim});
 const reviewCut=setupCutReview({api,stop,get:()=>({studio,scene,frame,saved}),accept:(doc,f)=>{
   studio=openProject(doc);

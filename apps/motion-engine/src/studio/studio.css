@@ -376,3 +376,65 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
 #motionStatus{margin-right:auto;overflow-wrap:anywhere}
 #importMotion{background:#343540}
 #importMotion:hover{background:#414353}
+
+/* R10 · two live proofs share the same time cursor. */
+article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/16}
+#copy{width:100%;resize:vertical;min-height:40px;max-height:160px;border:0;border-radius:7px;padding:9px 10px;background:#16171c;color:inherit;font:inherit;line-height:1.5}
+#layoutOpen{display:flex;align-items:center;gap:6px;color:#d9d3ff;padding:7px 9px}
+#layoutCount{padding:1px 5px;background:#ffb18a;color:#2d201d;border-radius:5px;font:bold 11px/15px Consolas,monospace}
+#formatTools{margin:10px 0;padding:9px 10px;background:#292a33;border-radius:8px;font-size:12px}
+#formatTools .bar{padding:0;color:#d6cdfd;min-height:23px}
+#formatTools button{padding:4px 6px;color:#d6cdfd}
+#formatTools select{max-width:63%;text-overflow:ellipsis}
+#formatTools input{max-width:62px;padding:6px}
+#formatTools .pair label{flex:1;margin-top:0;gap:5px}
+#formatPin{width:100%;background:#3a374c}
+#formatPin:hover{background:#47425f}
+#formatHint:not(:empty){display:block;margin-top:7px;line-height:1.65}
+#layoutLab{width:min(1320px,95vw);height:min(770px,90dvh);padding:0;overflow:hidden;box-shadow:0 20px 90px #0008;color:#f2f2f8}
+#layoutLab[open]{display:grid;grid-template-rows:62px minmax(0,1fr)}
+#layoutLab::backdrop{background:#08090cba}
+#layoutLab .bar{padding:0 20px}
+.labTop{border-bottom:1px solid var(--line)}
+.labTop strong{margin-right:10px}
+#layoutCancel{margin-left:auto}
+.labSwitch{padding:3px;gap:2px;background:#16171c;border-radius:8px}
+.labSwitch button,#layoutGuides{background:transparent;padding:6px 14px;color:#b2b2c3}
+.labSwitch button[aria-pressed=true]{background:#403b55;color:#efeaff}
+#layoutGuides[aria-pressed=true]{color:#8edac7}
+#layoutGuides:before{content:'';display:inline-block;width:12px;height:9px;border:1px dashed currentColor;margin-right:7px}
+.labBody{display:grid;grid-template-columns:minmax(0,1fr) clamp(218px,22vw,290px);min-height:0}
+.labStage{display:grid;grid-template-rows:minmax(0,1fr) 56px;min-width:0;background:#141519}
+.labPair{display:grid;grid-template-columns:minmax(0,1.96fr) minmax(0,1fr);gap:clamp(14px,2vw,30px);padding:16px clamp(18px,2vw,36px) 0}
+.labPair figure{display:grid;grid-template-rows:32px minmax(0,1fr);gap:8px;margin:0}
+.labPair figure>div{display:grid;place-items:center;container-type:size}
+.labPair canvas{cursor:default;box-shadow:0 0 0 1px #fff2,0 8px 32px #0006}
+#tallProof{width:min(100cqw,56.25cqh);aspect-ratio:9/16}
+.labPair figcaption{display:flex;align-items:center;gap:6px}
+.labPair figcaption span{font-size:12px;color:#8edac7;margin-left:auto}
+.labPair figcaption .warn{color:#ffb18a}
+.labStage .bar{font-variant-numeric:tabular-nums;white-space:nowrap;gap:18px}
+#layoutTime{padding:0;cursor:ew-resize}
+.labReview{min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;border-left:1px solid var(--line)}
+.labReview h3,.labNotes{margin:0;padding:16px}
+.labReview h3{display:flex;align-items:center;justify-content:space-between}
+#layoutProgress{font-weight:400}
+#layoutList{overflow:auto;scrollbar-width:thin;padding:0 10px}
+#layoutList>div{display:flex;justify-content:space-between;background:#292a32;padding:9px;border-radius:6px;font-size:12px;margin-bottom:4px}
+#layoutList button{display:block;width:100%;text-align:left;margin-bottom:4px;font-size:12px;padding:10px 8px}
+#layoutList button[aria-pressed=true]{background:#38344c}
+#layoutList button span{display:inline-block;color:#ffc6a9;font:12px Consolas,monospace;margin-right:8px}
+#layoutList button small{display:block;margin-top:6px;text-overflow:ellipsis;overflow:hidden}
+.labNotes{border-top:1px solid var(--line);line-height:1.7;font-size:12px}
+.labNotes p{margin:6px 0 0}
+#layoutLocate{width:100%;background:#3b374d;color:#ded6ff;margin-bottom:10px}
+@media(max-width:1180px){#resolution{display:none}}
+@media(max-width:960px){
+  article>.bar{padding-inline:10px}
+  .labSwitch button,#layoutGuides{padding:6px 9px}
+  .labTop strong{margin:0;font-size:15px}
+  #board{display:none}
+  .labPair figcaption small{display:none}
+  #formatTools{padding:7px}
+  #formatTools .pair{gap:4px}
+}

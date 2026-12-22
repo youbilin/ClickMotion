@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
@@ -99,18 +99,43 @@ export async function traceFrame(dir,t,frame){
   });
 }
 
+// Retain only transparent overlays, in this process. A replacement with
+// identical layers and timing can skip the entire browser painting pass.
+const overlays=new Map(),maxBytes=32*1024*1024;
+let bytes=0;
+function remember(key,png){
+  if(png.length>maxBytes||overlays.has(key))return;
+  while(bytes+png.length>maxBytes){
+    const first=overlays.keys().next().value;
+    bytes-=overlays.get(first).length;
+    overlays.delete(first);
+  }
+  overlays.set(key,png);
+  bytes+=png.length;
+}
+
 // Encode from originals. Only the transparent vector/text pass crosses
 // Chromium. Repeated static overlays share a single PNG on disk.
-export async function renderSequence(dir,t,tmp,movie,page,meta){
+export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const seq=t.sequence,[w,h]=dimensions(t);
   const cache=new Map();
+  const objects=t.shots[0].objects;
+  const fingerprints=new Map(objects.map(o=>[o,createHash('sha256').update(JSON.stringify(o)).digest('hex')]));
+  Object.assign(stats,{painted:0,reused:0,linked:0});
   for(let f=0;f<duration(t);f++){
-    const key=t.shots[0].objects.filter(o=>!o.span||includesFrame(o.span,f))
-      .map(o=>o.id+(o.keys.length||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
+    const key=t.id+'/'+w+'/'+objects.filter(o=>!o.span||includesFrame(o.span,f))
+      .map(o=>fingerprints.get(o)+(o.keys.length||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
     const png=join(tmp,f+'.png');
-    if(cache.has(key)){fs.linkSync(cache.get(key),png);continue;}
-    const data=await page.evaluate(([s,i])=>window.renderFrame(s,i),[t,f]);
-    fs.writeFileSync(png,Buffer.from(data,'base64'));
+    if(cache.has(key)){fs.linkSync(cache.get(key),png);stats.linked++;continue;}
+    let data=overlays.get(key);
+    if(data)stats.reused++;
+    else{
+      const encoded=await page.evaluate(([s,i])=>window.renderFrame(s,i),[t,f]);
+      data=Buffer.from(encoded,'base64');
+      remember(key,data);
+      stats.painted++;
+    }
+    fs.writeFileSync(png,data);
     cache.set(key,png);
   }
   const args=[],filters=[],visual=[],sound=[];

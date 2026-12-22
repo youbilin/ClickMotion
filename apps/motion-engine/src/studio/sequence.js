@@ -34,6 +34,32 @@ export function appendAsset(t,asset,from,count,sound=true){
   seq.focus=id;
 }
 
+// Explicit links move a timed layer and all its position keys together.
+// Existing R5 layers keep absolute times. Never silently orphan a link.
+export function reconcileCuts(before,after){
+  if(!before.sequence||!after.sequence)return;
+  const old=pictures(before.sequence),next=pictures(after.sequence);
+  const byId=new Map(next.map(c=>[c.id,c]));
+  const layers=after.shots[0].objects;
+  for(const o of layers){
+    if(!o.follow)continue;
+    const previous=old.find(c=>c.id===o.follow),clip=byId.get(o.follow);
+    requireValue(clip,'请先解除图层对该镜头的跟随');
+    if(!previous||previous.at===clip.at)continue;
+    requireValue(!o.locked,'跟随镜头的图层已锁定');
+    const delta=clip.at-previous.at;
+    o.span.at+=delta;
+    for(const k of o.keys)k.frame+=delta;
+  }
+  const collections=[[old,next],[before.sequence.sounds,after.sequence.sounds],[before.shots[0].objects,layers]];
+  for(const [prior,current] of collections){
+    for(const item of prior.filter(v=>v.locked)){
+      const now=current.find(v=>v.id===item.id);
+      requireValue(now && JSON.stringify({...now,locked:true})===JSON.stringify(item),'请先解除锁定');
+    }
+  }
+}
+
 export function validateSequence(t){
   const s=t.sequence;
   if(s==null)return;
@@ -57,7 +83,11 @@ export function validateSequence(t){
   }
   const length=duration(t);
   requireValue(length<=limit,'本轮最长 30 秒');
+  for(const o of t.shots[0].objects){
+    if(o.follow!==undefined)requireValue(o.span&&s.clips.some(c=>c.id===o.follow),'跟随的镜头或图层时间无效');
+  }
   for(const c of [...s.clips,...s.sounds]){
+    requireValue(c.locked===undefined||typeof c.locked==='boolean','锁定状态无效');
     unique(c.id);
     const a=assetFor(s,c);
     requireValue(a && natural(c.from) && natural(c.count) && c.count>0 &&

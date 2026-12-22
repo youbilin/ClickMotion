@@ -21,7 +21,7 @@ async function launchExportBrowser(){
   return launchBrowser();
 }
 
-export async function exportMovie(scene, output, instanceId) {
+export async function exportMovie(scene, output, instanceId,stats) {
   validateScene(scene);
   if(scene.series){
     if(!member(scene,instanceId))throw new Error('请选择有效的片头版本');
@@ -54,7 +54,7 @@ export async function exportMovie(scene, output, instanceId) {
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
     if(sequence){
-      await renderSequence(dir,scene,tmp,movie,page,meta);
+      await renderSequence(dir,scene,tmp,movie,page,meta,stats);
       fs.linkSync(movie,output);
       return output;
     }

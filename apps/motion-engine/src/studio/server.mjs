@@ -11,6 +11,7 @@ import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
+import { reviewCut } from './cut-edit.mjs';
 
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
@@ -59,15 +60,31 @@ export async function startStudio(dir) {
         if((size+=chunk.length)>8*1024*1024) throw new Error('工程超过 8 MB');
         chunks.push(chunk);
       }
-      const {data,expected,instanceId,frame}=JSON.parse(Buffer.concat(chunks));
+      const {data,expected,instanceId,frame,proposal}=JSON.parse(Buffer.concat(chunks));
       if(name==='source' && outputFile.test(data?.source)){
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});
       }
       if(name==='window')return json(await prepareWindow(root,data));
       if(name==='prepare')return json(await prepareClip(data,file));
-      const doc=openProject(data).serialize();
+      const studio=openProject(data);
+      const doc=studio.serialize();
       const t=doc.timeline;
+      if(name==='review-cut'||name==='accept-cut'){
+        const apply=name==='accept-cut',key=t.id+'.motion.json',target=file(key);
+        const prior=fs.existsSync(target)?fs.readFileSync(target,'utf8'):null;
+        const disk=prior===null?null:JSON.parse(prior);
+        if((disk?.revision??null)!==expected||t.revision<(expected??0)||
+          (disk&&t.revision===expected&&JSON.stringify(disk.timeline)!==JSON.stringify(t)))
+          throw new Error('版本冲突，请重新打开作品');
+        const {report,preview}=reviewCut(studio,proposal,apply);
+        await verifySequence(root,t.sequence);
+        if(!apply||!report.applied)return json({report,preview});
+        const accepted=studio.serialize();
+        if(Buffer.byteLength(JSON.stringify(accepted))>8*1024*1024)throw new Error('工程超过 8 MB');
+        updateJson(target,()=>accepted,prior);
+        return json({report,doc:accepted});
+      }
       if(name==='trace')return json(await traceFrame(root,t,frame));
       if(t.sequence && name!=='export')await verifySequence(root,t.sequence);
       if(t.clip && name!=='export')await verifyClip(root,t.clip);
@@ -85,8 +102,9 @@ export async function startStudio(dir) {
         if(rendering) throw new Error('正在导出，请稍后重试');
         const key=randomUUID()+'.mp4';
         rendering=true;
-        try { await exportMovie(t,file(key),instanceId); } finally { rendering=false; }
-        return json({key});
+        const stats={};
+        try { await exportMovie(t,file(key),instanceId,stats); } finally { rendering=false; }
+        return json({key,stats});
       }
       res.writeHead(404).end();
     } catch(e) {

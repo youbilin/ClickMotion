@@ -62,7 +62,7 @@ async function main() {
     if(typeof flags.file!=='string')throw new Error('Expected --file <project.motion.json>');
     const result=studioTool({assetPath:flags.file,action:flags.input?'studio-propose':'studio-read',
       proposal:flags.input?JSON.parse(fs.readFileSync(flags.input,'utf8')):undefined,
-      objectId:flags.object,instanceId:flags.instance,offset:Number(flags.offset??0)},flags.file);
+      view:flags.view,clipId:flags.clip,objectId:flags.object,instanceId:flags.instance,offset:Number(flags.offset??0)},flags.file);
     if(!result.ok)process.exitCode=1;
     console.log(JSON.stringify(result));
     return;

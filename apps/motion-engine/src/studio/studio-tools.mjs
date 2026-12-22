@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {openProject} from './scene.js';
 import {readObjects,reviewChanges} from './proposals.js';
+import {readCuts,reviewCut} from './cut-edit.mjs';
 
 // The MCP host selects one saved project. Tool arguments cannot grant access.
 // No media lookup, new files, persistence, code execution or export here.
@@ -13,8 +14,12 @@ export function studioTool(args,allowed){
     if(!stat.isFile() || stat.size>32*1024*1024)throw new Error();
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
-    if(args.action==='studio-read')return {ok:true,...readObjects(studio.getState().timeline,args)};
+    if(args.action==='studio-read'){
+      const read=args.view==='clips'?readCuts:readObjects;
+      return {ok:true,...read(studio.getState().timeline,args)};
+    }
     if(args.action!=='studio-propose')throw new Error();
+    if(args.proposal?.cut)return {ok:true,mediaVerified:false,...reviewCut(studio,args.proposal).report};
     const {diff,conflicts,revision}=reviewChanges(studio,args.proposal);
     return {ok:true,revision,diff,conflicts,applied:false};
   }catch(e){

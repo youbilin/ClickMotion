@@ -5,6 +5,7 @@
  */
 
 import {assignLayer} from './components.js';
+import {reconcileCuts} from './sequence.js';
 
 export function createStudioController(initialTimeline, { saved, validate = () => {}, limit = 80 } = {}) {
   let state = {
@@ -58,6 +59,7 @@ export function createStudioController(initialTimeline, { saved, validate = () =
   function change(transform) {
     const next = structuredClone(state.timeline);
     transform(next);
+    if(state.timeline.schema==='clickmotion.project/1')reconcileCuts(state.timeline,next);
     next.revision = state.revision + 1;
     validate(next);
     undoStack.push(snapshot());

@@ -28,6 +28,7 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
   '.cvf': 'application/octet-stream',
   '.idx': 'application/octet-stream',
+  '.mp4': 'video/mp4',
   '.wav': 'audio/wav',
 };
 
@@ -53,7 +54,7 @@ function singleByteRange(value, size) {
   return start <= end ? { start, end } : { unsatisfiable: true };
 }
 
-function sendFile(req, res, filePath) {
+export function sendFile(req, res, filePath, allowCrossOrigin = true) {
   const stat = filePath && fs.statSync(filePath, { throwIfNoEntry: false });
   if (!stat?.isFile()) {
     res.writeHead(404);
@@ -65,8 +66,10 @@ function sendFile(req, res, filePath) {
   const headers = {
     'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range',
+    ...(allowCrossOrigin && {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range',
+    }),
     'Accept-Ranges': 'bytes',
   };
   if (req.method === 'OPTIONS') {

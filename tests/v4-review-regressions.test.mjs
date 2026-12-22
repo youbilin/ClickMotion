@@ -135,6 +135,13 @@ test('five actual segments retain bindings with a selective task, then preview, 
     voiceResult: { captions: [{ id: 'cap4', sceneId: 'seg-4', startMs: 38000, endMs: 39200, manualOffsetY: -36 }] } };
   const { timelinePath } = await call('compose_scenes', composition);
   assert.equal(Object.keys(read(timelinePath).cvcapMounts).length, 5);
+  // Discard the first preview without altering the original, then supply a second take.
+  await record(task.shotlist.shots[0], 19, 'discarded');
+  fs.writeFileSync(task.shotlistPath, JSON.stringify(task.shotlist));
+  const rejected = await call('compose_scenes', { action:'preview_take', shotId, compact:true,
+    takeShotlistPath:task.shotlistPath });
+  assert.equal(rejected.totalDurationMs,59000);
+  assert.equal(read(timelinePath).totalDurationMs,60000);
   await record(task.shotlist.shots[0], 22, 'replacement');
   fs.writeFileSync(task.shotlistPath, JSON.stringify(task.shotlist));
   const params = { shotId, takeShotlistPath: task.shotlistPath };
@@ -142,7 +149,7 @@ test('five actual segments retain bindings with a selective task, then preview, 
   assert.equal(preview.totalDurationMs, 62000);
   assert.equal(read(timelinePath).totalDurationMs, 60000);
   const apply = { ...params, action: 'apply_take', baseRevision: preview.baseRevision, assetDigest: preview.assetDigest };
-  assert.equal((await call('compose_scenes', { ...apply, assetDigest: 'stale' })).error, 'SOURCE_CHANGED');
+  assert.equal((await call('compose_scenes', { ...apply, assetDigest: rejected.assetDigest })).error, 'SOURCE_CHANGED');
   assert.equal((await call('compose_scenes', apply)).totalDurationMs, 62000);
   assert.equal((await call('compose_scenes', apply)).error, 'REVISION_CONFLICT');
   assert.equal((await call('compose_scenes', composition)).totalDurationMs, 62000);
@@ -154,6 +161,23 @@ test('five actual segments retain bindings with a selective task, then preview, 
     baseRevision: changed.revision })).totalDurationMs, 60000);
   assert.equal(read(timelinePath).captions[0].startMs, 38000);
   assert.equal(path.basename(read(timelinePath).cvcapMounts['seg-3']), 'shot_03.cvcap');
+  const reopened = await call('compose_scenes', composition);
+  const redo = { action:'redo_take', shotId, baseRevision:reopened.revision };
+  assert.equal((await call('compose_scenes', redo)).totalDurationMs,62000);
+  assert.equal(read(timelinePath).captions[0].manualOffsetY,-36);
+  assert.equal((await call('compose_scenes', redo)).error,'REVISION_CONFLICT');
+  const undo = await call('compose_scenes', {action:'revert_take',shotId,baseRevision:read(timelinePath).revision});
+  const candidate = await call('compose_scenes', { ...params, action:'preview_take', compact:true });
+  assert.equal(candidate.timeline,undefined);
+  assert.equal(candidate.change.deltaMs,2000);
+  const locked = read(timelinePath);
+  locked.captions[0].locked = true;
+  fs.writeFileSync(timelinePath,JSON.stringify(locked));
+  assert.equal((await call('compose_scenes', { ...redo,baseRevision:undo.revision })).error,'LOCKED_TIMING_CONFLICT');
+  assert.equal((await call('compose_scenes', { ...params, action:'preview_take' })).error,'LOCKED_TIMING_CONFLICT');
+  assert.deepEqual(read(timelinePath),locked);
+  fs.appendFileSync(path.join(workspaceDir,'replacement.cvcap','manifest.json'),' ');
+  assert.equal((await call('compose_scenes', { ...redo,baseRevision:undo.revision })).error,'SOURCE_CHANGED');
   fs.writeFileSync(shotlistPath, '{');
   await assert.rejects(() => call('export_shotlist', { script, selectedShotIds: [shotId] }));
   assert.equal(fs.readFileSync(shotlistPath, 'utf8'), '{');

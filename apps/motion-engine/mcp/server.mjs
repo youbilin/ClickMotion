@@ -101,7 +101,8 @@ export const TOOLS = Object.freeze([
         workspaceDir: { type: 'string' },
         scriptPath: { type: 'string' },
         script: { type: 'object' },
-        action: { type: 'string', enum: ['compose', 'preview_take', 'apply_take', 'revert_take'] },
+        action: { type: 'string', enum: ['compose', 'preview_take', 'apply_take', 'revert_take', 'redo_take'] },
+        compact: { type:'boolean', description:'Return only the proposed shot change and revision for preview_take.' },
         shotId: { type: 'string' },
         takeShotlistPath: { type: 'string' },
         baseRevision: { type: 'integer', minimum: 1 },
@@ -205,14 +206,25 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'edit_media',
-    description: 'Non-destructive MP4 editing session (propose, render, apply, undo, state, or one-shot cut) preserving the original source file untouched.',
+    description: 'Edit a delivered MP4. patch proposes one hold, focus or video-only replacement in output ms. Supply baseRevision and videoSha256 or a digest-bound review brief. Render before apply. protect sets locked ranges. undo/redo restore history, export writes the active edit.',
     inputSchema: {
       type: 'object',
       required: ['assetPath'],
       properties: {
         workspaceDir: { type: 'string' },
         assetPath: { type: 'string' },
-        action: { type: 'string', enum: ['state', 'propose', 'render', 'apply', 'undo', 'cut'] },
+        action: { type: 'string', enum: ['state','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
+        videoSha256: { type:'string' },
+        brief: { type:'object', description:'Review JSON with videoSha256, clock output-ms, notes' },
+        noteIndex: { type:'integer', minimum:0 },
+        ranges: { type:'array', items:{ type:'object', required:['startMs','endMs'],
+          properties:{ startMs:{type:'integer'}, endMs:{type:'integer'} } } },
+        patch: { type:'object', properties:{
+          kind:{ type:'string', enum:['hold','focus','replace'] },
+          startMs:{type:'integer'}, durationMs:{type:'integer'},
+          bbox:{type:'object', description:'Normalized nx, ny, nw, nh'},
+          replacementPath:{type:'string'}, replacementSha256:{type:'string'}, inMs:{type:'integer'},
+        } },
         baseRevision: { type: 'integer' },
         expectedRevision: { type: 'integer' },
         operationId: { type: 'string' },
@@ -532,6 +544,12 @@ export async function handleToolCall(name, args = {}, context = {}) {
       if (action === 'state') {
         return mcpResult({ ok: true, ...session.getState() });
       }
+      if (action === 'patch') return mcpResult(await session.proposeLocal(args));
+      if (action === 'protect' || action === 'reject') return mcpResult(session[action](args));
+      if (action === 'export') {
+        if (!args.outputPath) return mcpResult({ ok:false, error:'EXPECTED_NEW_MP4' });
+        return mcpResult(await session.renderActive(path.resolve(args.outputPath)));
+      }
       if (action === 'propose') {
         const state = session.getState();
         const res = session.propose({
@@ -553,8 +571,8 @@ export async function handleToolCall(name, args = {}, context = {}) {
         });
         return mcpResult(res);
       }
-      if (action === 'undo') {
-        return mcpResult(session.undo({ expectedRevision: args.expectedRevision }));
+      if (action === 'undo' || action === 'redo') {
+        return mcpResult(session[action]({ expectedRevision: args.expectedRevision }));
       }
       if (action === 'cut') {
         const state = session.getState();

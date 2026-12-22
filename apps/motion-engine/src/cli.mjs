@@ -25,7 +25,7 @@ async function main() {
   const flags = parseFlags(rest);
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
-    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | inspect-cvcap --file <package> | edit-media | tools [--compact]\nTiming: inspect-media --action timing --file <movie.mp4> [--click 3 | --offset 6]\nReview: review --timing --video <movie.mp4> [--out <review.html>]');
+    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | inspect-cvcap --file <package> | edit-media | tools [--compact]\nTiming: inspect-media --action timing --file <movie.mp4> [--click 3 | --offset 6]\nLocal: edit-media --file <movie.mp4> --workspace <dir> --action state|patch|render|reject|apply|protect|undo|redo|export [--input <request.json> | --brief <review.json>] [--revision N --draft ID --out <new.mp4>]\nReview: review --timing --video <movie.mp4> [--out <review.html>]');
     return;
   }
 
@@ -106,6 +106,27 @@ async function main() {
     });
     if (action === 'timing' && !result.ok) process.exitCode = 1;
     console.log(JSON.stringify(result, null, action === 'timing' ? 0 : 2));
+    return;
+  }
+
+  if (cmd === 'edit-media' && (flags.action || flags.input || flags.brief)) {
+    const { handleToolCall } = await import('../mcp/server.mjs');
+    const read = file => JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+    const request = flags.input ? read(flags.input) : {};
+    if (flags.brief) request.brief = read(flags.brief);
+    if (flags.file) request.assetPath = path.resolve(flags.file);
+    if (!request.assetPath) throw new Error('Expected --file <movie.mp4>');
+    if (flags.workspace) request.workspaceDir = path.resolve(flags.workspace);
+    if (flags.out) request.outputPath = path.resolve(flags.out);
+    if (flags.draft) request.draftId = flags.draft;
+    if (flags.revision != null) {
+      if (typeof flags.revision !== 'string' || !/^\d+$/.test(flags.revision)) throw new Error('Invalid --revision');
+      request.baseRevision = request.expectedRevision = Number(flags.revision);
+    }
+    request.action = flags.action ?? request.action ?? (request.brief || request.patch ? 'patch' : 'state');
+    const { structuredContent } = await handleToolCall('edit_media', request);
+    if (!structuredContent.ok) process.exitCode = 1;
+    console.log(JSON.stringify(structuredContent, null, 2));
     return;
   }
 

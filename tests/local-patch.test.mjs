@@ -1,0 +1,160 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { launchBrowser } from '../apps/motion-engine/src/render/browser.mjs';
+import { prepareLab, startLab } from '../apps/motion-engine/src/review-player/patch-lab.mjs';
+import { handleToolCall } from '../apps/motion-engine/mcp/server.mjs';
+import { sha256File } from '../apps/motion-engine/src/media/inspect-media.mjs';
+
+const ff = (...args) => execFileSync('ffmpeg',['-nostdin','-v','error',...args]);
+const rgb = (file, ms) => [...ff('-ss',String(ms/1000),'-i',file,'-frames:v','1',
+  '-vf','scale=1:1','-pix_fmt','rgb24','-f','rawvideo','pipe:1')];
+const audio = file => ff('-i',file,'-map','0:a','-c','copy','-f','adts','pipe:1');
+
+async function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(),'motion patch '));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const assetPath = join(dir,'base.mp4');
+  const replacementPath = join(dir,'new shot.mp4');
+  ff('-f','lavfi','-i',"color=blue:s=160x90:d=3:r=20,drawbox=c=green:t=fill:enable='between(t,0.5,0.95)',drawbox=c=white:x=0:y=0:w=80:h=90:t=fill:enable='gte(t,2)'",
+    '-f','lavfi','-i','sine=f=440:d=3','-c:v','libx264','-c:a','aac',assetPath);
+  ff('-f','lavfi','-i','color=red:s=160x90:d=1:r=25','-f','lavfi','-i','sine=f=880:d=1',
+    '-c:v','libx264','-c:a','aac',replacementPath);
+  const videoSha256 = await sha256File(assetPath);
+  const replacementSha256 = await sha256File(replacementPath);
+  const replace = {kind:'replace',startMs:1000,durationMs:1000,replacementPath,replacementSha256};
+  const call = async (action, args={}) => (await handleToolCall('edit_media',
+    { action, workspaceDir:dir, assetPath, ...args })).structuredContent;
+  const patch = (baseRevision, patch, args={}) => call('patch',{baseRevision, videoSha256, patch, ...args});
+  return {dir,call,patch,assetPath,videoSha256,replace};
+}
+
+test('one note → held shot, reject a candidate, replace video, focus, undo and redo after reload', async t => {
+  const {dir,call,patch,assetPath,videoSha256,replace} = await fixture(t);
+  const brief = {clock:'output-ms', videoSha256, notes:[{ segmentId:'movie',tMs:250,note:'这里多停一秒' }]};
+  const first = await call('patch',{brief,baseRevision:0});
+  assert.equal(first.change.endMs,1250);
+  assert.equal(first.sentImages,0);
+  assert.equal((await call('state')).revision,0);
+  assert.ok((await call('reject',{draftId:first.draftId,expectedRevision:0})).ok);
+  assert.equal((await call('apply',{draftId:first.draftId})).error,'DRAFT_NOT_FOUND');
+  const hold = await patch(0,{kind:'hold',startMs:250,durationMs:750},{operationId:'hold1'});
+  assert.equal((await patch(0,{kind:'hold',startMs:250,durationMs:750},{operationId:'hold1'})).draftId,hold.draftId);
+  assert.equal((await call('apply',{draftId:hold.draftId})).revision,1);
+  const swap = await patch(1,replace);
+  assert.equal(swap.change.audio,'copy-original');
+  assert.equal((await call('apply',{draftId:swap.draftId})).revision,2);
+  const focus = await patch(2,{kind:'focus',startMs:2000,durationMs:500,bbox:{nx:0,ny:0,nw:.25,nh:.25}});
+  const outputPath = join(dir,'preview.mp4');
+  const preview = await call('render',{draftId:focus.draftId,outputPath});
+  assert.equal(preview.outputMeta.nbFrames,60);
+  assert.deepEqual(audio(outputPath),audio(assetPath));
+  assert.ok(rgb(assetPath,750)[1] > 100);
+  assert.ok(rgb(outputPath,750)[2] > 220);
+  assert.ok(rgb(outputPath,1000)[0] > 220);
+  assert.ok(rgb(outputPath,1950)[0] > 220);
+  assert.ok(rgb(outputPath,2000)[1] > 220);
+  assert.ok(rgb(outputPath,2500)[1] < 160);
+  assert.equal((await call('render',{draftId:focus.draftId,outputPath})).error,'EXPECTED_NEW_MP4');
+  assert.equal((await call('apply',{draftId:focus.draftId})).revision,3);
+  assert.equal((await call('undo',{expectedRevision:3})).revision,4);
+  assert.equal((await call('undo',{expectedRevision:4})).revision,5);
+  assert.equal((await call('redo',{expectedRevision:4})).error,'REVISION_CONFLICT');
+  assert.equal((await call('redo',{expectedRevision:5})).revision,6);
+  const restored = join(dir,'restored.mp4');
+  assert.ok((await call('export',{outputPath:restored})).ok);
+  assert.ok(rgb(restored,1000)[0] > 220);
+  assert.ok(rgb(restored,2000)[1] < 160);
+  assert.equal(await sha256File(assetPath),videoSha256);
+  const fork = await patch(6,{kind:'hold',startMs:2200,durationMs:200});
+  assert.ok((await call('apply',{draftId:fork.draftId})).ok);
+  assert.equal((await call('redo')).error,'NOTHING_TO_REDO');
+});
+
+test('stale notes, locks, changed replacements and overlapping or ambiguous edits fail closed', async t => {
+  const {dir,call,patch,videoSha256,replace} = await fixture(t);
+  const brief = {clock:'output-ms',videoSha256,notes:[{segmentId:'movie',tMs:1000,note:'别停一秒'}]};
+  assert.equal((await call('patch',{brief,baseRevision:0})).error,'NEEDS_CLARIFICATION');
+  assert.equal((await patch(0,replace,{videoSha256:'old'})).error,'SOURCE_CHANGED');
+  assert.equal((await patch(0,{...replace,inMs:250})).error,'REPLACEMENT_TOO_SHORT');
+  assert.equal((await patch(0,{...replace,replacementPath:'capture.cvcap/raw.mp4'})).error,'EXPECTED_DELIVERED_MP4');
+  const a = await patch(0,replace);
+  const protect = expectedRevision => call('protect',{expectedRevision,ranges:[{startMs:1500,endMs:2200}]});
+  assert.ok((await protect(0)).ok);
+  assert.equal((await call('apply',{draftId:a.draftId})).error,'DRAFT_STALE');
+  assert.equal((await patch(1,replace)).error,'RANGE_LOCKED');
+  assert.ok((await call('protect',{expectedRevision:1,ranges:[]})).ok);
+  const b = await patch(2,replace);
+  assert.ok((await call('apply',{draftId:b.draftId})).ok);
+  assert.equal((await patch(3,replace)).error,'OVERLAPPING_EDIT');
+  assert.ok((await protect(3)).ok);
+  assert.equal((await call('undo')).error,'RANGE_LOCKED');
+  await call('protect',{expectedRevision:4,ranges:[]});
+  assert.equal((await call('undo')).revision,6);
+  appendFileSync(replace.replacementPath,'changed');
+  assert.equal((await call('redo')).error,'REPLACEMENT_CHANGED');
+  const outputPath = join(dir,'original.mp4');
+  assert.ok((await call('export',{outputPath})).ok);
+  assert.equal(await sha256File(outputPath),videoSha256);
+});
+
+test('review lab binds the index, persists real decisions across restarts and serves only previews', async t => {
+  const {dir,assetPath,videoSha256} = await fixture(t);
+  const take = join(dir,'aligned.mp4'), out = join(dir,'compare');
+  ff('-f','lavfi','-i','color=red:s=160x90:d=3:r=25','-c:v','libx264',take);
+  const timing = {schema:'clickvideo.timing/1',videoSha256,durationMs:3000,
+    clicksMs:[200,500,1000],cameraGapsMs:[],hasRedactions:false};
+  writeFileSync(assetPath+'.timing.json', JSON.stringify(timing));
+  await prepareLab(assetPath,take,out);
+  assert.deepEqual(audio(join(out,'replace.mp4')),audio(assetPath));
+  await assert.rejects(prepareLab(assetPath,take,out),/EEXIST/);
+  const browser = await launchBrowser();
+  let lab = await startLab(out);
+  t.after(async () => { await browser.close(); await lab.close(); });
+  const page = await browser.newPage({viewport:{width:1280,height:780}});
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.goto(lab.url);
+  const ready = () => page.waitForFunction(() => !document.querySelector('#accept').disabled);
+  const applied = () => page.waitForFunction(() => document.querySelector('#active').textContent==='替换镜头');
+  const click = id => page.locator('#'+id).click();
+  await ready();
+  assert.equal((await fetch(lab.url+'take.mp4')).status,404);
+  assert.equal((await fetch(lab.url+'review.json')).status,404);
+  assert.equal((await fetch(lab.url+'apply/focus/1',{method:'POST'})).status,403);
+  const range = await fetch(lab.url+'focus.mp4',{headers:{Range:'bytes=0-9'}});
+  assert.equal(range.status,206);
+  assert.equal((await range.arrayBuffer()).byteLength,10);
+  await click('hold');
+  await click('reject');
+  await page.getByText('重新提议',{exact:true}).waitFor();
+  await click('replace');
+  await click('accept');
+  await applied();
+  await page.reload();
+  await applied();
+  await click('undo');
+  await ready();
+  await click('hold');
+  await page.getByText('重新提议',{exact:true}).waitFor();
+  await lab.close();
+  lab = await startLab(out);
+  await page.goto(lab.url);
+  await ready();
+  await click('redo');
+  await applied();
+  assert.equal(await page.locator('#download').getAttribute('href'),'replace.mp4');
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),390);
+  await page.goto(pathToFileURL(join(out,'index.html')).href);
+  assert.equal(await page.locator('#accept').isVisible(),false);
+  await click('original');
+  assert.equal(await page.locator('#view').innerText(),'原片');
+  assert.deepEqual(errors,[]);
+  assert.equal(await sha256File(assetPath),videoSha256);
+});

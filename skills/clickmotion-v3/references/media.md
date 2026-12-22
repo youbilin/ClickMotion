@@ -27,3 +27,13 @@ For human review, run `node apps/motion-engine/src/cli.mjs review --timing --vid
 ## Replacing a recorded shot
 
 Send `selectedShotIds` to `export_shotlist`. Give the returned task file to Capture. Leave the main shotlist in place. After a recording has been accepted in Capture, call `compose_scenes` with `action: "preview_take"`, `workspaceDir`, `shotId` and `takeShotlistPath`. Review its proposed timeline with `render_master` in preview mode. Reject by discarding the proposal. To apply, send the same parameters with `action: "apply_take"` and the exact `baseRevision` and `assetDigest` from preview. To restore the previous take, use `action: "revert_take"`, `shotId`, `workspaceDir` and the current `baseRevision`. The CLI accepts the same JSON via `compose --input`. Render from the saved timeline. A full composition reuses adopted versions when the original shot bindings and durations still match.
+
+For a short take preview add `compact: true`. Inspect the returned shot, duration delta and revision before asking for the full timeline. `redo_take` takes the same arguments as `revert_take` and revalidates the saved media. An intervening accepted replacement clears that shot's redo chain. Stop on locked timing, stale media or a failed privacy check.
+
+## Local changes to delivered MP4
+
+Use `edit_media` with the same workspace and movie throughout. Get `state` for revision, source digest and locks. Use the approved review brief or a previously authorized output timestamp. No new inspection grant is implied. Keep unrequested ranges and the original soundtrack intact.
+
+- Send `action: "patch"`, `baseRevision`, and either the exact `brief` with a zero-based `noteIndex` or `videoSha256` with a structured `patch`. Use `kind` of `hold`, `focus` or `replace`, and integer `durationMs`. Omit `startMs` for a note. Focus uses its normalized `bbox`. Replacement requires an approved flattened MP4, `replacementPath`, `replacementSha256` and optional `inMs`.
+- Review `change`, then use `render` with its `draftId` and a new MP4 output. Review visible subtitles and masked areas, especially on a replacement. A hold freezes the picture within its interval. Never interpret it as extending narration.
+- Use `apply` only for the selected version or `reject` to discard it. Pass `expectedRevision`. Use `undo`, `redo` and `export` on the same workspace. Refresh state after a conflict. Never remove protection to force an edit through.

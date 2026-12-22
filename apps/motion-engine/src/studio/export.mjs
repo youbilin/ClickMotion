@@ -9,6 +9,17 @@ import { frames, fps, validateScene } from './scene.js';
 
 import {visible,member} from './components.js';
 
+// The studio renderer gets PNG frames, so it never needs a browser video
+// decoder. Prefer the same lightweight shell as the timeline renderer.
+// Keep explicit browser overrides and machines with only Edge working.
+async function launchExportBrowser(){
+  if(!process.env.CLICKVIDEO_CHROMIUM_PATH&&!process.env.CHROMIUM_PATH){
+    try{return await launchBrowser({headlessShell:true});}
+    catch { /* Optional Playwright shell unavailable. */ }
+  }
+  return launchBrowser();
+}
+
 export async function exportMovie(scene, output, instanceId) {
   validateScene(scene);
   if(scene.series){
@@ -36,7 +47,7 @@ export async function exportMovie(scene, output, instanceId) {
       }
     }
     host=await startStageHost();
-    browser=await launchBrowser();
+    browser=await launchExportBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
     for(let f=0;f<frames;f++){

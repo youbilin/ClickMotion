@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+Try **双向修复** with `node scripts/relay-example.mjs --render`. Open RELAY at frame 65 to see two runners pass. Select the orange interval, then undo twice from the saved version to try restoring the track from one correction. See the [Round 13 guide](docs/ROUND-13.md).
+
 Try **智能运镜** with `node scripts/alpen-example.mjs --render`. Open ALPEN at frame 58. Compare a fixed crop with the moving view, then adjust the target, zoom and smoothing for each format. The [Round 12 guide](docs/ROUND-12.md) covers tracking stops and decoded MP4 checks.
 
 For MP4 sequences, select a shot and choose **标记主体**. Draw around a subject, try short local tracking and compare the two crops. Titles and subtitles can move at cuts to avoid marked regions. Run `node scripts/pelagia-example.mjs --render` to try a single caption across three shots. See the [Round 11 guide](docs/ROUND-11.md).

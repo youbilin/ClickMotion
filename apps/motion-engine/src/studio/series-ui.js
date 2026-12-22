@@ -1,7 +1,7 @@
 import {definition} from './motion.js';
 import {member,setParameters} from './components.js';
 import {cityProject} from './city.js';
-import {dimensions} from './sequence.js';
+import {dimensions,includesFrame} from './sequence.js';
 import {paint} from './scene.js';
 import {reviewChanges,recolor} from './proposals.js';
 
@@ -70,7 +70,14 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
     $('proof').height=h;
     $('proof').style.aspectRatio=w+'/'+h;
     $('proof').style.maxWidth=w<h?'240px':'';
-    paint($('proof').getContext('2d'),t,frame,image,view?.id);
+    const ctx=$('proof').getContext('2d');
+    const part=view?.objectId&&t.shots[0].objects.find(o=>o.id===view.objectId);
+    if(part?.kind==='component'&&!includesFrame(part.span,frame)){
+      // Never show an unrelated video frame behind an off-playhead edit.
+      const f=part.span.at+Math.min(42,part.span.count-1);
+      $('looking').textContent='单独查看组件 · 第 '+f+' 帧'+(original?' · 原版':' · 预览');
+      paint(ctx,{...t,shots:[{id:'main',objects:[part]}]},f);
+    }else paint(ctx,t,frame,image,view?.id);
   }
 
   function preview(){
@@ -86,7 +93,7 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
       const lookup=new Map(scene.shots[0].objects.map(o=>[o.id,o]));
       const of=item=>lookup.get(item.id)?.instance||member(scene,item.id)?.id;
       const current=get().id;
-      view={preview,id:entries.some(item=>of(item)===current)?current:(entries.length&&of(entries[0]))||current};
+      view={preview,objectId:diff[0]?.id??conflicts[0]?.id,id:entries.some(item=>of(item)===current)?current:(entries.length&&of(entries[0]))||current};
       original=false;
       $('changes').replaceChildren(...entries.map(item=>{
         const {from,to,field,id,reason}=item;
@@ -95,6 +102,7 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
         const name=field.startsWith('$')&&d?.inputs[field.slice(1)]?.label;
         const row=button(label+' · '+(name||names[field]||field),()=>{
           view.id=of(item)||current;
+          view.objectId=id;
           original=false;
           render();
           for(const el of $('changes').children)el.classList.toggle('current',el===row);

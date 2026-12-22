@@ -52,6 +52,7 @@
       <div id="motionPanel" hidden>
         <div class="bar"><span id="motionName"></span><small id="motionVersion"></small></div>
         <div id="motionParams"></div>
+        <button id="shareMotion" hidden>将调整设为共享默认值…</button>
         <div class="tools"><button id="duplicateMotion">复制图层</button><button id="downloadMotion">导出定义</button></div>
         <hr>
       </div>
@@ -95,7 +96,7 @@
     <div class="motionDetail">
       <canvas id="motionPreview" width="840" height="470"></canvas>
       <div class="bar"><button id="motionPlay" aria-label="播放或暂停组件">▶</button><input id="motionSeek" type="range" aria-label="组件预览帧" min="0" max="179"><small id="motionFrame"></small></div>
-      <h3 id="motionInfo"></h3>
+      <div class="bar"><h3 id="motionInfo"></h3><select id="motionTarget" aria-label="预览哪个实例" hidden></select></div>
       <div id="motionDescription"></div>
     </div>
   </div>

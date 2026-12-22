@@ -308,11 +308,14 @@ $('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);
 $('name').onchange=e=>modify(t=>t.name=e.target.value.trim());
 function addLayer(o,prepare){
-  update(()=>{studio.change(t=>{
-    prepare?.(t);
-    t.shots[0].objects.push(o);
-    if(t.sequence)t.sequence.focus=o.id;
-  });selected=o.id;});
+  update(()=>{
+    studio.change(t=>{
+      prepare?.(t);
+      t.shots[0].objects.push(o);
+      if(t.sequence)t.sequence.focus=o.id;
+    });
+    selected=o.id;
+  });
 }
 for(const type of ['text','circle']) $(type).onclick=()=>addLayer(layer(type));
 for(const [id,d] of [['up',1],['down',-1],['delete',0]]){

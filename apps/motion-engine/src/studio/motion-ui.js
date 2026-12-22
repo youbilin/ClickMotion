@@ -27,7 +27,7 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     preview($('motionPreview'),selected.d,+slider.value,selected.sample);
     $('motionFrame').textContent=slider.value+' 帧';
   }
-  function choose(item,d,importing){
+  function choose(item,d,importing,shared){
     pause();
     const {scene,frame,o}=get();
     const current=definition(scene,{motion:d.id});
@@ -44,11 +44,35 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
       '从第 '+frame+' 帧开始';
     for(const b of list.children)b.setAttribute('aria-pressed',String(b===item));
     selected={d,upgrade,sample};
+    const target=$('motionTarget');
+    target.hidden=true;
     try{
       const trial=structuredClone(scene);
       if(importing||!current)installMotion(trial,d);
       if(!upgrade)trial.shots[0].objects.push(motionLayer(trial,d.id));
       validateScene(trial);
+      if(upgrade){
+        target.hidden=false;
+        const changes=Object.keys(d.inputs).filter(k=>d.inputs[k].default!==current.inputs[k]?.default);
+        const changed=o=>changes.filter(k=>!Object.hasOwn(o.params,k));
+        target.replaceChildren(new Option('默认值',''),...affected.map((v,i)=>
+          new Option((v.label||'实例 '+(i+1))+' · 第 '+v.span.at+' 帧',v.id)));
+        const next=shared?affected.find(v=>changed(v).length):sample;
+        target.value=next?.id||'';
+        selected.sample=next;
+        const show=()=>{
+          const v=selected.sample;
+          const names=(v?changed(v):changes).map(k=>d.inputs[k].label);
+          const hint=names.length?'默认值变化 · '+names.join('、'):'默认值未变';
+          $('motionDescription').textContent=hint+(v?'　保留 '+Object.keys(v.params).length+' 项手动调整':'');
+        };
+        show();
+        target.onchange=()=>{
+          selected.sample=affected.find(v=>v.id===target.value);
+          show();
+          paint();
+        };
+      }
     }catch(e){
       action.disabled=true;
       $('motionStatus').textContent=e.message;
@@ -56,16 +80,16 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     }
     const last=Math.max(179,...d.parts.flatMap(p=>Object.values(p).filter(Array.isArray).map(v=>v.at(-1)[0])));
     slider.max=last;
-    slider.value=sample&&includesFrame(sample.span,frame)?Math.min(last,frame-sample.span.at):42;
+    slider.value=selected.sample&&includesFrame(selected.sample.span,frame)?Math.min(last,frame-selected.sample.span.at):42;
     paint();
   }
-  function entry(d,importing=false){
-    const item=button('',()=>choose(item,d,importing));
+  function entry(d,importing=false,shared=false){
+    const item=button('',()=>choose(item,d,importing,shared));
     const image=el('canvas');
     image.width=128;image.height=84;
     preview(image,d,42);
     const desc=el('span',d.name);
-    desc.append(el('small',(importing?'待导入':definition(get().scene,{motion:d.id})?'工程':'内置')+'  ·  v'+d.version));
+    desc.append(el('small',(shared?'新默认值':importing?'待导入':definition(get().scene,{motion:d.id})?'工程':'内置')+'  ·  v'+d.version));
     item.dataset.motion=d.id;
     item.append(image,desc);
     list.append(item);
@@ -79,6 +103,15 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     const items=options.map(d=>entry(d));
     dialog.showModal();
     (items.find(b=>b.dataset.motion===o?.motion)??items[0]).click();
+  };
+  $('shareMotion').onclick=()=>{
+    const {scene,o}=get();
+    const d=structuredClone(definition(scene,o));
+    d.version++;
+    for(const [k,v] of Object.entries(o.params))d.inputs[k].default=v;
+    $('addMotion').click();
+    const item=entry(d,true,true);
+    item.click();item.scrollIntoView({block:'nearest'});
   };
   $('closeMotion').onclick=()=>dialog.close();
   dialog.onclose=()=>{pause();serial++;selected=null;};
@@ -150,6 +183,8 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     $('motionName').textContent=d.name;
     $('motionVersion').textContent='v'+d.version+'  ·  '+instances(scene,d.id).length+' 个实例';
     $('duplicateMotion').disabled=!!o.locked;
+    $('shareMotion').hidden=o.locked||!Object.keys(o.params).some(k=>o.params[k]!==d.inputs[k].default);
+    $('downloadMotion').title='导出共享定义和默认值，不含当前图层的单独调整';
     $('motionParams').replaceChildren();
     for(const [k,p] of Object.entries(d.inputs)){
       const label=el('label'),name=el('span',p.label),input=el('input');
@@ -165,6 +200,7 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
       if(p.type==='number'){
         input.min=p.min;input.max=p.max;input.step='any';input.title=p.min+' – '+p.max;
       }else if(p.type==='text')input.maxLength=64;
+      input.required=true;
       input.value=valueOf(d,o,k);
       const read=()=>p.type==='number'?input.valueAsNumber:input.value;
       input.oninput=()=>{
@@ -172,10 +208,10 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
         const prior=o.params;
         o.params={...prior};
         try{
-          setInput(scene,o,k,read());
+          try{setInput(scene,o,k,read());}
+          catch{return;} // Incomplete typing is checked on commit.
           draw();
-        }catch{ /* Incomplete typing is checked again on commit. */ }
-        finally{o.params=prior;}
+        }finally{o.params=prior;}
       };
       input.onchange=()=>commit(read());
       const row=el('div');

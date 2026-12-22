@@ -287,6 +287,9 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
 #motionFrame{width:44px;text-align:right}
 #motionPlay{width:36px;padding:8px}
 #motionInfo{margin:9px 0 6px;overflow-wrap:anywhere}
+#motionTarget{max-width:54%;min-width:0;font-size:12px;text-overflow:ellipsis}
+#shareMotion{padding:7px 0;font-size:12px;color:#c8bbff;width:100%}
+#motionParams input:invalid{outline:1px solid #ffae96}
 #motionDescription{font-size:12px;line-height:1.5;color:#b4b5c4;overflow-wrap:anywhere}
 #motionGallery .decision{border-top:1px solid var(--line);padding-top:15px;gap:13px}
 #motionStatus{margin-right:auto;overflow-wrap:anywhere}

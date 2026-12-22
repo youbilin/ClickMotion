@@ -53,6 +53,11 @@ test('Replacing a shared definition validates every instance before commit and p
   s.editObject('main',a.id,{x:380});
   s.change(t=>setInput(t,instances(t,'badge')[1],'turn',-30));
   const before=s.serialize();
+  const changedType=badge(2);
+  changedType.inputs.tint={label:'Name',type:'text',default:'OK'};
+  changedType.parts[0].color='#aaaaff';
+  changedType.parts.push({...changedType.parts[1],text:'$tint'});
+  assert.throws(()=>s.change(t=>installMotion(t,changedType)),/类型变化/);
   draft.inputs.turn.min=0;
   assert.throws(upgrade,/turn/);
   assert.deepEqual(s.serialize(),before);

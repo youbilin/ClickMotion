@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import {join} from 'node:path';
-import {project,motionLayer,openProject} from '../apps/motion-engine/src/studio/scene.js';
+import {importGlb} from '../apps/motion-engine/src/studio/model-file.mjs';
+import {modelProps} from '../apps/motion-engine/src/studio/model.js';
+import {titleCard} from '../apps/motion-engine/src/studio/motion-presets.js';
+import {project,layer,motionLayer,openProject} from '../apps/motion-engine/src/studio/scene.js';
 import {installMotion,sampleMotion} from '../apps/motion-engine/src/studio/motion.js';
 import {appendAsset} from '../apps/motion-engine/src/studio/sequence.js';
 import {exportMovie} from '../apps/motion-engine/src/studio/export.mjs';
@@ -52,4 +55,24 @@ test('Mixed sequence moves a linked graphic with the cut and invalidates only th
   assert.ok(diff(5)>diff(2)*4);
   const [x,y]=films.map(f=>ff(['-i',f,'-map','0:a:0','-f','s16le','-']));
   assert.ok(x.length&&x.equals(y));
+});
+
+const enabled=fs.existsSync(new URL('../apps/motion-engine/node_modules/three/build/three.module.js',import.meta.url));
+test('Animated GLB and title share an MP4 timeline and a title override keeps other frames reusable',{skip:!enabled},async t=>{
+  const dir=fs.mkdtempSync(join(os.tmpdir(),'motion-product-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const {cameraGlb}=await import('../apps/motion-engine/scripts/camera.mjs');
+  const {data}=await fixture(dir);
+  const p=project();
+  appendAsset(p,data.timeline.sequence.assets[1],0,9);
+  const model=await importGlb(dir,[await cameraGlb()]);
+  installMotion(p,titleCard());
+  const card=motionLayer(p,'liner',{x:318,span:{at:2,count:5}});
+  p.shots[0].objects.push(layer('model',{...modelProps(model,'NOCT'),x:920,animation:0}),card);
+  const stats={};
+  await exportMovie(p,join(dir,'first.mp4'),undefined,stats);
+  assert.deepEqual(stats,{painted:9,linked:0,reused:0});
+  card.params.title='Noct';
+  await exportMovie(p,join(dir,'second.mp4'),undefined,stats);
+  assert.deepEqual(stats,{painted:5,linked:0,reused:4});
 });

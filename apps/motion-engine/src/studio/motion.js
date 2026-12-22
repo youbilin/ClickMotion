@@ -107,6 +107,9 @@ export function installMotion(scene,source){
     assert(d.version>old.version,'请提高版本号，当前为 v'+old.version);
     for(const o of affected){
       assert(!o.locked,'请先解锁 '+(o.label||o.id));
+      for(const k of Object.keys(o.params)){
+        assert(old.inputs[k].type===d.inputs[k]?.type,'请保留原版本，参数已移除或类型变化 '+k);
+      }
       validateParams(d,o.params);
     }
   }

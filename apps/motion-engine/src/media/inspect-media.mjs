@@ -16,6 +16,8 @@ export async function sha256File(filePath) {
   });
 }
 
+import {inventory,locate} from './inventory.mjs';
+
 function parseFraction(frac) {
   if (!frac || typeof frac !== 'string') return 30;
   const parts = frac.split('/');
@@ -41,7 +43,7 @@ export async function probeMedia(filePath, { ffprobeBin = 'ffprobe' } = {}) {
     { encoding: 'utf8' },
   );
   const info = JSON.parse(raw);
-  const videoStream = (info.streams || []).find((s) => s.codec_type === 'video');
+  const videoStream = (info.streams || []).find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const audioStream = (info.streams || []).find((s) => s.codec_type === 'audio');
   if (!videoStream) {
     throw new Error(`No video stream found in ${filePath}`);
@@ -52,13 +54,16 @@ export async function probeMedia(filePath, { ffprobeBin = 'ffprobe' } = {}) {
   const durationMs = Math.round(durationSec * 1000);
   const nbFrames = Number(videoStream.nb_frames) || Math.round(durationSec * fps);
   const digest = await sha256File(filePath);
+  const index=inventory(info,digest,durationMs);
+  const video=index.streams.find(s=>s.kind==='video');
+  const [width,height]=video.displaySize??video.codedSize;
 
   return {
     kind: 'mp4',
     filePath,
     digest,
-    width: Number(videoStream.width) || 0,
-    height: Number(videoStream.height) || 0,
+    width,height,
+    inventory:index,
     fps,
     durationMs,
     videoEndMs: Number(videoStream.duration) > 0
@@ -283,7 +288,7 @@ export async function inspectMedia({
     return {
       ok: true,
       processingLocation: 'local',
-      actions: ['capabilities', 'overview', 'detail', 'timing'],
+      actions: ['capabilities', 'overview', 'detail', 'timing','inventory','locate'],
       clientVision: Boolean(clientCapabilities?.vision),
       authorized: Boolean(authScope?.allowed && !authScope?.revoked),
       allowImages: Boolean(authScope?.allowed && !authScope?.revoked && authScope?.allowImages),
@@ -309,7 +314,14 @@ export async function inspectMedia({
     return { ok: false, error: 'SOURCE_CHANGED', sentImages: 0 };
   }
 
+  if (action==='inventory'||action==='locate') {
+    const video=meta.inventory.streams.find(s=>s.kind==='video');
+    return {ok:true,sentImages:0,inventory:meta.inventory,videoEndMs:meta.videoEndMs,
+      ...(action==='locate' && {frame:locate(meta,timeMs,ffprobeBin)}),
+      ...(!video.displaySize && {warning:'UNSUPPORTED_DISPLAY_MATRIX'})};
+  }
   if (action === 'overview') {
+    const {inventory:unused,...summary}=meta;
     const visual = await detectVisualChanges(assetPath, {
       width: meta.width,
       height: meta.height,
@@ -341,7 +353,7 @@ export async function inspectMedia({
     }
     return {
       ok: true,
-      meta,
+      meta:summary,
       observations: visual.changes,
       coverage: {
         sampleFps: visual.sampleFps,

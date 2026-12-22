@@ -1,5 +1,18 @@
 # Local MP4 evidence and drafts
 
+Use `inventory` with the inspection grant described below for streams, coded and display dimensions and the original digest. It sends zero images. Request `locate` with integer `timeMs` to query presentation time. A null frame indicates missing coverage. Use upright coordinates for focus.
+
+For editing, supply `videoSha256` from the inventory and an absolute numeric `audioStream` (or `"mute"`) on `propose`, `cut` or `patch`. Multiple audio tracks require a choice. For an uncut export, commit a choice first using `select` with both fields and `baseRevision`. Review the returned stream decisions. `render` and `export` use saved selections. Undo/redo restores them. Cuts use `outputFps` (default 30). Local patches retain source timestamps. Use a new output path each time.
+
+~~~powershell
+$cli = 'apps/motion-engine/src/cli.mjs'
+$info = node $cli inspect-media --file phone.mp4 --action inventory | ConvertFrom-Json
+node $cli inspect-media --file phone.mp4 --action locate --time-ms 1000
+# Example for a fresh workspace with video 0 and audio 1 and 2
+node $cli edit-media --file phone.mp4 --workspace work --action select --revision 0 --digest $info.inventory.assetDigest --audio 2
+node $cli edit-media --file phone.mp4 --workspace work --action export --out work/selected.mp4
+~~~
+
 Ask the host to launch one MCP process for the approved task. The host supplies a JSON object in `CLICKMOTION_INSPECTION_GRANT` with a unique `taskId`, `recipient` matching the launcher’s client name, `workspaceDir`, `assetPath`, `assetDigest` (SHA-256 hex), numeric `expiresAt` (Unix milliseconds), `allowImages` and integer `maxImageCalls`. One process grants access to one complete file. Use a trimmed local copy for a narrower selection. Never reuse a grant for another launch. The project records consumed image counts and revocation across restarts. This scope governs inspect_media only.
 
 For an approved client with vision, call `inspect_media` using the task and workspace supplied by the host.

@@ -33,6 +33,7 @@ export function validatePatches(patches, meta) {
 
 export function blocked(before, after, locks) {
   if (!locks.length || JSON.stringify(before) === JSON.stringify(after)) return false;
+  if (before[0].audioStream!==after[0].audioStream) return true;
   const flat = clips => clips.length === 1 && clips[0].clipId === 'clip-full' && clips[0].startMs === 0;
   if (!flat(before) || !flat(after) || before[0].endMs !== after[0].endMs) return true;
   const locked = clips => (clips[0].patches || []).filter(p => locks.some(lock => overlaps(p, lock)));
@@ -104,12 +105,12 @@ export function replacementFiles(clips) {
 }
 
 const sec = ms => (ms / 1000).toFixed(6);
-export function patchRenderArgs(meta, patches) {
+export function patchRenderArgs(meta, patches, {videoStream,audioStream}) {
   validatePatches(patches, meta);
   const { width:w, height:h } = meta;
   const inputs = ['-i', meta.filePath];
   const graph = [];
-  let base = '[0:v:0]';
+  let base = `[0:${videoStream}]`;
   for (const [index, p] of patches.entries()) {
     const i = index + 1;
     const start = sec(p.startMs);
@@ -134,6 +135,6 @@ export function patchRenderArgs(meta, patches) {
   }
   // The base stream drives every output timestamp. A held picture never
   // pushes narration, subsequent frames or other tracks down the timeline.
-  return [...inputs, '-filter_complex', graph.join(';'), '-map', base, '-map', '0:a?',
-    '-c:a','copy','-c:v','libx264','-crf','16','-pix_fmt','yuv420p','-fps_mode','passthrough'];
+  return [...inputs, '-filter_complex', graph.join(';'), '-map', base, ...(audioStream==='mute'?[]:['-map','0:'+audioStream]),
+    '-c:a','copy','-c:v','libx264','-crf','16','-pix_fmt','yuv420p','-fps_mode','passthrough','-enc_time_base:v',meta.timeBase];
 }

@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, linkSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
-  renameSync, rmSync } from 'node:fs';
+  rmSync } from 'node:fs';
+import {streamChoice} from './inventory.mjs';
+import {cutArgs} from './cut.mjs';
 import { dirname, join, resolve } from 'node:path';
-import { blocked, patchRenderArgs, planPatch, replacementFiles, validatePatches, validRange } from './local-patch.mjs';
+import { blocked as overlapsLock, patchRenderArgs, planPatch, replacementFiles, validatePatches, validRange } from './local-patch.mjs';
 import { updateJson } from '../project-store.mjs';
 import { probeMedia } from './inspect-media.mjs';
 
@@ -49,6 +51,12 @@ export async function createMediaEditSession({
   const history = [];
   const future = [];
   let locks = [];
+  const audioIds=sourceMeta.inventory.streams.filter(s=>s.kind==='audio').map(s=>s.streamIndex);
+  const defaultAudio=audioIds.length===1?audioIds[0]:audioIds.length?undefined:'mute';
+  function blocked(before,after,ranges){
+    const withDefault=clips=>clips.map(c=>({audioStream:defaultAudio,...c}));
+    return overlapsLock(withDefault(before),withDefault(after),ranges);
+  }
   function snapshot(clips) {
     const normalized = validateClips(clips);
     if (clips.some(c => c.patches)) {
@@ -56,6 +64,11 @@ export async function createMediaEditSession({
           clips[0].startMs !== 0 || clips[0].endMs !== sourceMeta.durationMs) throw new Error('Invalid local edit base');
       normalized[0].patches = validatePatches(clips[0].patches, sourceMeta);
     }
+    for(const key of ['audioStream','outputFps']){
+      if(clips[0][key]!==undefined) normalized[0][key]=clips[0][key];
+    }
+    if(normalized[0].audioStream!==undefined) streamChoice(sourceMeta,normalized[0].audioStream);
+    if(normalized[0].outputFps!==undefined) validateRate(normalized[0].outputFps);
     return normalized;
   }
   const key = createHash('sha256').update(assetPath).digest('hex');
@@ -111,10 +124,16 @@ export async function createMediaEditSession({
     });
   }
 
+  function validateRate(fps){
+    if(!Number.isInteger(fps)||fps<1||fps>120)throw new Error('INVALID_OUTPUT_FPS');
+  }
+
   function propose(args) {
     if (args.baseRevision !== revision) return conflict();
     if (activeClips[0].patches || locks.length) return { ok:false, error:'REVIEW_RENDERED_CUT_FIRST' };
-    return storeDraft(args, validateClips(args.clips));
+    const clips=validateClips(args.clips);
+    if(clips.some(c=>c.endMs>sourceMeta.videoEndMs))return {ok:false,error:'VIDEO_GAP'};
+    return storeDraft(args,clips);
   }
 
   const conflict = () => ({ ok:false, error:'REVISION_CONFLICT', currentRevision:revision });
@@ -126,10 +145,26 @@ export async function createMediaEditSession({
     const result = storeDraft(args, snapshot(plan.clips), plan.change);
     if (!result.ok) return result;
     const { draftId, baseRevision, change } = result.draft;
-    return { ok:true, draftId, baseRevision, change, sentImages:0 };
+    return { ok:true, draftId, baseRevision, change, streams:result.draft.streams, sentImages:0 };
   }
 
-  function storeDraft({ baseRevision, operationId, intent = '' }, normalizedClips, change) {
+  function storeDraft({ baseRevision, operationId, intent = '', videoSha256, audioStream, outputFps }, normalizedClips, change) {
+    if(videoSha256!==undefined&&videoSha256!==sourceMeta.digest)return {ok:false,error:'SOURCE_CHANGED'};
+    if(audioIds.length>1 && audioStream!==undefined && !videoSha256 && !change)
+      return {ok:false,error:'EXPECTED_SOURCE_DIGEST'};
+    let streams;
+    try {
+      streams=streamChoice(sourceMeta,audioStream===undefined?activeClips[0].audioStream:audioStream);
+      normalizedClips[0].audioStream=streams.audioStream;
+      if(change){
+        if(outputFps!==undefined)throw new Error('LOCAL_EDIT_PRESERVES_PTS');
+        change.audio=streams.audioStream==='mute'?'mute':audioIds.length===1?'copy-original':'copy-stream-'+streams.audioStream;
+      } else {
+        validateRate(outputFps===undefined?30:outputFps);
+        normalizedClips[0].outputFps=outputFps??30;
+      }
+    }catch(e){return {ok:false,error:e.message,candidates:sourceMeta.inventory.streams.filter(s=>s.kind==='audio').map(s=>s.streamIndex)};}
+    if(blocked(activeClips,normalizedClips,locks))return {ok:false,error:'RANGE_LOCKED'};
     if (baseRevision !== revision) {
       return {
         ok: false,
@@ -154,7 +189,7 @@ export async function createMediaEditSession({
       operationId: operationId || draftId,
       intent,
       assetDigest: sourceMeta.digest,
-      clips: normalizedClips,
+      clips: normalizedClips, streams,
       totalDurationMs,
       ...(change && { change }),
     };
@@ -178,70 +213,45 @@ export async function createMediaEditSession({
     if (!draft) {
       return { ok: false, error: 'DRAFT_NOT_FOUND' };
     }
-    if (!active && (draft.change || locks.length) && draft.baseRevision !== revision) {
+    if (!active && draft.baseRevision !== revision) {
       return { ok:false, error:'DRAFT_STALE' };
     }
+    let choice;
+    try { choice=streamChoice(sourceMeta,draft.clips[0].audioStream); }
+    catch(e){return {ok:false,error:e.message};}
     const error = checkFiles(draft.clips);
     if (error) return { ok:false, error };
     if (resolve(outputPath) === assetPath || (existsSync(outputPath) && realpathSync(outputPath) === assetPath)) {
       return { ok: false, error: 'OUTPUT_IS_SOURCE' };
     }
     const patches = draft.clips[0].patches;
-    if ((active || patches) && (existsSync(outputPath) || !/\.mp4$/i.test(outputPath))) {
+    if (existsSync(outputPath) || !/\.mp4$/i.test(outputPath)) {
       return { ok:false, error:'EXPECTED_NEW_MP4' };
     }
     mkdirSync(dirname(outputPath), { recursive: true });
     const temp = join(dirname(outputPath), '.' + randomUUID() + '.mp4');
 
-    const filters = [];
-    const concatInputs = [];
-    draft.clips.forEach((clip, idx) => {
-      const startSec = (clip.startMs / 1000).toFixed(6);
-      const endSec = (clip.endMs / 1000).toFixed(6);
-      filters.push(`[0:v]trim=start=${startSec}:end=${endSec},setpts=PTS-STARTPTS[v${idx}]`);
-      if (sourceMeta.hasAudio) {
-        filters.push(`[0:a]atrim=start=${startSec}:end=${endSec},asetpts=PTS-STARTPTS[a${idx}]`);
-        concatInputs.push(`[v${idx}][a${idx}]`);
-      } else {
-        concatInputs.push(`[v${idx}]`);
-      }
-    });
-
-    const n = draft.clips.length;
-    if (sourceMeta.hasAudio) {
-      filters.push(`${concatInputs.join('')}concat=n=${n}:v=1:a=1[outv][outa]`);
-    } else {
-      filters.push(`${concatInputs.join('')}concat=n=${n}:v=1:a=0[outv]`);
-    }
-
-    const args = [
-      '-v', 'error',
-      '-y',
-      '-i', assetPath,
-      '-filter_complex', filters.join(';'),
-      '-map', '[outv]',
-      ...(sourceMeta.hasAudio ? ['-map', '[outa]'] : []),
-      '-r', String(sourceMeta.fps),
-      '-c:v', 'libx264',
-      '-pix_fmt', 'yuv420p',
-      ...(sourceMeta.hasAudio ? ['-c:a', 'aac'] : []),
-      temp,
-    ];
     try {
-      const original = active && !patches && n === 1 && draft.clips[0].startMs === 0 &&
-        draft.clips[0].endMs === sourceMeta.durationMs;
-      if (original) copyFileSync(assetPath, temp);
-      else if (patches) execFileSync(ffmpegBin, ['-v','error','-nostdin','-xerror', ...patchRenderArgs(sourceMeta, patches), temp]);
-      else execFileSync(ffmpegBin, args);
+      const first=draft.clips[0];
+      const original=active && !patches && !first.outputFps && draft.clips.length===1 &&
+        first.startMs===0 && first.endMs===sourceMeta.durationMs;
+      if (original && choice.decisions.every(s=>s.decision==='keep')) copyFileSync(assetPath,temp);
+      else {
+        const args=original?['-i',assetPath,'-map','0:'+choice.videoStream,
+          ...(choice.audioStream==='mute'?[]:['-map','0:'+choice.audioStream]),'-c','copy']
+          : patches?patchRenderArgs(sourceMeta,patches,choice):cutArgs(sourceMeta,draft.clips,choice);
+        execFileSync(ffmpegBin,['-v','error','-nostdin','-xerror','-n',...args,temp],{windowsHide:true});
+      }
       const outputMeta = await probeMedia(temp, { ffprobeBin });
       const changed = checkFiles(draft.clips);
       if (changed) return { ok:false, error:changed };
-      if (patches && (outputMeta.nbFrames !== sourceMeta.nbFrames || sourceMeta.hasAudio !== outputMeta.hasAudio ||
-          Math.abs(outputMeta.durationMs - sourceMeta.durationMs) > Math.ceil(1000/sourceMeta.fps))) {
+      const audioCount=outputMeta.inventory.streams.filter(s=>s.kind==='audio').length;
+      if(audioCount!==(choice.audioStream==='mute'?0:1))return {ok:false,error:'OUTPUT_AUDIO_MISMATCH'};
+      if (patches && (outputMeta.nbFrames!==sourceMeta.nbFrames ||
+          Math.abs(outputMeta.videoEndMs-sourceMeta.videoEndMs)>Math.ceil(1000/sourceMeta.fps))) {
         return { ok:false, error:'OUTPUT_TIMING_MISMATCH' };
       }
-      if (active || patches) linkSync(temp, outputPath);
-      else renameSync(temp, outputPath);
+      linkSync(temp, outputPath);
       return { ok: true, draftId, outputPath, outputMeta: { ...outputMeta, filePath: outputPath }, sourceUnchanged: true };
     } finally {
       rmSync(temp, { force: true });
@@ -269,6 +279,7 @@ export async function createMediaEditSession({
     }
     const error = checkFiles(draft.clips);
     if (error) return { ok:false, error };
+    try{streamChoice(sourceMeta,draft.clips[0].audioStream);}catch(e){return {ok:false,error:e.message};}
     if (blocked(activeClips, draft.clips, locks)) return { ok:false, error:'RANGE_LOCKED' };
     save({ revision: revision + 1, activeClips: draft.clips, future:[], history: [...history, { revision, clips: activeClips }] });
     future.length = 0;
@@ -330,6 +341,16 @@ export async function createMediaEditSession({
       .map(({ draftId, baseRevision, change }) => ({ draftId, baseRevision, change:structuredClone(change) })),
     getState: () => structuredClone({ revision, sourceMeta, activeClips, draftIds: [...drafts.keys()],
       locks, canUndo:!!history.length, canRedo:!!future.length }),
+    select(args){
+      if(args.outputFps!==undefined)return {ok:false,error:'SELECT_AUDIO_ONLY'};
+      if(args.audioStream===undefined)return {ok:false,error:'SELECT_AUDIO_STREAM'};
+      if(args.baseRevision!==revision)return conflict();
+      if(args.videoSha256!==sourceMeta.digest)return {ok:false,error:'SOURCE_CHANGED'};
+      const clips=snapshot(activeClips);
+      const plan=storeDraft(args,clips,{kind:'select'});
+      if(!plan.ok)return plan;
+      return {...apply(plan.draft.draftId),streams:plan.draft.streams};
+    },
     propose, proposeLocal, protect, reject, renderDraft, apply,
     renderActive: output => renderDraft(undefined, output, true),
     undo: options => travel(false, options),

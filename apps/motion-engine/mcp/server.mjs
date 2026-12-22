@@ -173,13 +173,13 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'inspect_media',
-    description: 'Inspect local video offline. Use timing for retained click times and camera gaps in an authorized MP4 companion. Overview detects changes. Detail returns frames only with image access.',
+    description: 'Inspect local video offline. Inventory lists streams without images. Locate returns the presentation interval at timeMs. Use timing for retained click times and camera gaps in an authorized MP4 companion. Overview detects changes. Detail returns frames only with image access.',
     inputSchema: {
       type: 'object',
       required: ['action'],
       properties: {
         workspaceDir: { type: 'string' },
-        action: { type: 'string', enum: ['capabilities', 'overview', 'detail', 'timing'] },
+        action: { type: 'string', enum: ['capabilities', 'overview', 'detail', 'timing','inventory','locate'] },
         clickNumber: { type: 'integer', minimum:1, description:'One-based retained click, timing only.' },
         offset: { type: 'integer', minimum:0, description:'Use nextOffset from the preceding timing page.' },
         assetPath: { type: 'string' },
@@ -213,8 +213,10 @@ export const TOOLS = Object.freeze([
       properties: {
         workspaceDir: { type: 'string' },
         assetPath: { type: 'string' },
-        action: { type: 'string', enum: ['state','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
+        action: { type: 'string', enum: ['state','select','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
         videoSha256: { type:'string' },
+        audioStream:{oneOf:[{type:'integer',minimum:0},{const:'mute'}],description:'Absolute audio stream index or mute. For select supply videoSha256 and baseRevision.'},
+        outputFps:{type:'integer',minimum:1,maximum:120,description:'CFR for cuts only, default 30.'},
         brief: { type:'object', description:'Review JSON with videoSha256, clock output-ms, notes' },
         noteIndex: { type:'integer', minimum:0 },
         ranges: { type:'array', items:{ type:'object', required:['startMs','endMs'],
@@ -541,9 +543,12 @@ export async function handleToolCall(name, args = {}, context = {}) {
       const session = await createMediaEditSession({ assetPath, workspaceDir: wsDir });
       const action = args.action || (args.clips && args.outputPath ? 'cut' : 'state');
 
+      if (args.audioStream!==undefined&&!['select','patch','propose','cut'].includes(action))
+        return mcpResult({ok:false,error:'SELECT_BEFORE_RENDER'});
       if (action === 'state') {
         return mcpResult({ ok: true, ...session.getState() });
       }
+      if (action === 'select') return mcpResult(session.select(args));
       if (action === 'patch') return mcpResult(await session.proposeLocal(args));
       if (action === 'protect' || action === 'reject') return mcpResult(session[action](args));
       if (action === 'export') {
@@ -556,6 +561,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
           baseRevision: args.baseRevision ?? state.revision,
           operationId: args.operationId,
           intent: args.intent || '',
+          audioStream:args.audioStream, outputFps:args.outputFps, videoSha256:args.videoSha256,
           clips: args.clips,
         });
         return mcpResult(res);
@@ -580,6 +586,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
           baseRevision: args.baseRevision ?? state.revision,
           operationId: args.operationId,
           intent: args.intent || 'mcp-cut',
+          audioStream:args.audioStream, outputFps:args.outputFps, videoSha256:args.videoSha256,
           clips: args.clips,
         });
         if (!proposed.ok) return mcpResult(proposed);

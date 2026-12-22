@@ -46,6 +46,9 @@ test('Custom code compiles portable objects. Locks, animated properties and inva
     {slot:'tag',kind:'text',bind:{text:'name'},editable:['x','color']}]};
   const p=compileSeries(project(),def,[{id:'a',params:{name:'one'}}]);
   const o=visible(p)[0];
+  assert.throws(()=>compileSeries(project(),{...def,draw:()=>[{...o,slot:'constructor'}]},[{id:'a',params:{name:'one'}}]));
+  assert.throws(()=>setParameters(p,'a',{name:'not applied',unexpected:1}));
+  assert.equal(p.series.instances[0].params.name,'one');
   const s=openProject(p);
   s.change(t=>setParameters(t,'a',{name:'two'}));
   s.editObject('main',o.id,{locked:true});

@@ -1,6 +1,6 @@
 // Trusted code builds plain layers once. A saved document contains the
 // resulting geometry and bindings only. Opening a file never runs its author.
-const key = s => typeof s==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(s);
+const key = s => typeof s==='string' && !Object.hasOwn(Object.prototype,s) && /^[a-z][a-z0-9_-]{0,31}$/.test(s);
 const types = {color:'color',text:'text',entrance:'frames',size:'size',x:'position',y:'position'};
 const legal = (type,value) => {
   switch(type){
@@ -98,8 +98,8 @@ export function setParameters(scene,id,patch){
   for(const [k,v] of Object.entries(patch)){
     assert(Object.hasOwn(i.params,k) && legal(scene.series.parameters[k],v),'参数无效 '+k);
     assert(!layers.some(o=>o.locked && Object.values(o.bind).includes(k)),'已锁定 '+id+'/'+k);
-    i.params[k]=v;
   }
+  Object.assign(i.params,patch);
   for(const o of layers)sync(i,o);
 }
 

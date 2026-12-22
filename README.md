@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+Try **十城片头** in Studio to generate ten editable versions, move one title and preview a shared palette update. The [Round 4 guide](docs/ROUND-4.md) covers code components, field-level proposals, local samples and paged media evidence.
+
 Try the [local revision experiment](docs/LOCAL-PATCHES.md) to compare one-second holds, reframing and replacement footage on a delivered movie. The same `edit_media` tool records proposals, protected intervals and undo/redo history. The local review page needs no AI account.
 
 The local [CVCap 2 experiment](packages/cvcap/docs/CVCAP_2_EXPERIMENT.md) reads v1 and v2 manifests. Use `node apps/motion-engine/src/cli.mjs inspect-cvcap --file example.cvcap` to validate the package, decode its first and last frame and print the track inventory. Web captures use v2. Inspecting a package does not add its audio to the master soundtrack.

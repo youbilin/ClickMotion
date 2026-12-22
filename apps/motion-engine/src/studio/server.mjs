@@ -11,7 +11,7 @@ import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { exportMovie } from './export.mjs';
 
-const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js'];
+const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -58,7 +58,7 @@ export async function startStudio(dir) {
         if((size+=chunk.length)>8*1024*1024) throw new Error('工程超过 8 MB');
         chunks.push(chunk);
       }
-      const {data,expected}=JSON.parse(Buffer.concat(chunks));
+      const {data,expected,instanceId}=JSON.parse(Buffer.concat(chunks));
       if(name==='source' && outputFile.test(data?.source)){
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});
@@ -81,7 +81,7 @@ export async function startStudio(dir) {
         if(rendering) throw new Error('正在导出，请稍后重试');
         const key=randomUUID()+'.mp4';
         rendering=true;
-        try { await exportMovie(t,file(key)); } finally { rendering=false; }
+        try { await exportMovie(t,file(key),instanceId); } finally { rendering=false; }
         return json({key});
       }
       res.writeHead(404).end();

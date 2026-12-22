@@ -82,7 +82,7 @@ test('Local Studio works from a blank canvas with no remote requests and persist
     const click=id=>page.locator('#'+id).click({timeout:4000});
     const fill=async(id,v)=>{const el=page.locator('#'+id);await el.fill(String(v));await el.blur();};
     await click('text');await fill('copy','Studio');
-    const box=await page.locator('canvas').boundingBox();
+    const box=await page.locator('article canvas').boundingBox();
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
     await page.mouse.down();
     await page.mouse.move(box.x+box.width*.25,box.y+box.height*.2);

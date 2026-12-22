@@ -7,8 +7,15 @@ import { startStageHost } from '../render/stage-host.mjs';
 import { verifyClip } from './footage.mjs';
 import { frames, fps, validateScene } from './scene.js';
 
-export async function exportMovie(scene, output) {
+import {visible,member} from './components.js';
+
+export async function exportMovie(scene, output, instanceId) {
   validateScene(scene);
+  if(scene.series){
+    if(!member(scene,instanceId))throw new Error('请选择有效的片头版本');
+    const objects=visible(scene,instanceId).map(({instance,...o})=>o);
+    scene={...scene,series:undefined,shots:[{id:'main',objects}]};
+  }
   if (fs.existsSync(output) || !/\.mp4$/i.test(output)) throw new Error('请选择新 MP4 文件');
   const tmp=fs.mkdtempSync(path.join(path.dirname(output),'.render-'));
   const movie=path.join(tmp,'movie.mp4');

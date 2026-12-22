@@ -1,4 +1,6 @@
-# ClickMotion 本地工作台 · 第三轮
+# ClickMotion 本地工作台 · 第四轮
+
+**新入口**　左侧「十城片头」可切换十个独立版本。拖动一处标题，点右侧「批量换色」并采用，检查手动位置与整批撤销。「修改提案」可以导入代码或 AI 给出的 JSON。在[第四轮操作与试验记录](ROUND-4.md)中查看可复现的旧提案冲突、示例生成及 CLI 用法。以下普通工程仍可使用。
 
 Windows 双击 [ClickMotion.cmd](../ClickMotion.cmd)，或在仓库根目录执行 `npm run studio` 并打开终端中的本地链接。保持终端运行。沿用仓库的子模块、motion-engine 依赖、Chromium 和 PATH 中的 FFmpeg、FFprobe。无需 AI 服务。首次启动为空白画布。
 

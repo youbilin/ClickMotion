@@ -1,5 +1,7 @@
 import { openProject, layer, at, move, paint, project, frames, fps, width, height } from './scene.js';
 
+import {setupSeries} from './series-ui.js';
+import {visible,member} from './components.js';
 import { setupMedia } from './media-ui.js';
 
 const $=id=>document.getElementById(id);
@@ -31,8 +33,10 @@ function picture(){
   }
   if(video.readyState>=2 && video.videoWidth)return video;
 }
-let studio,scene,selected,boxes,frame=0,saved=null,anim,drag;
-const objects=()=>scene.shots[0].objects;
+let studio,scene,instanceId,selected,boxes,frame=0,saved=null,anim,drag;
+const objects=()=>visible(scene,instanceId);
+const preferred=()=>objects().find(o=>o.slot==='title')?.id;
+const allowed=(o,k)=>!o.locked&&(!o.instance||o.editable.includes(k));
 const target=()=>objects().find(o=>o.id===selected);
 const title=o=>o.label||(o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
 const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1);
@@ -62,8 +66,10 @@ function load(data,revision=null){
   stop();
   studio=next;
   saved=revision;
-  frame=0;
-  selected=null;
+  scene=next.getState().timeline;
+  instanceId=scene.series?.instances[0].id;
+  frame=instanceId?60:0;
+  selected=preferred();
   $('result').hidden=true;
   dialog.close();
   notice('');
@@ -77,9 +83,9 @@ function update(fn){
 const edit=patch=>update(()=>studio.editObject('main',selected,patch));
 const modify=fn=>update(()=>studio.change(fn));
 function draw(){
-  boxes=paint(ctx,scene,frame,picture());
+  boxes=paint(ctx,scene,frame,picture(),instanceId);
   const box=boxes.find(b=>b.id===selected);
-  if(box&&!anim){
+  if(box&&!anim&&target()?.kind!=='vector'){
     ctx.strokeStyle='#c9bcff';
     ctx.lineWidth=2;
     ctx.strokeRect(box.x-6,box.y-6,box.w+12,box.h+12);
@@ -111,6 +117,9 @@ function refresh(){
   const data=studio.getState(), history=studio.historyStatus();
   if(scene?.revision!==data.revision)$('result').hidden=true;
   scene=data.timeline;
+  if(!member(scene,instanceId))instanceId=scene.series?.instances[0].id;
+  refreshSeries(scene,instanceId);
+  $('import').hidden=scene.series?.type==='city';
   $('undo').disabled=!history.canUndo;
   $('redo').disabled=!history.canRedo;
   $('state').textContent=dirty()?'未保存':saved?'已保存':'本地工程';
@@ -121,7 +130,7 @@ function refresh(){
   $('rows').replaceChildren();
   for(const item of [...objects()].reverse()){
     const pick=()=>select(item.id);
-    const b=button(title(item),pick);
+    const b=button((item.locked?'▣ ':'')+title(item),pick);
     const swatch=document.createElement('i');
     swatch.style.background=item.color;
     b.prepend(swatch);
@@ -162,16 +171,26 @@ function refresh(){
   const o=target();
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
-  $('kind').textContent=o?(o.kind==='text'?'文字':'圆形'):'对象属性';
+  $('kind').textContent=o?(o.instance?title(o):o.kind==='text'?'文字':'圆形'):'对象属性';
+  $('lock').hidden=!o;
+  $('hint').textContent=scene.series?'选择当前版本的标题或路线，拖动调整位置。':'添加文字或圆形，拖动画布上的对象来定位。';
   if(o){
+    $('lock').textContent=o.locked?'解锁图层':'锁定图层';
+    $('animation').hidden=!!o.instance;
+    $('layerName').hidden=!!o.instance;
     $('layerName').value=o.label??'';
+    for(const [id,k] of [['copy','text'],['size','size'],['color','color'],['x','x'],['y','y'],['key','keys'],['layerName','label'],['delete','id']])
+      $(id).disabled=!allowed(o,k);
+    $('inspector').hidden=!!o.instance&&!o.editable.length;
+    $('hint').hidden=!$('inspector').hidden;
+    if($('inspector').hidden)$('hint').textContent='图形由组件生成，可通过上方参数调整。';
     $('layerName').placeholder=title(o)+'（图层名称）';
-    $('copy').hidden=o.kind!=='text';
+    $('copy').hidden=o.kind!=='text'||!!o.bind?.text;
     $('copy').value=o.text??'';
     $('unit').textContent=o.kind==='text'?'字号':'半径';
     for(const field of ['size','color']) $(field).value=o[field];
-    $('up').disabled=o===objects().at(-1);
-    $('down').disabled=o===objects()[0];
+    $('up').disabled=o.locked||o===objects().at(-1);
+    $('down').disabled=o.locked||o===objects()[0]||!!objects()[objects().indexOf(o)-1]?.instance;
     $('keys').replaceChildren(...o.keys.map(k=>button('◆ '+k.frame,()=>seek(k.frame))));
   }
   draw();
@@ -182,6 +201,7 @@ for(let i=0;i<=6;i++){
   $('ticks').append(tick);
 }
 $('new').onclick=()=>load(project());
+// Example projects are independent documents.
 $('example').onclick=()=>load(project(true));
 $('open').onclick=run(async()=>{
   stop();
@@ -209,19 +229,20 @@ $('export').onclick=run(async()=>{
   try{
     await save();
     if(current!==studio || dirty()) throw new Error('作品已变化，请重新导出');
-    const revision=scene.revision;
+    const revision=scene.revision, version=instanceId;
     notice('正在导出 180 帧…');
-    const {key}=await api('export',{data:studio.serialize()});
+    const {key}=await api('export',{data:studio.serialize(),instanceId:version});
     if(current!==studio)return;
-    if(scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
+    if(instanceId!==version||scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
     $('result').href=key;
-    $('result').download=scene.name+'.mp4';
+    $('result').download=scene.name+(version?'-'+version:'')+'.mp4';
     $('result').hidden=false;
     notice('已导出至工程目录');
   }finally{$('export').disabled=false;}
 });
 $('undo').onclick=()=>update(()=>studio.undo());
 $('redo').onclick=()=>update(()=>studio.redo());
+$('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);
 $('name').onchange=e=>modify(t=>t.name=e.target.value.trim());
 for(const type of ['text','circle']) $(type).onclick=()=>{
@@ -232,6 +253,7 @@ for(const type of ['text','circle']) $(type).onclick=()=>{
 for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
   $(id).onclick=()=>modify(t=>{
     const arr=t.shots[0].objects,i=arr.findIndex(o=>o.id===selected);
+    if(i<0 || arr[i].instance || arr[i].locked)return;
     const [o]=arr.splice(i,1);
     if(d) arr.splice(i+d,0,o);
   });
@@ -267,10 +289,11 @@ function point(e){
 }
 canvas.onpointerdown=e=>{
   const [x,y]=point(e);
-  const hit=boxes.findLast((b,i)=>objects()[i].kind==='circle'?
-    Math.hypot(x-b.x-b.w/2,y-b.y-b.h/2)<=b.w/2:x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h);
+  const layers=objects();
+  const hit=boxes.findLast((b,i)=>layers[i].kind!=='vector' && (layers[i].kind==='circle'?
+    Math.hypot(x-b.x-b.w/2,y-b.y-b.h/2)<=b.w/2:x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h));
   select(hit?.id);
-  if(!hit)return;
+  if(!hit||!allowed(target(),'x')||!allowed(target(),'y'))return;
   canvas.setPointerCapture(e.pointerId);
   const o=target(),p=at(o,frame);
   drag={original:structuredClone(o),dx:p.x-x,dy:p.y-y};
@@ -285,7 +308,7 @@ canvas.onpointermove=e=>{
 canvas.onpointerup=()=>{const patch=drag?.patch;drag=null;if(patch)edit(patch);};
 canvas.onpointercancel=()=>{drag=null;refresh();};
 window.onkeydown=e=>{
-  if(dialog.open||$('media').open||e.target.tagName==='INPUT')return;
+  if(document.querySelector('dialog[open]')||e.target.tagName==='INPUT')return;
   if(e.ctrlKey||e.metaKey){
     const action={s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
@@ -299,4 +322,12 @@ const editClip=setupMedia({api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene
   modify(t=>t.clip=clip);
   seek(clip.atFrame);
 }});
+const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,
+  get:()=>({studio,scene,id:instanceId,frame,image:picture()}),
+  pick:id=>{
+    instanceId=id;
+    $('result').hidden=true;
+    select(preferred());
+  }
+});
 load(project());

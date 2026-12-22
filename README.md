@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+Shift-click adjacent text and circle layers, then choose **创建组件**. Use **编辑内部图形…** to position shapes, animate a property, expose inputs or publish a revision. Run `node scripts/sol-example.mjs --render` to try SOL and its local revision. See the [Round 9 guide](docs/ROUND-9.md) for curve editing and part queries.
+
 Choose **动效组件** to preview an animated graphic, insert it into a blank project or MP4 sequence and adjust individual instances. Import a definition or publish new defaults while preserving local overrides. Run `node scripts/phase-example.mjs --render` for the editable two-sided record sleeve. The [Round 8 guide](docs/ROUND-8.md) includes a minimal JSON component and a comparison of the two exports.
 
 Use **导入 3D 模型** to bring a self-contained GLB into a canvas or an MP4 sequence. Edit finishes, lights, camera keys and embedded motion. Run `node scripts/noct-example.mjs --render` for the editable product film, two finishes and a portrait edit. The [Round 7 guide](docs/ROUND-7.md) covers the optional graphics dependency, model limits and repeatable checks.

@@ -10,7 +10,7 @@ const describe=(t,c)=>{
   const seq=t.sequence,a=assetFor(seq,c);
   const uses=seq.clips.filter(v=>assetFor(seq,v).ref.assetDigest===a.ref.assetDigest);
   return {clipId:c.id,assetId:c.asset,occurrence:uses.findIndex(v=>v.id===c.id)+1,uses:uses.length,
-    at:c.at,from:c.from,count:c.count,locked:!!c.locked};
+    at:c.at,from:c.from,count:c.count,locked:!!c.locked,...(c.protect&&{regions:c.protect.regions.length})};
 };
 
 // Only public edit coordinates for pictures in use. No media paths, source
@@ -99,6 +99,9 @@ export function reviewCut(studio,request,apply=false){
     }
   }
   const report={revision,frames,delta,diff,conflicts,overlap,applied:false};
+  if(changed&&c.protect){
+    report.regions={count:c.protect.regions.length,action:c.asset===asset.id?'check-range':'remove'};
+  }
   if(conflicts.length){
     if(delta>0 && conflicts.every(v=>v.available>=c.count))
       report.suggestedCount=Math.min(...conflicts.map(v=>v.available));
@@ -116,7 +119,11 @@ export function reviewCut(studio,request,apply=false){
   if(changed)draft.change(change);
   const preview=draft.getState().timeline;
   const picture=pictureChanges(t,preview);
-  report.affected={picture,layers:diff.filter(d=>d.kind==='layer').map(d=>d.id),
+  const affected=new Set(diff.filter(d=>d.kind==='layer').map(d=>d.id));
+  for(const [i,o] of preview.shots[0].objects.entries()){
+    if(JSON.stringify(o.layout)!==JSON.stringify(t.shots[0].objects[i].layout))affected.add(o.id);
+  }
+  report.affected={picture,layers:[...affected],
     audio:delta?[[Math.min(length,frames),Math.max(length,frames)]]:[]};
   if(apply&&changed){
     report.revision=studio.change(change);

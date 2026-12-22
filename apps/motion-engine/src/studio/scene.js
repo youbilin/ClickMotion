@@ -122,7 +122,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     const iw=image.videoWidth||image.width, ih=image.videoHeight||image.height;
     if(scene.sequence){
       const c=pictures(scene.sequence).find(c=>includesFrame(c,frame));
-      const {sw,sh,x,y}=framing(iw,ih,width,height,c.crop[scene.sequence.aspect]);
+      const {sw,sh,x,y}=framing(...(c.protect?.size??[iw,ih]),width,height,c.crop[scene.sequence.aspect]);
       ctx.drawImage(image,-x,-y,sw,sh);
     }else{
       const scale=Math.min(width/iw,height/ih);

@@ -1,4 +1,5 @@
 import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
+import {pinned} from './regions.js';
 import {project} from './scene.js';
 
 const $=id=>document.getElementById(id);
@@ -161,7 +162,8 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       remove.disabled=s.clips.length===1;
       panel.append(tools,remove,el('hr'),el('h3',(k==='portrait'?'竖版':'横版')+'取景'),
         ...['水平','垂直'].map((name,i)=>field('crop'+i,name+'位置 %',c.crop[k][i],
-          n=>update(item=>item.crop[k][i]=n),false,100)),
+          n=>update(item=>{item.crop[k][i]=n;(item.cropPinned??={})[k]=true;}),false,100)),
+        button(pinned(c,k)?'解除取景固定':'固定当前取景',()=>update(item=>{(item.cropPinned??={})[k]=!pinned(item,k);})),
         el('p','只调整当前画幅的裁切位置。移动镜头时，原声和字幕留在原处。'));
     }else{
       panel.append(field('gain','音量 %',c.gain,n=>update(item=>item.gain=n),false,100),

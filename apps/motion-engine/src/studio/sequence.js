@@ -1,3 +1,5 @@
+import {validSize,validateRegions,pinned} from './regions.js';
+
 // Frame intervals are always half-open, on the 30 fps project clock.
 // Picture is magnetic. Sounds and graphics keep their own timeline positions.
 export const limit=900;
@@ -50,6 +52,22 @@ export function reconcileCuts(before,after){
   const old=pictures(before.sequence),next=pictures(after.sequence);
   const byId=new Map(next.map(c=>[c.id,c]));
   const layers=after.shots[0].objects;
+  for(const c of after.sequence.clips){
+    const prior=old.find(v=>v.id===c.id);
+    if(!prior?.protect||prior.asset===c.asset)continue;
+    delete c.protect;
+    for(const aspect of ['landscape','portrait'])if(!pinned(prior,aspect))c.crop[aspect]=[50,50];
+  }
+  for(const o of layers){
+    for(const style of Object.values(o.layout??{})){
+      if(!style.cuts)continue;
+      for(const id of Object.keys(style.cuts)){
+        const c=byId.get(id);
+        if(!c||!o.locked&&!style.manual&&old.find(v=>v.id===id)?.asset!==c.asset)delete style.cuts[id];
+      }
+      if(!Object.keys(style.cuts).length)delete style.cuts;
+    }
+  }
   for(const o of layers){
     if(!o.follow)continue;
     const previous=old.find(c=>c.id===o.follow),clip=byId.get(o.follow);
@@ -84,6 +102,7 @@ export function validateSequence(t){
   for(const a of s.assets){
     unique(a.id);
     const r=a.ref;
+    requireValue(a.size===undefined||validSize(a.size),'素材尺寸无效');
     requireValue(typeof a.name==='string' && a.name.trim() && a.name.length<=80 &&
       [a.source,a.media].every(v=>typeof v==='string' && /^[0-9a-f-]{36}\.mp4$/.test(v)) &&
       r?.schema==='clickvideo.media-proxy/1' && r.fps===30 &&
@@ -103,6 +122,7 @@ export function validateSequence(t){
     requireValue(a && natural(c.from) && natural(c.count) && c.count>0 &&
       c.from+c.count<=a.ref.frameCount,'入点或时长超出素材范围');
     if(s.clips.includes(c)){
+      validateRegions(c,a);
       for(const aspect of ['landscape','portrait']){
         const pair=c.crop?.[aspect];
         requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');

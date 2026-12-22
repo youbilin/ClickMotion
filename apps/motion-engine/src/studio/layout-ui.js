@@ -1,6 +1,7 @@
+import {kinds} from './regions.js';
 import {paint} from './scene.js';
 import {aspectOf,duration,projectPoint,at} from './sequence.js';
-import {formats,asFormat,hasText,roleOf,styleOf,safeArea,arrange,layoutProposal,placement} from './layout.js';
+import {formats,asFormat,hasText,roleOf,styleOf,safeArea,arrange,layoutProposal,placement,offsetAt} from './layout.js';
 import {issues,checkFrame,inspectFrames} from './layout-check.js';
 
 const $=id=>document.getElementById(id);
@@ -16,16 +17,18 @@ const defaults=(t,o)=>({dx:0,dy:0,scale:100,role:roleOf(t,o),...styleOf(t,o)});
 export function positionAt(t,o,f){
   const {x,y}=at(o,f),s=styleOf(t,o);
   if(!s)return {x,y};
-  const [dx,dy]=projectPoint(t,s.dx,s.dy,true);
+  const shift=offsetAt(t,s,f);
+  const [dx,dy]=projectPoint(t,shift.dx,shift.dy,true);
   return {x:x+dx,y:y+dy};
 }
 export function formatMove(t,o,f,x,y){
   const base=at(o,f),[dx,dy]=projectPoint(t,x-base.x,y-base.y);
-  return {layout:{...o.layout,[aspectOf(t)]:{...styleOf(t,o),dx,dy,manual:true}}};
+  const style=styleOf(t,o),shift=offsetAt(t,style,f);
+  return {layout:{...o.layout,[aspectOf(t)]:{...style,dx:dx-shift.dx+style.dx,dy:dy-shift.dy+style.dy,manual:true}}};
 }
 
 function guides(ctx,t,f){
-  const safe=safeArea(t),sub=safeArea(t,true),{boxes,results}=checkFrame(ctx,t,f);
+  const safe=safeArea(t),sub=safeArea(t,true),{boxes,areas,results}=checkFrame(ctx,t,f);
   ctx.save();
   ctx.strokeStyle='#ffffffa1';ctx.lineWidth=2;ctx.setLineDash([10,8]);
   ctx.strokeRect(safe.left,safe.top,safe.right-safe.left,safe.bottom-safe.top);
@@ -37,12 +40,20 @@ function guides(ctx,t,f){
       ctx.strokeRect(box.left,box.top,box.right-box.left,box.bottom-box.top);
     }
   }
+  for(const {box,id,region} of areas){
+    const warn=results.some(r=>r.region===region&&(r.other??r.id)===id);
+    ctx.strokeStyle=warn?'#ff9877':'#64ddff';
+    ctx.fillStyle=warn?'#ff98771c':'#64ddff16';
+    ctx.lineWidth=3;
+    ctx.fillRect(box.left,box.top,box.right-box.left,box.bottom-box.top);
+    ctx.strokeRect(box.left,box.top,box.right-box.left,box.bottom-box.top);
+  }
   ctx.restore();
 }
 
 export function setupLayout({get,modify,stop,seek,select,notice,ready}){
   const lab=$('layoutLab');
-  let current,draft,after,originalFrame,token=0,selectedIssue,changed=0,preserveFrame=false;
+  let current,draft,after,originalFrame,token=0,selectedIssue,changed=0,reframed=0,preserveFrame=false;
   const view=()=>after?draft:current;
   function patch(change){
     const {scene,o}=get(),aspect=aspectOf(scene);
@@ -136,14 +147,18 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
     let cursor=0;
     const more=node('button','再显示 12 条');
     const entries=view().shots[0].objects;
-    const name=id=>label(entries.find(o=>o.id===id));
+    const name=id=>{
+      const o=entries.find(v=>v.id===id);
+      return o?label(o):'镜头 '+(view().sequence.clips.findIndex(c=>c.id===id)+1);
+    };
     function page(){
       more.remove();
       for(const issue of intervals.slice(cursor,cursor+12)){
         const b=node('button',issues[issue.code]);
         const range=issue.at+(issue.count>1?'–'+(issue.at+issue.count-1):'');
         b.prepend(node('span',range));
-        const message=name(issue.id)+(issue.part?' / '+issue.part:'')+(issue.other?' × '+name(issue.other):'');
+        const message=name(issue.id)+(issue.part?' / '+issue.part:'')+(issue.other?' × '+name(issue.other):'')+
+          (issue.region?' · '+kinds[issue.kind]+' '+issue.region:'');
         b.append(node('small',message));b.title=message;
         b.onclick=()=>{
           list.querySelector('[aria-pressed=true]')?.removeAttribute('aria-pressed');
@@ -166,7 +181,7 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
     $('layoutApply').disabled=true;
     $('layoutLocate').hidden=true;
     $('layoutList').replaceChildren();
-    $('layoutSummary').textContent=changed?'建议调整 '+changed+' 个图层，保留锁定和手动固定的布局。':'没有可自动调整的文字图层。';
+    $('layoutSummary').textContent=changed||reframed?'建议调整 '+[changed&&changed+' 个图层',reframed&&reframed+' 个镜头的取景'].filter(Boolean).join('、')+'。保留手动固定和锁定项。':'没有可自动调整的项目。';
     $('layoutProgress').textContent='分析中';
     for(const id of ['wideStatus','tallStatus'])$(id).textContent='';
     seek(get().frame);
@@ -181,7 +196,7 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
         else $('layoutProgress').textContent=Math.floor(50*(index+value/total))+'%';
         if(index===tasks.length){
           $('layoutProgress').textContent=total+' 帧 × 2';
-          $('layoutApply').disabled=!after||!changed;
+          $('layoutApply').disabled=!after||!changed&&!reframed;
           return;
         }
       }while(performance.now()-start<9);
@@ -196,6 +211,7 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
     current=get().scene;originalFrame=get().frame;preserveFrame=false;
     draft=layoutProposal(context,current);
     changed=draft.shots[0].objects.filter((o,i)=>JSON.stringify(o.layout)!==JSON.stringify(current.shots[0].objects[i].layout)).length;
+    reframed=draft.sequence?.clips.filter((c,i)=>JSON.stringify(c.crop)!==JSON.stringify(current.sequence.clips[i].crop)).length??0;
     $('layoutTime').max=duration(current)-1;
     lab.showModal();
     switchView(false);

@@ -1,10 +1,12 @@
 import {dimensions,aspectOf,duration,includesFrame} from './sequence.js';
+import {areasAt} from './regions.js';
 import {definition,sampleField} from './motion.js';
 import {viewAt} from './model.js';
 import {partText} from './typography.js';
 import {safeArea,placement,bounds,overlap,outside,translate,hasText} from './layout.js';
 
 export const issues={
+  crop:'标记区域被裁切',occlusion:'文字遮挡标记区域',
   edge:'文字超出画面',safe:'文字超出安全区',subtitle:'字幕进入底部保留区',
   small:'实际字号小于 20 px',lines:'文字超过排版容量',overlap:'文字重叠',
   model:'文字与模型范围相交',clip:'文字被组件画框裁切',squeeze:'组件文字被压扁',break:'换行尚未生效'
@@ -62,6 +64,17 @@ export function checkFrame(ctx,t,f,objects=t.shots[0].objects,limit=256){
   };
   const boxes=objects.filter(o=>(!o.span||includesFrame(o.span,f))&&(o.kind==='model'||hasText(t,o)))
     .flatMap(o=>rectangles(ctx,t,o,f,add));
+  const areas=areasAt(t,f);
+  const [w,h]=dimensions(t),screen={left:0,top:0,right:w,bottom:h};
+  for(const {id,region,kind,box} of areas){
+    if(results.length<limit&&outside(box,screen))results.push({code:'crop',id,region,kind});
+    const visible={left:Math.max(0,box.left),top:Math.max(0,box.top),right:Math.min(w,box.right),bottom:Math.min(h,box.bottom)};
+    if(visible.left>=visible.right||visible.top>=visible.bottom)continue;
+    for(const b of boxes){
+      if(results.length>=limit)break;
+      if(!b.model&&overlap(b.box,visible))results.push({code:'occlusion',id:b.id,...(b.part&&{part:b.part}),other:id,region,kind});
+    }
+  }
   boxes.sort((a,b)=>a.box.left-b.box.left);
   for(let i=0;i<boxes.length&&results.length<limit;i++){
     const a=boxes[i];
@@ -73,7 +86,7 @@ export function checkFrame(ctx,t,f,objects=t.shots[0].objects,limit=256){
       add(r.model?'model':'overlap',l.id,l.part,r.id,r.part);
     }
   }
-  return {results,boxes,truncated:results.length>=limit};
+  return {results,boxes,areas,truncated:results.length>=limit};
 }
 
 // Scan in chunks so the editor can stay responsive and cancel stale work.

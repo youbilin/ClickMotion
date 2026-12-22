@@ -109,6 +109,7 @@ export function setupCutReview({api,stop,get,accept}){
       status(r.diff.length?'成片 '+time(duration(t))+' → '+time(r.frames)+'　·　'+
         (r.affected.picture.length?'画面变化 '+r.affected.picture.map(interval).join('、'):'原画取样相同'):'与原版相同，请选择素材或调整剪口');
     }
+    if(r.regions)row(c.id,r.regions.action==='remove'?'换片会清除 '+r.regions.count+' 个标记和自动取景，请重新标记并排版':'标记跟随原片时间，请复查新范围',c.at,true);
     for(const d of r.diff){
       row(d.id,interval(d.before)+' → '+interval(d.after)+(d.assetId?' · '+selected().name:''),d.after[0]);
     }

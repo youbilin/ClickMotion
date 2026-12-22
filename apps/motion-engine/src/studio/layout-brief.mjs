@@ -24,7 +24,7 @@ export async function readLayout(t,{objectId,aspect,offset=0}={}){
   if(!Number.isSafeInteger(offset)||offset<0)return {ok:false,error:'INVALID_OFFSET'};
   if(aspect!==undefined&&!formats.includes(aspect))return {ok:false,error:'INVALID_ASPECT'};
   const objects=t.shots[0].objects;
-  if(objectId!==undefined&&!objects.some(o=>o.id===objectId))return {ok:false,error:'OBJECT_NOT_FOUND'};
+  if(objectId!==undefined&&!objects.some(o=>o.id===objectId)&&!t.sequence?.clips.some(c=>c.id===objectId))return {ok:false,error:'OBJECT_NOT_FOUND'};
   const modes=aspect?[aspect]:formats;
   const scene={...t,motions:t.motions?.map(identifyParts)};
   const report=await withLayoutPage(page=>page.evaluate(async({scene,modes,objectId,offset})=>{

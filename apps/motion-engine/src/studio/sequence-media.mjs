@@ -8,6 +8,7 @@ import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
 import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
 
+import {clipAt} from './regions.js';
 import {definition,sampleMotion} from './motion.js';
 
 const run=args=>promisify(execFile)('ffmpeg',['-nostdin','-n','-v','error',...args],{windowsHide:true});
@@ -63,7 +64,7 @@ export async function prepareWindow(dir,{source,assetDigest,name,startFrame,fram
     const ref=validateMediaProxy({schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:proxy.digest,
       videoStream,audioStream,startFrame,frameCount,fps:30},meta.inventory);
     if(await readBinding(target)!==binding(ref))throw new Error('未能写入预览副本的来源');
-    return {id:randomUUID(),source,media,name:String(name||'素材').trim().slice(0,80),ref};
+    return {id:randomUUID(),source,media,size:[meta.width,meta.height],name:String(name||'素材').trim().slice(0,80),ref};
   }catch(e){fs.rmSync(target,{force:true});throw e;}
 }
 
@@ -78,6 +79,7 @@ export async function verifySequence(dir,seq){
     const issues=diagnoseMediaProxy(a.ref,{assetDigest:meta?.digest??await hash(original),proxyDigest:hashes.get(proxy)});
     if(issues.length)throw new Error(a.name+' · '+issues.map(code=>messages[code]).join('，'));
     if(!meta)throw new Error(a.name+' · 原片无法读取');
+    if(a.size&&(a.size[0]!==meta.width||a.size[1]!==meta.height))throw new Error('原片尺寸不一致');
     validateMediaProxy(a.ref,meta.inventory);
     if(await readBinding(proxy)!==binding(a.ref))throw new Error(a.name+' · 预览副本与原片剪口或选轨不一致');
     streamChoice(meta,a.ref.audioStream);
@@ -125,10 +127,15 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const hashLayer=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
   // Repositioning a portrait title cannot change an existing landscape
   // overlay. Width already separates the two render targets below.
-  const fingerprints=new Map(objects.map(o=>[o,hashLayer({...o,layout:o.layout?.[seq.aspect]})]));
+  const fingerprints=new Map(objects.map(o=>{
+    const style=o.layout?.[seq.aspect];
+    return [o,hashLayer({...o,layout:style&&{...style,cuts:undefined}})];
+  }));
   function fingerprint(o,f){
     const moving=o.keys.length||(o.kind==='model'&&(o.orbit.length||o.animation>=0))||f-(o.span?.at??0)<o.entrance;
-    const key=fingerprints.get(o)+(moving?'/'+f:'');
+    const cuts=o.layout?.[seq.aspect]?.cuts;
+    const offset=cuts?.[clipAt(t,f).c.id];
+    const key=fingerprints.get(o)+(moving?'/'+f:'')+(offset?'/cut/'+offset.dx+'/'+offset.dy:'');
     if(o.kind!=='component')return key;
     const d=definition(t,o);
     // Include the shared definition's actual visual contribution. Holds can

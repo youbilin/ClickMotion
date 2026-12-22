@@ -2,7 +2,7 @@ import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
 import {duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
 import {setupLayout,formatMove,positionAt} from './layout-ui.js';
-import {asFormat,formats,safeArea,placement,styleOf,arrange} from './layout.js';
+import {asFormat,formats,safeArea,placement,styleOf,arrange,offsetAt} from './layout.js';
 import {setupSequence} from './sequence-ui.js';
 import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
@@ -387,7 +387,8 @@ function reposition(o,x,y){
   const s=styleOf(scene,o);
   if(!s)return move(o,frame,x,y);
   if(!$('editPath').checked)return formatMove(scene,o,frame,x,y);
-  const [dx,dy]=projectPoint(scene,s.dx,s.dy,true);
+  const shift=offsetAt(scene,s,frame);
+  const [dx,dy]=projectPoint(scene,shift.dx,shift.dy,true);
   return move(o,frame,x-dx,y-dy);
 }
 $('x').onchange=$('y').onchange=()=>edit(reposition(target(),+$('x').value,+$('y').value));

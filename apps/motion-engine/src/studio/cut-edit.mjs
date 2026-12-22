@@ -89,7 +89,7 @@ export function reviewCut(studio,request,apply=false){
       block('TIME_LOCKED',item.id,span.at,span.at-c.at);
     }
     if(!whole && (span.at+move<0 || stop+move>frames) ||
-      item.keys?.some(k=>k.frame+move<0||k.frame+move>=frames) || item.entrance>=frames){
+      [...(item.keys??[]),...(item.kind==='model'?item.orbit:[])].some(k=>k.frame+move<0||k.frame+move>=frames) || item.entrance>=frames){
       conflicts.push({reason:'OUT_OF_BOUNDS',id:item.id,at:span.at});
     }
     // When the following pictures move, absolute cues keep their time but

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { launchBrowser } from '../render/browser.mjs';
 import { startStageHost } from '../render/stage-host.mjs';
 import {renderSequence,verifySequence} from './sequence-media.mjs';
+import {verifyModels} from './model-file.mjs';
 import { verifyClip } from './footage.mjs';
 import { frames, fps, validateScene } from './scene.js';
 
@@ -49,12 +50,15 @@ export async function exportMovie(scene, output, instanceId,stats) {
           '-map','0:v:0','-map','[sound]','-c:a','aac');
       }
     }
-    host=await startStageHost();
+    const assetMounts=verifyModels(dir,scene);
+    host=await startStageHost({assetMounts});
     browser=await launchExportBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
+    if(Object.keys(assetMounts).length)await page.evaluate(t=>window.prepareModels(t),scene);
     if(sequence){
       await renderSequence(dir,scene,tmp,movie,page,meta,stats);
+      verifyModels(dir,scene);
       fs.linkSync(movie,output);
       return output;
     }
@@ -68,6 +72,7 @@ export async function exportMovie(scene, output, instanceId,stats) {
     await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-framerate',String(fps),
       '-i',path.join(tmp,'%d.png'),...mix,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p',
       '-movflags','+faststart',movie],{windowsHide:true});
+    verifyModels(dir,scene);
     if(clip)await verifyClip(path.dirname(output),clip);
     fs.linkSync(movie,output);
     return output;

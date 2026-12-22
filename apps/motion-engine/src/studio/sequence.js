@@ -50,6 +50,7 @@ export function reconcileCuts(before,after){
     const delta=clip.at-previous.at;
     o.span.at+=delta;
     for(const k of o.keys)k.frame+=delta;
+    if(o.kind==='model')for(const k of o.orbit)k.frame+=delta;
   }
   const collections=[[old,next],[before.sequence.sounds,after.sequence.sounds],[before.shots[0].objects,layers]];
   for(const [prior,current] of collections){

@@ -114,7 +114,7 @@ function remember(key,png){
   bytes+=png.length;
 }
 
-// Encode from originals. Only the transparent vector/text pass crosses
+// Encode from originals. Only the transparent graphics pass crosses
 // Chromium. Repeated static overlays share a single PNG on disk.
 export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const seq=t.sequence,[w,h]=dimensions(t);
@@ -124,7 +124,7 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   Object.assign(stats,{painted:0,reused:0,linked:0});
   for(let f=0;f<duration(t);f++){
     const deps=objects.filter(o=>!o.span||includesFrame(o.span,f))
-      .map(o=>fingerprints.get(o)+(o.keys.length||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
+      .map(o=>fingerprints.get(o)+(o.keys.length||(o.kind==='model'&&(o.orbit.length||o.animation>=0))||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
     const key=t.id+'/'+w+'/'+createHash('sha256').update(deps).digest('hex');
     const png=join(tmp,f+'.png');
     if(cache.has(key)){fs.linkSync(cache.get(key),png);stats.linked++;continue;}

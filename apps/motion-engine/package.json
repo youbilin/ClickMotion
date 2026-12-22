@@ -22,7 +22,8 @@
     "ws": "8.23.0"
   },
   "optionalDependencies": {
-    "elkjs": "0.12.2"
+    "elkjs": "0.12.2",
+    "three": "0.188.0"
   },
   "private": true
 }

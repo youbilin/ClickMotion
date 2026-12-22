@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sendFile } from '../render/stage-host.mjs';
 import { updateJson } from '../project-store.mjs';
@@ -13,8 +13,14 @@ import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 import { reviewCut } from './cut-edit.mjs';
 
+import {importGlb,verifyModels,glbName} from './model-file.mjs';
+
+const vendors=new Set(['build/three.module.js','build/three.core.js','examples/jsm/loaders/GLTFLoader.js',
+  'examples/jsm/utils/BufferGeometryUtils.js','examples/jsm/utils/SkeletonUtils.js','examples/jsm/environments/RoomEnvironment.js']);
+const map=fs.readFileSync(new URL('index.html',import.meta.url),'utf8').match(/<script type="importmap">(.+?)<\/script>/)[1];
+const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
-assets.push('cut-ui.js');
+assets.push('cut-ui.js','model.js','model-stage.js','model-ui.js');
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -31,13 +37,16 @@ export async function startStudio(dir) {
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'sha256-"+mapHash+"'; connect-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
     if ('http://'+req.headers.host!==origin || !req.url.startsWith(prefix) ||
         (req.headers.origin && req.headers.origin!==origin)) return res.writeHead(403).end();
     const name=req.url.slice(prefix.length)||'index.html';
     const json=data=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(data));
     try {
       if(req.method==='GET'){
+        if(name.startsWith('three/')&&vendors.has(name.slice(6)))
+          return sendFile(req,res,fileURLToPath(new URL('../../node_modules/'+name,import.meta.url)),false);
+        if(glbName.test(name))return sendFile(req,res,file(name),false);
         if(assets.includes(name)) return sendFile(req,res,fileURLToPath(new URL(name,import.meta.url)),false);
         if(projectFile.test(name)||outputFile.test(name)) return sendFile(req,res,file(name),false);
         if(name==='list'){
@@ -51,6 +60,8 @@ export async function startStudio(dir) {
           return json(entries.sort((a,b)=>b.modified-a.modified));
         }
       }
+      if(req.method==='POST'&&req.headers.origin===origin&&name==='model'&&req.headers['content-type']==='model/gltf-binary')
+        return json(await importGlb(root,req));
       if(req.method==='POST'&&req.headers.origin===origin&&name==='import'&&req.headers['content-type']==='video/mp4')
         return json(await importMovie(req,file));
       if(req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')
@@ -71,6 +82,7 @@ export async function startStudio(dir) {
       const studio=openProject(data);
       const doc=studio.serialize();
       const t=doc.timeline;
+      verifyModels(root,t);
       if(name==='review-cut'||name==='accept-cut'){
         const apply=name==='accept-cut',key=t.id+'.motion.json',target=file(key);
         const prior=fs.existsSync(target)?fs.readFileSync(target,'utf8'):null;

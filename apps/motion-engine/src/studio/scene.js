@@ -4,6 +4,19 @@ import {validateSeries, visible} from './components.js';
 
 import {validateSequence,duration,dimensions,pictures,includesFrame,framing,projectPoint} from './sequence.js';
 
+import {modelLayers,validateModel,viewAt} from './model.js';
+
+let stage;
+export async function prepareModels(scene,base=''){
+  const models=new Map(modelLayers(scene).map(({model})=>[model.digest,model]));
+  if(!models.size){stage?.dispose();stage=null;return;}
+  if(!stage){
+    const module=await import('./model-stage.js').catch(()=>{throw new Error('请在 motion-engine 安装可选的 three 依赖');});
+    stage=module.stage();
+  }
+  await stage.sync(models,base);
+}
+
 export const frames = 180, fps = 30, width = 1280, height = 720;
 const id = () => crypto.randomUUID();
 export function layer(kind, props = {}) {
@@ -42,6 +55,7 @@ export function validateScene(t) {
   const objects=t.shots[0].objects;
   check(t.shots.length===1 && t.shots[0].id==='main' && Array.isArray(objects) &&
     objects.length<=100 && new Set(objects.map(o=>o.id)).size===objects.length,'图层');
+  check(modelLayers(t).length<=4,'最多放入 4 个模型图层');
   for(const o of objects) {
     check(o.locked===undefined||typeof o.locked==='boolean','锁定状态');
     check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
@@ -56,7 +70,11 @@ export function validateScene(t) {
         (!p.fill || color(p.fill)) && (!p.stroke || (Number.isFinite(p.stroke)&&p.stroke>0&&p.stroke<100)) &&
         (p.opacity==null || (p.opacity>=0 && p.opacity<=1))), '矢量图形');
     }
-    check(o.kind==='vector' || o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
+    if(o.kind==='model'){
+      check(!t.series,'系列片头暂不支持模型');
+      validateModel(o,frames);
+    }
+    check(o.kind==='model' || o.kind==='vector' || o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
     check(Array.isArray(o.keys) && o.keys.every((k,i,a)=> pos(k) && Number.isInteger(k.frame) &&
       k.frame>=0 && k.frame<frames && (!i || a[i-1].frame<k.frame)), '关键帧');
   }
@@ -120,7 +138,11 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false) {
     }
     ctx.fillStyle=o.color;
     let w=o.size*2, h=w;
-    if(o.kind==='vector'){
+    if(o.kind==='model'){
+      if(!stage)throw new Error('模型尚未加载');
+      w=h=o.size*2*viewAt(o,frame).zoom/100;
+      stage.draw(ctx,o,frame,x,y);
+    } else if(o.kind==='vector'){
       ctx.translate(x,y);
       const alpha=ctx.globalAlpha;
       for(const p of o.paths){

@@ -1,9 +1,11 @@
 <!doctype html><meta charset="utf-8"><canvas width="1280" height="720"></canvas>
+<script type="importmap">{"imports":{"three":"../../node_modules/three/build/three.module.js","three/addons/":"../../node_modules/three/examples/jsm/"}}</script>
 <script type="module">
 import {dimensions} from './sequence.js';
-import {paint} from './scene.js';
+import {paint,prepareModels} from './scene.js';
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
+window.prepareModels = scene=>prepareModels(scene,'/assets/');
 window.renderFrame = async (scene,f,png) => {
   const [w,h]=dimensions(scene);
   if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}

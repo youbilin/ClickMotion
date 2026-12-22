@@ -5,7 +5,16 @@ const uuid=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
 const natural=v=>Number.isSafeInteger(v)&&v>=0;
 const requireValue=(ok,msg)=>{if(!ok)throw new Error('剪辑 · '+msg);};
 export const duration=t=>t.sequence?t.sequence.clips.reduce((sum,c)=>sum+c.count,0):180;
-export const dimensions=t=>t.sequence?.aspect==='portrait'?[720,1280]:[1280,720];
+export function at(o,f) {
+  const b=o.keys.findIndex(k=>k.frame>=f);
+  if (b<0) return o.keys.at(-1) || o;
+  if (b===0) return o.keys[0];
+  const a=o.keys[b-1], z=o.keys[b], u=(f-a.frame)/(z.frame-a.frame);
+  return {x:a.x+(z.x-a.x)*u,y:a.y+(z.y-a.y)*u};
+}
+
+export const aspectOf=t=>t.sequence?.aspect??t.aspect??'landscape';
+export const dimensions=t=>aspectOf(t)==='portrait'?[720,1280]:[1280,720];
 export const includesFrame=(c,f)=>f>=c.at && f<c.at+c.count;
 export const assetFor=(seq,c)=>seq.assets.find(a=>a.id===c.asset);
 export function pictures(seq){

@@ -1,3 +1,5 @@
+import {partText,drawType} from './typography.js';
+
 // Code authors generate this bounded, data-only description. A saved project
 // can play, seek and export without loading the author's code or other assets.
 const assert=(ok,message)=>{if(!ok)throw new Error('动效组件 · '+message);};
@@ -161,7 +163,7 @@ export function textShadow(ctx){
   ctx.shadowOffsetY=2;
 }
 
-export function drawMotion(ctx,d,o,frame,x,y){
+export function drawMotion(ctx,d,o,frame,x,y,smart=false){
   const scale=o.size/100;
   ctx.translate(x,y);
   ctx.scale(scale,scale);
@@ -177,11 +179,8 @@ export function drawMotion(ctx,d,o,frame,x,y){
     ctx.globalAlpha*=p.opacity??1;
     ctx.fillStyle=ctx.strokeStyle=p.color;
     if(p.kind==='text'){
-      ctx.font='bold '+p.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
-      ctx.textAlign='center';
-      ctx.textBaseline='middle';
       if(p.shadow)textShadow(ctx);
-      ctx.fillText(p.text,0,0,p.width);
+      drawType(ctx,partText(ctx,p,d,smart),0,0);
     }else{
       ctx.beginPath();
       if(p.kind==='ellipse')ctx.ellipse(0,0,p.width/2,p.height/2,0,0,2*Math.PI);

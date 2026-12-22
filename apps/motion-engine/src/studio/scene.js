@@ -2,8 +2,10 @@ import { createStudioController } from './studio-controller.mjs';
 
 import {validateSeries, visible} from './components.js';
 
-import {validateSequence,duration,dimensions,pictures,includesFrame,framing,projectPoint} from './sequence.js';
+import {validateSequence,duration,dimensions,pictures,includesFrame,framing} from './sequence.js';
 
+import {drawType} from './typography.js';
+import {validateLayout,placement} from './layout.js';
 import {validateMotions,definition,drawMotion,textShadow} from './motion.js';
 import {modelLayers,validateModel,viewAt} from './model.js';
 
@@ -85,19 +87,14 @@ export function validateScene(t) {
   }
   validateSeries(t);
   validateMotions(t);
+  validateLayout(t);
 }
 
 export function openProject(data) {
   return createStudioController(data.timeline ?? data, {saved:data.timeline ? data : null, validate:validateScene});
 }
 
-export function at(o,f) {
-  const b=o.keys.findIndex(k=>k.frame>=f);
-  if (b<0) return o.keys.at(-1) || o;
-  if (b===0) return o.keys[0];
-  const a=o.keys[b-1], z=o.keys[b], u=(f-a.frame)/(z.frame-a.frame);
-  return {x:a.x+(z.x-a.x)*u,y:a.y+(z.y-a.y)*u};
-}
+export {at} from './sequence.js';
 
 export function move(o,frame,x,y,key=false) {
   if(!key && !o.keys.length) return {x,y};
@@ -134,22 +131,17 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     }
   }
   return visible(scene,instanceId).filter(o=>!o.span||includesFrame(o.span,frame)).map(o=>{
-    const pos=at(o,frame);
-    let [x,y]=projectPoint(scene,pos.x,pos.y);
+    const {x,y,alpha,style,type,size}=placement(ctx,scene,o,frame);
     ctx.save();
-    if(o.entrance){
-      const t=1-Math.pow(1-Math.min(1,(frame-(o.span?.at??0))/o.entrance),3);
-      y+=42*(1-t);
-      ctx.globalAlpha=t;
-    }
+    if(o.entrance)ctx.globalAlpha=alpha;
     ctx.fillStyle=o.color;
-    let w=o.size*2, h=w;
+    let w=size*2, h=w;
     if(o.kind==='component'){
-      [w,h]=drawMotion(ctx,definition(scene,o),o,frame,x,y);
+      [w,h]=drawMotion(ctx,definition(scene,o),{...o,size},frame,x,y,!!style);
     } else if(o.kind==='model'){
       if(!stage)throw new Error('模型尚未加载');
-      w=h=o.size*2*viewAt(o,frame).zoom/100;
-      stage.draw(ctx,o,frame,x,y,modelScale);
+      w=h=size*2*viewAt(o,frame).zoom/100;
+      stage.draw(ctx,{...o,size},frame,x,y,modelScale);
     } else if(o.kind==='vector'){
       ctx.translate(x,y);
       const alpha=ctx.globalAlpha;
@@ -160,16 +152,13 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
         else ctx.fill(geometry(p.d));
       }
     } else if(o.kind==='text'){
-      ctx.textAlign='center';
-      ctx.textBaseline='middle';
-      ctx.font='bold '+o.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
-      w=ctx.measureText(o.text).width || 12;
-      h=o.size*1.2;
+      w=type.w || 12;
+      h=type.h;
       if(scene.sequence)textShadow(ctx);
-      ctx.fillText(o.text,x,y);
+      drawType(ctx,type,x,y);
     } else {
       ctx.beginPath();
-      ctx.arc(x,y,o.size,0,Math.PI*2);
+      ctx.arc(x,y,size,0,Math.PI*2);
       ctx.fill();
     }
     ctx.restore();

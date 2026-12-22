@@ -1,0 +1,137 @@
+import {at,aspectOf,dimensions,projectPoint,duration} from './sequence.js';
+import {definition} from './motion.js';
+import {viewAt} from './model.js';
+import {typeset} from './typography.js';
+
+export const formats=['landscape','portrait'];
+export const styleOf=(scene,o)=>o.layout?.[aspectOf(scene)];
+export const hasText=(t,o)=>o.kind==='text'||o.kind==='component'&&definition(t,o).parts.some(p=>p.kind==='text');
+export const isGraphic=(t,o)=>!hasText(t,o);
+export const roleOf=(t,o)=>isGraphic(t,o)?'graphic':'title';
+export function asFormat(t,aspect){
+  return t.sequence?{...t,sequence:{...t.sequence,aspect}}:{...t,aspect};
+}
+
+export function validateLayout(t){
+  const check=ok=>{if(!ok)throw new Error('排版 · 画幅、图层或布局参数无效');};
+  const object=v=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
+  const range=(v,a,b)=>Number.isFinite(v)&&v>=a&&v<=b;
+  check(t.aspect===undefined||!t.sequence&&!t.series&&formats.includes(t.aspect));
+  for(const o of t.shots[0].objects){
+    if(o.layout===undefined)continue;
+    check(!t.series&&o.kind!=='vector'&&object(o.layout)&&Object.keys(o.layout).length);
+    for(const [aspect,s] of Object.entries(o.layout)){
+      check(formats.includes(aspect)&&object(s)&&Object.keys(s).every(k=>['dx','dy','scale','role','manual','width','lines'].includes(k)));
+      check(range(s.dx,-8192,8192)&&range(s.dy,-8192,8192)&&range(s.scale,1,300)&&
+        (s.manual===undefined||typeof s.manual==='boolean')&&
+        (s.role==='title'||s.role==='subtitle'||s.role==='graphic')&&
+        (s.width===undefined||Number.isInteger(s.width)&&range(s.width,20,100))&&
+        (s.lines===undefined||Number.isInteger(s.lines)&&range(s.lines,1,8)));
+    }
+  }
+}
+
+export function safeArea(t,subtitle=false){
+  const [w,h]=dimensions(t),side=Math.round(w*.06),top=Math.round(h*.075);
+  return {left:side,right:w-side,top,bottom:h-Math.round(h*(subtitle?(h>w?.19:.14):.085))};
+}
+
+export function placement(ctx,t,o,f){
+  const pos=at(o,f),[px,py]=projectPoint(t,pos.x,pos.y);
+  const alpha=o.entrance?1-(1-Math.min(1,(f-(o.span?.at??0))/o.entrance))**3:1;
+  const style=styleOf(t,o),size=o.size*(style?.scale??100)/100;
+  const x=px+(style?.dx??0),y=py+(style?.dy??0)+42*(1-alpha);
+  let type;
+  if(o.kind==='text'){
+    const sub=style?.role==='subtitle',area=safeArea(t,sub);
+    type=typeset(ctx,o.text,size,style&&{
+      width:(area.right-area.left)*(style.width??100)/100,
+      height:(area.bottom-area.top)*(sub?.28:.72),
+      lines:style.lines??(sub?2:aspectOf(t)==='portrait'?5:3)
+    });
+  }
+  return {x,y,alpha,style,type,size};
+}
+
+export const bounds=(x,y,w,h)=>({left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2});
+export const outside=(b,r)=>b.left<r.left-.01||b.right>r.right+.01||b.top<r.top-.01||b.bottom>r.bottom+.01;
+export const overlap=(a,b,gap=0)=>a.left<b.right+gap&&a.right>b.left-gap&&a.top<b.bottom+gap&&a.bottom>b.top-gap;
+export const translate=(b,x,y)=>({left:b.left+x,right:b.right+x,top:b.top+y,bottom:b.bottom+y});
+const constrain=(value,lo,hi)=>lo>hi?(lo+hi)/2:Math.max(lo,Math.min(hi,value));
+const spanOf=(t,o)=>o.span??{at:0,count:duration(t)};
+
+// Use one constant adjustment for the full visible span. Planning with the
+// envelope avoids per-frame reflow and preserves animated paths and entrances.
+function envelope(ctx,t,o){
+  const {at,count}=spanOf(t,o);
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  const d=o.kind==='component'&&definition(t,o);
+  for(let f=at;f<at+count;f++){
+    const {x,y,size,type,alpha}=placement(ctx,t,o,f);
+    if(!alpha)continue;
+    const diameter=2*size*(o.kind==='model'?viewAt(o,f).zoom/100:1);
+    const w=d?d.width*size/100:type?.w??diameter;
+    const h=d?d.height*size/100:type?.h??diameter;
+    left=Math.min(left,x-w/2);right=Math.max(right,x+w/2);
+    top=Math.min(top,y-h/2);bottom=Math.max(bottom,y+h/2);
+    if(!o.keys.length&&!o.entrance&&!o.orbit?.length)break;
+  }
+  return Number.isFinite(left)?{left,right,top,bottom}:null;
+}
+
+function position(box,safe,peers,sub){
+  const x0=safe.left-box.left,x1=safe.right-box.right,y0=safe.top-box.top,y1=safe.bottom-box.bottom;
+  const x=sub?(x0+x1)/2:constrain(0,x0,x1),y=sub?y1:constrain(0,y0,y1);
+  let best={dx:x,dy:y},cost=Infinity;
+  function tryPoint(dx,dy){
+    dx=constrain(dx,x0,x1);dy=constrain(dy,y0,y1);
+    const b=translate(box,dx,dy);
+    let distance=Math.hypot(1.3*(dx-x),dy-y);
+    for(const peer of peers)if(overlap(b,peer,11))distance+=1e5+
+      Math.max(0,Math.min(b.right,peer.right)-Math.max(b.left,peer.left))*
+      Math.max(0,Math.min(b.bottom,peer.bottom)-Math.max(b.top,peer.top));
+    if(distance<cost){best={dx,dy};cost=distance;}
+  }
+  tryPoint(x,y);
+  if(cost>0)for(const b of peers){
+    tryPoint(x,b.top-box.bottom-12);tryPoint(x,b.bottom-box.top+12);
+    tryPoint(b.left-box.right-12,y);tryPoint(b.right-box.left+12,y);
+  }
+  return best;
+}
+
+export function arrange(ctx,t,aspect){
+  const view=asFormat(t,aspect),objects=view.shots[0].objects;
+  const fixed=o=>o.locked||styleOf(view,o)?.manual||o.kind==='model';
+  const sub=o=>styleOf(view,o)?.role==='subtitle';
+  const candidates=objects.filter(o=>hasText(view,o)||o.kind==='model');
+  const priority=o=>fixed(o)?0:sub(o)?1:2;
+  const placed=[];
+  for(const o of candidates.sort((a,b)=>priority(a)-priority(b))){
+    const span=spanOf(view,o),end=span.at+span.count;
+    const peers=placed.filter(p=>p.start<end&&p.end>span.at).map(p=>p.box);
+    if(!fixed(o)){
+      const safe=safeArea(view,sub(o)),d=o.kind==='component'&&definition(view,o);
+      const style={role:'title',...styleOf(view,o),dx:0,dy:0,scale:100};
+      if(d)style.scale=Math.max(1,Math.min(100,10000*(safe.right-safe.left)/(d.width*o.size),
+        10000*(safe.bottom-safe.top)/(d.height*o.size)));
+      const layer={...o,layout:{[aspect]:style}};
+      const box=envelope(ctx,view,layer);
+      if(!box)continue;
+      const {dx,dy}=position(box,safe,peers,sub(o));
+      if(Math.max(Math.abs(dx),Math.abs(dy))>8192)continue;
+      (o.layout??={})[aspect]={...style,dx,dy};
+      placed.push({start:span.at,end,box:translate(box,dx,dy)});
+    }else{
+      const box=envelope(ctx,view,o);
+      if(box)placed.push({start:span.at,end,box});
+    }
+  }
+}
+
+export function layoutProposal(ctx,t,aspects=formats){
+  if(t.series)throw new Error('系列片头请使用原版排版');
+  const next=structuredClone(t);
+  for(const aspect of aspects)arrange(ctx,next,aspect);
+  return next;
+}

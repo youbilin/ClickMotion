@@ -1,4 +1,4 @@
-import {duration} from './sequence.js';
+import {aspectOf,duration} from './sequence.js';
 import {assignLayer, member, setParameters} from './components.js';
 
 import {definition,valueOf,setInput} from './motion.js';
@@ -15,8 +15,8 @@ const header=scene=>({projectId:scene.id,baseRevision:scene.revision,
 
 export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   const base=header(scene);
-  if(scene.sequence)base.composition={fps:30,frames:duration(scene),
-    aspect:scene.sequence.aspect};
+  if(scene.sequence||scene.aspect)base.composition={fps:30,frames:duration(scene),
+    aspect:aspectOf(scene)};
   check(Number.isSafeInteger(offset)&&offset>=0,'INVALID_OFFSET');
   if(scene.series&&!objectId&&!instanceId){
     return {...base,parameters:scene.series.parameters,instances:scene.series.instances.map(i=>i.id)};
@@ -33,6 +33,7 @@ export function readObjects(scene,{instanceId,objectId,offset=0}={}){
       const editable=exposed(o).filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k))&&
         (!d&&o.kind!=='model'||!animated(o,k)));
       return {id:o.id,kind:o.kind,slot:o.slot,instanceId:o.instance,locked:!!o.locked,
+        ...(o.layout&&{layout:o.layout[aspectOf(scene)]}),
         ...(o.span&&{at:o.span.at,count:o.span.count}),
         ...(d&&{motion:d.id,version:d.version,...(objectId&&{
           inputs:Object.fromEntries(inputs.map(k=>{
@@ -86,7 +87,8 @@ export function reviewChanges(studio,request,apply=false){
         Object.values(o.bind).includes(field)):layer.locked;
       const model=layer?.kind==='model';
       const switched=model&&['color','roughness','metalness'].includes(field)&&studio.fieldRevision('main:'+id+':material')>baseRevision;
-      const reason=locked?'LOCKED':switched||studio.fieldRevision(token)>baseRevision?'MODIFIED':
+      const layoutChanged=layer&&['x','y','size'].includes(field)&&studio.fieldRevision('main:'+id+':layout')>baseRevision;
+      const reason=locked?'LOCKED':switched||layoutChanged||studio.fieldRevision(token)>baseRevision?'MODIFIED':
         animated(layer,field)?'ANIMATED':null;
       if(reason){conflicts.push({...item,reason});continue;}
       if(instance)setParameters(scene,id,{[field]:to});

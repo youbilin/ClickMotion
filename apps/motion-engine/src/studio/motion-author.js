@@ -104,6 +104,7 @@ export function extractMotion(scene,ids,measure){
   const span=spanOf(first),end=span.at+span.count-1;
   const inputs={},parts=[],points=[];
   for(const [i,o] of selected.entries()){
+    requireValue(!o.layout&&!/[\r\n]/.test(o.text??''),'请先还原横竖版排版，并将文字改成单行再创建组件');
     requireValue(!o.locked&&!o.instance,'请先解锁图层');
     requireValue(spanOf(o).at===span.at&&spanOf(o).count===span.count&&first.follow===o.follow&&
       first.entrance===o.entrance,'请统一图层的时间范围、跟随镜头与入场时长');

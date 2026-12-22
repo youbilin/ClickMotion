@@ -6,6 +6,7 @@ import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
+import {setupAuthor} from './author-ui.js';
 import {setupMotions} from './motion-ui.js';
 import {definition} from './motion.js';
 import {setupModels} from './model-ui.js';
@@ -44,6 +45,9 @@ function picture(){
   if(video.readyState>=2 && video.videoWidth)return video;
 }
 let studio,scene,instanceId,selected,boxes,frame=0,saved=null,anim,drag;
+const marked=new Set();
+const canGroup=o=>!scene.series&&!o?.locked&&['circle','text'].includes(o?.kind);
+const groupIds=()=>canGroup(target())?objects().filter(o=>canGroup(o)&&(o.id===selected||marked.has(o.id))).map(o=>o.id):[];
 const objects=()=>visible(scene,instanceId);
 const preferred=()=>objects().find(o=>o.slot==='title'||o.kind==='model'||o.kind==='component')?.id;
 const allowed=(o,k)=>!o.locked&&(!o.instance||o.editable.includes(k));
@@ -76,6 +80,7 @@ function load(data,revision=null){
   if(studio && dirty() && !confirm('放弃未保存的修改？')) return;
   const next=openProject(data);
   stop();
+  marked.clear();
   studio=next;
   saved=revision;
   scene=next.getState().timeline;
@@ -109,6 +114,12 @@ function draw(){
   const scale=anim&&models.hasModels()?Math.min(1,Math.max(.5,canvas.clientWidth/canvas.width)):1;
   if(models.ready())boxes=paint(ctx,scene,frame,picture(),instanceId,false,scale);
   else{ctx.clearRect(0,0,canvas.width,canvas.height);boxes=[];}
+  if(!anim&&canGroup(target()))for(const b of boxes){
+    if(marked.has(b.id)){
+      ctx.lineWidth=2;ctx.strokeStyle='#83dfd5';
+      ctx.strokeRect(b.x-5,b.y-5,b.w+10,b.h+10);
+    }
+  }
   const box=boxes.find(b=>b.id===selected);
   if(box&&!anim&&target()?.kind!=='vector'){
     ctx.strokeStyle='#c9bcff';
@@ -140,15 +151,25 @@ function seek(f){
   frame=Math.max(0,Math.min(frames-1,Math.round(f)||0));
   draw();
 }
-function select(id){
+function select(id,extend=false){
   stop();
+  if(extend&&canGroup(target())&&canGroup(objects().find(o=>o.id===id))){
+    if(marked.has(id)){marked.delete(id);refresh();return;}
+    if(selected===id&&marked.size){
+      id=[...marked].at(-1);
+      marked.delete(id);
+    }else if(id!==selected)marked.add(selected);
+  }else marked.clear();
   selected=id;
   studio.focus(id);
   refresh();
 }
 function refresh(){
   const data=studio.getState(), history=studio.historyStatus();
-  if(scene?.revision!==data.revision)$('result').hidden=true;
+  if(scene?.revision!==data.revision){
+    $('result').hidden=true;
+    if(!data.timeline.sequence||data.timeline.sequence.focus!==selected)marked.clear();
+  }
   scene=data.timeline;
   frames=duration(scene);
   models.sync(scene);
@@ -166,11 +187,16 @@ function refresh(){
   $('name').value=scene.name;
   $('count').textContent=objects().length+Number(!!scene.clip);
   $('bg').value=scene.background;
+  for(const id of marked)if(!canGroup(objects().find(o=>o.id===id)))marked.delete(id);
+  const ids=groupIds();
+  if(!ids.length)marked.clear();
+  $('groupTools').hidden=!ids.length;
+  $('groupMotion').textContent='创建组件 · '+ids.length+' 层';
   $('layers').replaceChildren();
   $('rows').replaceChildren();
   for(const item of [...objects()].reverse()){
-    const pick=()=>{
-      select(item.id);
+    const pick=e=>{
+      select(item.id,e?.shiftKey);
       if(item.span&&!includesFrame(item.span,frame))seek(item.span.at);
     };
     const b=button((item.locked?'▣ ':'')+title(item),pick);
@@ -182,6 +208,7 @@ function refresh(){
     const row=document.createElement('div');
     const clip=document.createElement('div');
     row.className='track';
+    if(marked.has(item.id))b.className='marked';
     if(item.id===selected){b.className='selected';row.classList.add('active');}
     clip.className=item.kind==='model'?'clip modelTrack':item.kind==='component'?'clip motionTrack':'clip';
     const span=item.span||{at:0,count:frames};
@@ -223,6 +250,7 @@ function refresh(){
   const o=target();
   models.inspect(o);
   motions.inspect(scene,o);
+  $('editMotion').disabled=!!o?.locked;
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
   $('kind').textContent=o?(o.instance?title(o):o.kind==='component'?'动效组件':o.kind==='model'?'3D 模型':o.kind==='text'?'文字':'圆形'):'对象属性';
@@ -314,6 +342,7 @@ function addLayer(o,prepare){
       t.shots[0].objects.push(o);
       if(t.sequence)t.sequence.focus=o.id;
     });
+    marked.clear();
     selected=o.id;
   });
 }
@@ -368,7 +397,8 @@ canvas.onpointerdown=e=>{
   const layers=objects().filter(o=>!o.span||includesFrame(o.span,frame));
   const hit=boxes.findLast((b,i)=>layers[i].kind!=='vector' && (layers[i].kind==='circle'?
     Math.hypot(x-b.x-b.w/2,y-b.y-b.h/2)<=b.w/2:x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h));
-  select(hit?.id);
+  select(hit?.id,e.shiftKey);
+  if(e.shiftKey)return;
   if(!hit||!allowed(target(),'x')||!allowed(target(),'y'))return;
   canvas.setPointerCapture(e.pointerId);
   const o=target(),p=at(o,frame);
@@ -387,7 +417,7 @@ canvas.onpointercancel=()=>{drag=null;refresh();};
 window.onkeydown=e=>{
   if(document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
   if(e.ctrlKey||e.metaKey){
-    const action={s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
+    const action={s:'save',g:'groupMotion',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
   } else if(e.code==='Space'){e.preventDefault();$('play').click();}
   else if(e.key==='ArrowRight') seek(frame+1);
@@ -395,6 +425,16 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+setupAuthor({get:()=>({scene,frame,o:target(),ids:groupIds()}),stop,button,notice,
+  commit:(revision,id,transform)=>{
+    if(scene.revision!==revision)throw new Error('作品已变化，请重新打开编辑器');
+    studio.change(transform);
+    selected=id;
+    marked.clear();
+    refresh();
+    if(target()?.span&&!includesFrame(target().span,frame))seek(target().span.at);
+  }
+});
 const motions=setupMotions({get:()=>({scene,frame,o:target()}),add:addLayer,draw,stop,modify,button,seek});
 const models=setupModels({get:()=>({scene,frame,o:target()}),run,stop,edit,add:addLayer,draw,seek,notice,button});
 const player=sequencePlayer({draw,notice,playing:()=>!!anim});

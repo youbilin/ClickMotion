@@ -33,6 +33,14 @@ export function expose(d,p,k,label){
 }
 
 export const bound=v=>typeof v==='string'&&v.startsWith('$');
+export function pruneInputs(d,layers){
+  const used=new Set(d.parts.flatMap(p=>Object.values(p).flatMap(references)));
+  for(const [key,input] of Object.entries(d.inputs))if(!used.has('$'+key)){
+    requireValue(!layers.some(o=>Object.hasOwn(o.params,key)),'请先还原参数「'+input.label+'」的单独调整');
+    delete d.inputs[key];
+  }
+}
+
 export function references(v){
   return [...new Set((Array.isArray(v)?v.map(key=>key[1]):[v]).filter(bound))];
 }

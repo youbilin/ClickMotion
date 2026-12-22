@@ -28,6 +28,10 @@
     <button id="import">＋　导入 MP4</button>
     <hr><h3>图层顺序 <small id="count"></small></h3>
     <div id="layers"></div>
+    <div id="groupTools" hidden>
+      <button id="groupMotion">创建组件</button>
+      <small>按住 Shift 依次多选图层</small>
+    </div>
     <hr><button id="example">打开动效示例</button>
   </aside>
   <article>
@@ -51,6 +55,7 @@
       <input id="copy" aria-label="标题文字" maxlength="256">
       <div id="motionPanel" hidden>
         <div class="bar"><span id="motionName"></span><small id="motionVersion"></small></div>
+        <button id="editMotion">编辑内部图形…</button>
         <div id="motionParams"></div>
         <button id="shareMotion" hidden>将调整设为共享默认值…</button>
         <div class="tools"><button id="duplicateMotion">复制图层</button><button id="downloadMotion">导出定义</button></div>
@@ -89,6 +94,53 @@
   </div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="author" aria-label="编辑动效组件">
+  <div class="bar draftTop">
+    <strong>组件编辑</strong><input id="draftName" maxlength="32" aria-label="组件名称">
+    <button id="draftUndo" title="撤销 Ctrl+Z">↶</button><button id="draftRedo" title="重做 Ctrl+Y">↷</button>
+    <select id="draftScope" aria-label="应用范围"></select>
+    <button id="discardDraft">取消</button><button id="commitDraft" class="primary">应用</button>
+  </div>
+  <div class="draftLayout">
+    <div class="draftLayers">
+      <div class="bar"><h3>内部图形</h3><small id="partCount"></small></div>
+      <div class="tools" id="partTools">
+        <button data-add="text" title="添加文字">T</button><button data-add="rect" title="添加矩形">▢</button><button data-add="ellipse" title="添加椭圆">◯</button>
+      </div>
+      <div id="parts"></div>
+      <div class="tools"><button id="partUp" title="上移图形">↑</button><button id="partDown" title="下移图形">↓</button><button id="dropPart">删除</button></div>
+    </div>
+    <div class="draftStage">
+      <div class="bar"><small id="draftInfo"></small><select id="draftSample" aria-label="预览实例"></select></div>
+      <div class="drawing"><canvas id="partStage" aria-label="组件画框"></canvas></div>
+      <div class="bar"><button id="draftPlay" aria-label="播放或暂停内部动画">▶</button><input id="draftSeek" aria-label="组件内帧" type="range" min="0"><input id="draftFrame" aria-label="局部帧数" type="number" min="0"><small id="draftEnd"></small></div>
+    </div>
+    <div class="draftInspect">
+      <h3 id="partName"></h3>
+      <div id="partFields"></div>
+      <small id="bindHint">用 ＋ 将属性公开给每个实例</small>
+      <hr><h3>画框尺寸</h3>
+      <div class="pair"><label>宽<input id="draftWidth" type="number" min="8" max="2048"></label><label>高<input id="draftHeight" type="number" min="8" max="2048"></label></div>
+    </div>
+    <div class="curveBar">
+      <div class="bar">
+        <select id="curveField" aria-label="动画属性"></select>
+        <button id="togglePartKey"></button>
+        <button id="keyPrev" title="上一关键帧">◀</button>
+        <button id="keyNext" title="下一关键帧">▶</button>
+        <small id="curveHint"></small>
+      </div>
+      <canvas id="curve" aria-label="关键帧曲线"></canvas>
+    </div>
+    <div class="keyPanel">
+      <h3>关键帧</h3>
+      <label>位置<input id="keyTime" type="number" min="0"></label>
+      <label>到达方式<select id="keyEase"><option value="linear">线性</option><option value="smooth">缓入缓出</option><option value="out">缓出</option><option value="hold">保持</option></select></label>
+      <small id="keyHint"></small>
+    </div>
+  </div>
+  <div class="bar draftFoot"><span role="status" id="draftStatus"></span><small id="draftTip"></small></div>
+</dialog>
 <dialog id="motionGallery" aria-labelledby="motionTitle">
   <div class="bar"><strong id="motionTitle">动效组件</strong><button id="closeMotion">关闭</button></div>
   <div class="motionBody">

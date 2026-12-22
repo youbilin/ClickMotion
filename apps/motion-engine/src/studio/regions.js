@@ -98,13 +98,18 @@ export function cameraSummary(c,aspect){
   if(!path)return;
   const [w,h]=dimensions({aspect}),{region}=c.camera[aspect];
   const r=c.protect.regions[region-1];
-  let lost=0;
+  const fixed=framing(...c.protect.size,w,h,c.crop[aspect]);
+  const outside=(b,p)=>b.x*p.sw/grid<p.x-.01||b.y*p.sh/grid<p.y-.01||
+    (b.x+b.w)*p.sw/grid>p.x+w+.01||(b.y+b.h)*p.sh/grid>p.y+h+.01;
+  let lost=0,fixedLost=0,active=0;
   for(const [i,p] of path.entries()){
     const b=regionAt(r,c.from+i);
-    if(b&&(b.x*p.sw/grid<p.x-.01||b.y*p.sh/grid<p.y-.01||
-      (b.x+b.w)*p.sw/grid>p.x+w+.01||(b.y+b.h)*p.sh/grid>p.y+h+.01))lost++;
+    if(!b)continue;
+    active++;
+    if(outside(b,p))lost++;
+    if(outside(b,fixed))fixedLost++;
   }
-  return {region,lost,...motionStats(path,w,h)};
+  return {region,active,fixedLost,lost,...motionStats(path,w,h)};
 }
 
 export function areasAt(t,f){

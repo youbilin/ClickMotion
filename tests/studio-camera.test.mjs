@@ -29,6 +29,7 @@ test('A moving target that cannot fit one static crop remains in view across a t
   assert.equal(path.length,180);
   assert.ok(path.every(f=>f.x>=0&&f.y>=0&&f.x+720<=f.sw+.001&&f.y+1280<=f.sh+.001&&f.zoom<=1.3));
   const stats=cameraSummary(c,'portrait');
+  assert.ok(stats.fixedLost>90);assert.equal(stats.active,180);
   assert.equal(stats.lost,0);assert.equal(stats.zoomPct,130);
   assert.ok(stats.peakPx<22&&stats.accelPx<3);
   assert.deepEqual(inspectLayout({},t).intervals,[]);
@@ -66,6 +67,7 @@ test('The dead band rejects micro jitter. Untrusted spans do not pull earlier fr
   assert.ok(cameraPath(c,'portrait')[179].x>stopped[179].x);
   r.from=30;r.count=60;r.keys=[stamp(30,2600),stamp(89,4200)];
   const path=cameraPath(c,'portrait');
+  assert.equal(cameraSummary(c,'portrait').active,60);
   assert.deepEqual(path[0],path[20]);assert.deepEqual(path[79],path[130]);
   assert.equal(areasAt(t,80).length,0);
   c.from=100;c.count=30;

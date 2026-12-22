@@ -6,7 +6,7 @@ const panel=()=>$('cameraPanel');
 export function cameraEditor(redraw){
   const target=$('cameraTarget'),zoom=$('cameraZoom'),smooth=$('cameraSmooth');
   const screen=$('cameraFrame'),compare=$('cameraCompare'),stats=$('cameraStats'),resume=$('cameraResume');
-  const ctx=screen.getContext('2d');
+  const monitor=screen.getContext('2d');
   let camera,aspect,clip,original=false;
   const draft=()=>Object.keys(camera).length?camera:undefined;
   const reset=()=>{original=false;compare.setAttribute('aria-pressed',false);};
@@ -53,7 +53,7 @@ export function cameraEditor(redraw){
       !v?'选择跟随目标。横版和竖版可以使用不同的设置。':
       !s?'目标在剪口外，请调整生效范围。':
       held?'第 '+(clip.at+s.heldFrom)+' 帧起停住 · '+(resume.hidden?'轨迹突变，请修正关键帧。':'请先检查后续轨迹。'):
-      '出框 '+s.lost+' / '+clip.count+' 帧　峰值 '+s.peakPx+' px/帧　最大 '+s.zoomPct+'%';
+      '出框 '+s.fixedLost+' → '+s.lost+' 帧　峰值 '+s.peakPx+' px/帧　最大 '+s.zoomPct+'%';
   }
   target.onchange=()=>{
     if(+target.value)camera[aspect]={region:+target.value,zoom:+zoom.value,smooth:+smooth.value};
@@ -75,9 +75,9 @@ export function cameraEditor(redraw){
 
   function preview(ctx,video,i,size,scale){
     const c={...clip,camera:original?undefined:draft()};
-    const [ow,oh]=dimensions({aspect});
-    if(!original)c.crop={...c.crop,[aspect]:fitCrop({aspect},c)};
-    const {sw,sh,x,y,zoom,held}=frameView(c,aspect,i,size);
+    const [ow,oh]=dimensions({aspect}),path=cameraPath(c,aspect);
+    if(!original&&!path)c.crop={...c.crop,[aspect]:fitCrop({aspect},c)};
+    const {sw,sh,x,y,zoom,held}=path?.[i]??frameView(c,aspect,i,size);
     const {width:w,height:h}=ctx.canvas;
     const l=w*x/sw,r=w*(x+ow)/sw,top=h*y/sh,b=h*(y+oh)/sh;
     ctx.fillStyle='#0a0c17b8';
@@ -85,7 +85,6 @@ export function cameraEditor(redraw){
     ctx.fillRect(l,0,r-l,top);ctx.fillRect(l,b,r-l,h-b);
     ctx.strokeStyle='#ffffffdd';ctx.lineWidth=scale;
     ctx.strokeRect(l,top,r-l,b-top);
-    const path=cameraPath(c,aspect);
     if(path){
       // A fading trail of previous optical centres on the uncut source.
       ctx.save();ctx.lineWidth=2*scale;ctx.lineCap='round';
@@ -97,10 +96,10 @@ export function cameraEditor(redraw){
       }
       ctx.restore();
     }
-    screen.getContext('2d').drawImage(video,-x,-y,sw,sh);
+    monitor.drawImage(video,-x,-y,sw,sh);
     $('regionCrop').textContent=original?'原取景':pinned(c,aspect)?'已固定取景':
       path?(held?'已暂停':'跟随 '+camera[aspect].region)+' · '+Math.round(zoom*100)+'%':'建议取景 · 暗部会裁掉';
   }
-  function clear(){ctx.clearRect(0,0,screen.width,screen.height);clip=camera=null;}
+  function clear(){monitor.clearRect(0,0,screen.width,screen.height);clip=camera=null;}
   return {init,draft,sync,preview,reset,remove,clear};
 }

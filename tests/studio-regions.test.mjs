@@ -5,6 +5,7 @@ import {appendAsset} from '../apps/motion-engine/src/studio/sequence.js';
 import {regionAt,areasAt,pinned} from '../apps/motion-engine/src/studio/regions.js';
 import {layoutProposal,asFormat,placement} from '../apps/motion-engine/src/studio/layout.js';
 import {inspectLayout} from '../apps/motion-engine/src/studio/layout-check.js';
+import {readObjects} from '../apps/motion-engine/src/studio/proposals.js';
 import {reviewCut} from '../apps/motion-engine/src/studio/cut-edit.mjs';
 
 const ctx={save(){},restore(){},measureText(s){return {width:[...s].length*parseFloat(this.font.split(' ')[1])};}};
@@ -47,6 +48,10 @@ test('Source frame interpolation, crop suggestions, separate clip offsets and co
   assert.ok(inspectLayout(ctx,tall(next)).intervals.some(i=>i.id===d.id&&i.code==='crop'));
   assert.deepEqual(inspectLayout(ctx,next).intervals,[]);
   assert.deepEqual(Object.keys(wide(next).cuts),[b.id]);
+  const brief=readObjects(next).objects[0];
+  assert.equal(brief.layout.cutCount,1);
+  assert.equal(brief.layout.cuts,undefined);
+  assert.deepEqual(readObjects(next,{objectId:brief.id}).objects[0].layout,wide(next));
   const y=f=>placement(ctx,next,next.shots[0].objects[0],f).y;
   assert.equal(y(0),y(40));assert.ok(y(20)<y(19));assert.equal(y(20),y(39));
   assert.deepEqual(layoutProposal(ctx,next),next);

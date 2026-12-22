@@ -29,11 +29,12 @@ export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   return {...base,...(instance&&{instanceId,params:instance.params}),
     objects:all.slice(offset,offset+6).map(o=>{
       const d=o.kind==='component'&&definition(scene,o);
+      const layout=o.layout?.[aspectOf(scene)];
       const inputs=d&&objectId?Object.keys(d.inputs):[];
       const editable=exposed(o).filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k))&&
         (!d&&o.kind!=='model'||!animated(o,k)));
       return {id:o.id,kind:o.kind,slot:o.slot,instanceId:o.instance,locked:!!o.locked,
-        ...(o.layout&&{layout:o.layout[aspectOf(scene)]}),
+        ...(layout&&{layout:layout.cuts&&!objectId?{...layout,cuts:undefined,cutCount:Object.keys(layout.cuts).length}:layout}),
         ...(o.span&&{at:o.span.at,count:o.span.count}),
         ...(d&&{motion:d.id,version:d.version,...(objectId&&{
           inputs:Object.fromEntries(inputs.map(k=>{

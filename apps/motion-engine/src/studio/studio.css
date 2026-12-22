@@ -461,7 +461,8 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #regionDots button[aria-pressed=true],#regionDots button:hover{background:#66e4ff}
 #regionTime{padding:0;margin:0;display:block;cursor:ew-resize;accent-color:#66e4ff}
 #regionFrame{width:75px;text-align:right}
-.regionSide{border-left:1px solid var(--line);padding:14px 16px}
+.regionSide{border-left:1px solid var(--line);padding:14px 16px;overflow:auto;scrollbar-width:thin}
+.regionSide label{justify-content:space-between;margin:7px 0;white-space:nowrap;color:#bfc0cb}
 .regionSide .bar{padding:0;margin:0 0 9px}
 .regionSide h3{margin:0;display:flex;align-items:baseline;justify-content:space-between}
 .regionSide h3 small{font-weight:400}

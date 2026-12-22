@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+Select a picture on the timeline and choose **换镜与调整时长** to replace just that use of a source. Compare both versions, check time locks and save the change as one undo step. The [Round 6 guide](docs/ROUND-6.md) includes an editable film, two proposals and a frame comparison script.
+
 Try **新建多段剪辑** to cut multiple MP4s, drag independent audio clips and export landscape or portrait video. Run `node scripts/vlog-example.mjs --render` to generate an editable 30-second short film and both deliverables. The [Round 5 guide](docs/ROUND-5.md) includes exact source tracing, test commands and current limits.
 
 Try **十城片头** in Studio to generate ten editable versions, move one title and preview a shared palette update. The [Round 4 guide](docs/ROUND-4.md) covers code components, field-level proposals, local samples and paged media evidence.

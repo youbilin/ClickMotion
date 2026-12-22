@@ -1,3 +1,4 @@
+import {gapAt,validMarks} from './track-marks.js';
 import {planCamera,motionStats} from './camera.js';
 
 export const aspectOf=t=>t.sequence?.aspect??t.aspect??'landscape';
@@ -25,7 +26,7 @@ export function validateRegions(c,a){
   if(!shape(p,['size','regions'])||!validSize(p.size)||a.size&&a.size.some((n,i)=>n!==p.size[i])||
     !Array.isArray(p.regions)||!integer(p.regions.length,1,8))fail();
   for(const r of p.regions){
-    if(!shape(r,['kind','from','count','keys','stop'])||
+    if(!shape(r,['kind','from','count','keys','stop','auto','gaps'])||
       r.stop!==undefined&&!integer(r.stop,r.from,r.from+r.count-1)||typeof r.kind!=='string'||!Object.hasOwn(kinds,r.kind)||
       !integer(r.from,0,a.ref.frameCount-1)||!integer(r.count,1,a.ref.frameCount-r.from)||
       !Array.isArray(r.keys)||!integer(r.keys.length,1,32))fail();
@@ -35,6 +36,7 @@ export function validateRegions(c,a){
         !integer(k.x,0,grid-1)||!integer(k.y,0,grid-1)||!integer(k.w,1,grid-k.x)||!integer(k.h,1,grid-k.y))fail();
       last=k.frame;
     }
+    if(!validMarks(r))fail();
   }
   if(c.camera===undefined)return;
   if(!shape(c.camera,['portrait','landscape']))fail();
@@ -123,7 +125,8 @@ export function areasAt(t,f){
     if(!key)continue;
     const left=key.x*sw/grid-x,top=key.y*sh/grid-y;
     const box={left,top,right:left+key.w*sw/grid,bottom:top+key.h*sh/grid};
-    areas.push({id:c.id,region:i+1,kind:r.kind,box,...(held&&c.camera[aspect].region===i+1&&{held:true})});
+    const reason=gapAt(r,source)?.reason;
+    areas.push({id:c.id,region:i+1,kind:r.kind,box,...(reason&&{reason}),...(held&&c.camera[aspect].region===i+1&&{held:true})});
   }
   return areas;
 }

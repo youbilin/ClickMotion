@@ -1,5 +1,9 @@
 import {grid} from './regions.js';
 
+function stop(reason,message){
+  throw Object.assign(new Error(message),{reason});
+}
+
 // Follow a small, textured patch by translation. Always compare to the
 // original template so a string of tiny errors cannot redefine the subject.
 // This is deliberately independent of video decoding, UI and saved state.
@@ -21,7 +25,7 @@ export function makeTracker({width,height,data},key){
   const n=offsets.length;
   const contrast=Math.sqrt(square.reduce((s,v,i)=>s+v/n-(sum[i]/n)**2,0)/3);
   if(contrast<12)throw new Error('颜色过于均匀，请把轮廓或纹理一起框进来。');
-  let x=x0,y=y0,previous=data;
+  let x=x0,y=y0,previous=data,prior=key.frame,velocity;
   const radius=16,separation=Math.max(4,Math.min(12,Math.floor(Math.min(w,h)*.32)));
   return (image,frame)=>{
     if(image.width!==width||image.height!==height)throw new Error('画面尺寸变化，请重新标记。');
@@ -36,7 +40,7 @@ export function makeTracker({width,height,data},key){
       if(delta>180)changed++;
       totalSamples++;
     }
-    if(changed>totalSamples*.72)throw new Error('画面可能发生切换，请分镜头标记。');
+    if(changed>totalSamples*.72)stop('cut','画面可能发生切换，请分镜头标记。');
     for(let j=Math.max(0,y-radius);j<=Math.min(height-h,y+radius);j++){
       for(let i=Math.max(0,x-radius);i<=Math.min(width-w,x+radius);i++){
         const start=4*(j*width+i);
@@ -51,9 +55,16 @@ export function makeTracker({width,height,data},key){
       }
     }
     if(best>Math.min(32,contrast*.66)||Math.max(Math.abs(px-x),Math.abs(py-y))>=radius)
-      throw new Error('目标外观或速度变化较大，请手动校正。');
+      stop('lost','目标外观或速度变化较大，请手动校正。');
     if(scores.some(({i,j,score})=>score<=best*1.12+2&&Math.hypot(i-px,j-py)>=separation))
-      throw new Error('附近有相似区域，请手动校正。');
+      stop('similar','附近有相似区域，请手动校正。');
+    // A lookalike can replace the target exactly at a crossing. Even a
+    // perfect match should not reverse the inferred motion in one step.
+    const dt=frame-prior,dx=px-x,dy=py-y;
+    if(velocity&&Math.hypot(dx-velocity.x*dt,dy-velocity.y*dt)>Math.max(5,separation))
+      stop('similar','轨迹突然改变方向，请核对是否跟错目标。');
+    if(dt)velocity={x:dx/dt,y:dy/dt};
+    prior=frame;
     x=px;y=py;previous=pixels;
     const move=(start,delta,size,extent)=>Math.max(0,Math.min(grid-extent,start+Math.round(delta*grid/size)));
     return {...key,frame,x:move(key.x,x-x0,width,key.w),y:move(key.y,y-y0,height,key.h)};

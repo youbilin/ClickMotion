@@ -1,5 +1,6 @@
 import {proxySourceSlice} from '../../../../packages/cvcap/src/media-proxy.js';
 import {assetFor,duration,limit,pictures} from './sequence.js';
+import {trackSummary} from './track-marks.js';
 import {cameraPath,cameraSummary} from './regions.js';
 import {openProject} from './scene.js';
 
@@ -15,7 +16,8 @@ const describe=(t,c,detail)=>{
     const summary=cameraSummary(c,aspect);
     camera[aspect]=summary?(detail?summary:summary.region):null;
   }
-  return {clipId:c.id,...(c.camera&&{camera}),assetId:c.asset,occurrence:uses.findIndex(v=>v.id===c.id)+1,uses:uses.length,
+  const tracking=detail?trackSummary(c):[];
+  return {clipId:c.id,...(tracking.length&&{tracking}),...(c.camera&&{camera}),assetId:c.asset,occurrence:uses.findIndex(v=>v.id===c.id)+1,uses:uses.length,
     at:c.at,from:c.from,count:c.count,locked:!!c.locked,...(c.protect&&{regions:c.protect.regions.length})};
 };
 

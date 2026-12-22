@@ -142,6 +142,7 @@ select{background:#15161b;padding:7px;border-radius:6px;border:0;max-width:164px
 .report{display:flex;flex-direction:column;padding:10px 0 0 20px;border-left:1px solid var(--line)}
 #changes{max-height:360px;overflow:auto;scrollbar-width:thin;flex:1}
 #changes button{width:100%;display:flex;align-items:center;text-align:left;justify-content:space-between;gap:8px;padding:9px 6px}
+#changes button{flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere}
 #changes span{display:flex;align-items:center;gap:6px;color:#c9cbd5;min-width:0;overflow:hidden}
 #changes .conflict,#status.problem{color:#ffad8c}
 #status{overflow-wrap:anywhere}

@@ -111,11 +111,11 @@ test('Legacy definitions can be edited, previewed and published without losing a
   await click('#addMotion');await click('[data-motion=liner]');await click('#placeMotion');
   await fill('#motion-title','Only here');await click('#duplicateMotion');
   await click('#editMotion');await click('[data-part=p14]');
-  assert.equal(await p.inputValue('#part-text'),'Phase');
-  await p.selectOption('#draftSample',{index:2});
+  assert.equal(await p.inputValue('#draftSample'),await p.locator('#draftSample option').nth(2).getAttribute('value'));
   assert.equal(await p.inputValue('#part-text'),'Only here');
   assert.ok(await p.isDisabled('#part-text'));
   await p.selectOption('#draftSample',{index:0});
+  assert.equal(await p.inputValue('#part-text'),'Phase');
   await fill('#part-text','Other');
   await p.selectOption('#draftScope','shared');
   await click('#commitDraft');
@@ -140,6 +140,11 @@ test('Legacy definitions can be edited, previewed and published without losing a
   assert.equal(timeline.motions[0].inputs.title.default,'Other');
   assert.equal(timeline.shots[0].objects[1].motion,'liner');
   assert.ok(timeline.shots[0].objects[1].locked);
+  await click('#propose');
+  await p.fill('#request',JSON.stringify({projectId:timeline.id,baseRevision:timeline.revision,
+    changes:[{objectId:timeline.shots[0].objects[0].id,patch:{$accent:'#11aaaa'}}]}));
+  await click('#inspect');
+  assert.match(await p.innerText('#changes'),/12 处/);
 });
 
 test('Grouping the Orbit sample preserves painted frames independently of navigation order',async t=>{

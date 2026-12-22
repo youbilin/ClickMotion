@@ -33,8 +33,18 @@ export function expose(d,p,k,label){
 }
 
 export const bound=v=>typeof v==='string'&&v.startsWith('$');
+// Count linked properties, including those on other pages. Multiple knots
+// of one property still represent just one place the value controls.
+export function bindingCounts(d){
+  const count=new Map();
+  for(const p of d.parts)for(const v of Object.values(p)){
+    for(const name of references(v))count.set(name,(count.get(name)??0)+1);
+  }
+  return count;
+}
+
 export function pruneInputs(d,layers){
-  const used=new Set(d.parts.flatMap(p=>Object.values(p).flatMap(references)));
+  const used=bindingCounts(d);
   for(const [key,input] of Object.entries(d.inputs))if(!used.has('$'+key)){
     requireValue(!layers.some(o=>Object.hasOwn(o.params,key)),'请先还原参数「'+input.label+'」的单独调整');
     delete d.inputs[key];

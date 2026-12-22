@@ -1,5 +1,5 @@
 import {definition,instances,defineMotion,drawMotion,partFields,partDefault,sampleField,sampleMotion} from './motion.js';
-import {identifyParts,extractMotion,publishDraft,expose,bound,pruneInputs,references,setPartField,toggleKey,moveKey} from './motion-author.js';
+import {identifyParts,extractMotion,publishDraft,expose,bound,pruneInputs,references,bindingCounts,setPartField,toggleKey,moveKey} from './motion-author.js';
 
 const $=id=>document.getElementById(id);
 const labels={x:'水平 X',y:'垂直 Y',scale:'缩放',angle:'旋转 °',opacity:'透明度',size:'字号',width:'宽度',height:'高度',stroke:'描边',radius:'圆角',text:'内容',color:'颜色'};
@@ -41,7 +41,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
   const sample=()=>siblings.find(o=>o.id===$('draftSample').value)??base;
   const at=(p,k,f=frame)=>sampleField(d,sample(),raw(p,k),f);
   const warn=(message='')=>{
-    $('draftStatus').textContent=message||($('draftSample').value?'正在预览实例，修改会写入定义':'编辑共享默认值，保留实例的单独调整');
+    $('draftStatus').textContent=message||($('draftSample').value?'已覆盖的值请在工作台调整，切换到「预览默认值」可改定义':'编辑组件默认值，保留实例的单独调整');
     $('draftStatus').className=message?'problem':'';
     $('draftStatus').title=message;
   };
@@ -105,6 +105,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
     $('draftSample').replaceChildren(new Option('预览默认值',''),...siblings.map((o,i)=>
       new Option((o.label||'实例 '+(i+1))+' · '+Object.keys(o.params).length+' 项覆盖',o.id)));
     $('draftSample').hidden=grouping;
+    $('draftSample').value=Object.keys(layer.params).length?layer.id:'';
     dialog.showModal();
     refresh();
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
@@ -177,7 +178,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
     $('draftWidth').value=d.width;
     $('draftHeight').value=d.height;
     $('draftInfo').textContent=d.width+' × '+d.height+'　30 fps';
-    last=Math.max(layer.span.count-1,...d.parts.flatMap(v=>Object.values(v).filter(Array.isArray).map(a=>a.at(-1)[0])));
+    last=Math.max(($('draftSample').value?sample():layer).span.count-1,...d.parts.flatMap(v=>Object.values(v).filter(Array.isArray).map(a=>a.at(-1)[0])));
     frame=clamp(frame,0,last);
     $('draftSeek').max=$('draftFrame').max=$('keyTime').max=last;
     $('draftEnd').textContent='/ '+last;
@@ -201,7 +202,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
     const keys=Object.keys(labels).filter(k=>Array.isArray(types[k]));
     if(!keys.includes(axis))axis='x';
     $('curveField').replaceChildren(...keys.map(k=>new Option(labels[k]+(Array.isArray(p[k])?'  ◆':''),k)));
-    const uses=d.parts.flatMap(v=>Object.values(v).flatMap(references));
+    const uses=bindingCounts(d);
     const rows=[];
     for(const k of ['text','color',...keys]){
       if(!types[k])continue;
@@ -215,6 +216,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
       if(input.type==='number'){
         [input.min,input.max]=types[k];input.step='any';
       }else if(k==='text')input.maxLength=64;
+      input.onfocus=pause;
       input.onchange=()=>change(target=>{
         const value=input.type==='number'?input.valueAsNumber:input.value;
         if(bound(v))d.inputs[v.slice(1)].default=value;
@@ -237,7 +239,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
       if(names.length){
         const hint=document.createElement('small');
         hint.textContent=names.map(name=>{
-          const n=uses.filter(t=>t===name).length;
+          const n=uses.get(name);
           return name+(n>1?' · 共用 '+n+' 处':'');
         }).join(' / ')+(names.some(t=>Object.hasOwn(sample().params,t.slice(1)))?' · 已覆盖':'');
         hint.title=hint.textContent;
@@ -250,19 +252,21 @@ export function setupAuthor({get,commit,button,stop,notice}){
   }
 
   function drawStage(){
-    if(stage.width!==d.width||stage.height!==d.height){
-      stage.width=d.width;stage.height=d.height;
-    }
     stage.style.setProperty('--ratio',d.width/d.height);
+    const scale=Math.min(2048/Math.max(d.width,d.height),Math.max(1,2*stage.clientWidth/d.width));
+    const width=Math.round(d.width*scale),height=Math.round(d.height*scale);
+    if(stage.width!==width||stage.height!==height){
+      stage.width=width;stage.height=height;
+    }
     const ctx=stage.getContext('2d'),x=d.width/2,y=d.height/2;
-    ctx.clearRect(0,0,d.width,d.height);
-    ctx.save();
+    ctx.clearRect(0,0,width,height);
+    ctx.save();ctx.scale(width/d.width,height/d.height);
     drawMotion(ctx,d,{...sample(),size:100,span:{at:0}},frame,x,y);
     ctx.restore();
     if(anim)return;
     const p=part(),[cx,cy,a,w,h]=bounds(sampleMotion(d,{params:sample().params,span:{at:0}},frame)[d.parts.indexOf(p)]);
     const u=d.width/Math.max(1,stage.clientWidth);
-    ctx.save();ctx.translate(x,y);
+    ctx.save();ctx.scale(width/d.width,height/d.height);ctx.translate(x,y);
     ctx.strokeStyle='#83dfd5';ctx.lineWidth=1.5*u;
     if((Array.isArray(p.x)||Array.isArray(p.y))&&!drag){
       ctx.beginPath();ctx.setLineDash([3*u,4*u]);
@@ -332,6 +336,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
     drawStage();drawChart();
   }
   function seek(f){pause();frame=clamp(Math.round(f)||0,0,last);draw();}
+  $('draftFrame').onfocus=pause;
   $('draftSeek').oninput=$('draftFrame').onchange=e=>seek(+e.target.value);
   $('draftPlay').onclick=()=>{
     if(anim){seek(frame);return;}

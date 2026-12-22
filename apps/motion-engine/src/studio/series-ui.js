@@ -1,4 +1,5 @@
 import {definition} from './motion.js';
+import {bindingCounts} from './motion-author.js';
 import {member,setParameters} from './components.js';
 import {cityProject} from './city.js';
 import {dimensions,includesFrame} from './sequence.js';
@@ -95,12 +96,15 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
       const current=get().id;
       view={preview,objectId:diff[0]?.id??conflicts[0]?.id,id:entries.some(item=>of(item)===current)?current:(entries.length&&of(entries[0]))||current};
       original=false;
+      const usage=new Map();
       $('changes').replaceChildren(...entries.map(item=>{
         const {from,to,field,id,reason}=item;
         const o=lookup.get(id),d=o?.kind==='component'&&definition(scene,o);
         const label=city(member(scene,of(item)))||o?.label||d?.name||'图层';
         const name=field.startsWith('$')&&d?.inputs[field.slice(1)]?.label;
-        const row=button(label+' · '+(name||names[field]||field),()=>{
+        if(name&&!usage.has(d))usage.set(d,bindingCounts(d));
+        const count=name&&usage.get(d).get(field);
+        const row=button(label+' · '+(name||names[field]||field)+(count>1?'（'+count+' 处）':''),()=>{
           view.id=of(item)||current;
           view.objectId=id;
           original=false;

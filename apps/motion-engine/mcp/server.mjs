@@ -218,7 +218,7 @@ export const TOOLS = Object.freeze([
         action: { type: 'string', enum: ['studio-read','studio-propose','state','select','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
         videoSha256: { type:'string' },
         instanceId:{type:'string'},objectId:{type:'string'},offset:{type:'integer',minimum:0},
-        view:{enum:['objects','clips'],description:'Read clip instances in edit order or layer fields.'},
+        view:{enum:['objects','clips','parts'],description:'Read clips, layer fields or component parts for objectId. Patch public $ bindings only. uses counts bound properties across this instance.'},
         clipId:{type:'string'},
         proposal:{type:'object',description:'Echo projectId and baseRevision. For one picture use cut {clipId,assetId,from,count} in 30 fps window frames. For fields echo component and version with changes [{instanceId or objectId, patch}].'},
         audioStream:{oneOf:[{type:'integer',minimum:0},{const:'mute'}],description:'Absolute audio stream index or mute. For select supply videoSha256 and baseRevision.'},

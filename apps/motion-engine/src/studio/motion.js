@@ -21,6 +21,8 @@ const shapes={
   rect:{...box,radius:[0,1024]},ellipse:box,
   text:{text:'text',size:[4,720],width:[1,4096]}
 };
+export function partFields(kind){return {...common,...shapes[kind]};}
+export const partDefault=k=>k==='scale'||k==='opacity'?1:0;
 const ease={linear:u=>u,smooth:u=>u*u*(3-2*u),out:u=>1-(1-u)**3,hold:()=>0};
 
 export function defineMotion(d){
@@ -36,7 +38,7 @@ export function defineMotion(d){
     assert(accepts(p,p.default),'参数默认值 '+name);
   }
   assert(Array.isArray(d.parts)&&d.parts.length>0&&d.parts.length<=96,'请保留 1–96 个图形');
-  const used=new Set();
+  const used=new Set(),ids=new Set();
   function scalar(v,type,k){
     if(typeof v==='string'&&v.startsWith('$')){
       const name=v.slice(1),p=d.inputs[name];
@@ -47,12 +49,17 @@ export function defineMotion(d){
   }
   for(const part of d.parts){
     assert(record(part)&&typeof part.kind==='string'&&Object.hasOwn(shapes,part.kind),'仅支持 rect、ellipse 和 text');
-    const types={...common,...shapes[part.kind]};
-    fields(part,['kind',...Object.keys(types)]);
+    const types=partFields(part.kind);
+    fields(part,['kind','id',...(part.kind==='text'?['shadow']:[]),...Object.keys(types)]);
+    if(Object.hasOwn(part,'id')){
+      assert(key(part.id)&&!ids.has(part.id),'图形标识无效或重复');
+      ids.add(part.id);
+    }
+    if(Object.hasOwn(part,'shadow'))assert(typeof part.shadow==='boolean','文字阴影无效');
     for(const k of ['color','width',...(part.kind==='text'?['text','size']:['height'])])
       assert(Object.hasOwn(part,k),'缺少 '+k);
     for(const [k,v] of Object.entries(part)){
-      if(k==='kind')continue;
+      if(['kind','id','shadow'].includes(k))continue;
       if(!Array.isArray(v)){scalar(v,types[k],k);continue;}
       assert(Array.isArray(types[k])&&v.length>=2&&v.length<=32,'仅数值属性支持 2–32 个关键帧');
       let last=-1;
@@ -133,18 +140,25 @@ export function setInput(scene,o,k,v){
 }
 
 // Key times are local to the instance. The destination key selects easing.
+export function sampleField(d,o,v,f){
+  const resolve=v=>typeof v==='string'&&v.startsWith('$')?valueOf(d,o,v.slice(1)):v;
+  if(!Array.isArray(v))return resolve(v);
+  const i=v.findIndex(k=>k[0]>f);
+  if(i<=0)return resolve(v[i===0?0:v.length-1][1]);
+  const [a,start]=v[i-1],[b,end,curve='linear']=v[i];
+  const u=ease[curve]((f-a)/(b-a));
+  return resolve(start)+(resolve(end)-resolve(start))*u;
+}
+
 export function sampleMotion(d,o,frame){
   const f=frame-o.span.at;
-  const resolve=v=>typeof v==='string'&&v.startsWith('$')?valueOf(d,o,v.slice(1)):v;
-  function sample(v){
-    if(!Array.isArray(v))return resolve(v);
-    const i=v.findIndex(k=>k[0]>f);
-    if(i<=0)return resolve(v[i===0?0:v.length-1][1]);
-    const [a,start]=v[i-1],[b,end,curve='linear']=v[i];
-    const u=ease[curve]((f-a)/(b-a));
-    return resolve(start)+(resolve(end)-resolve(start))*u;
-  }
-  return d.parts.map(p=>Object.fromEntries(Object.entries(p).map(([k,v])=>[k,sample(v)])));
+  return d.parts.map(p=>Object.fromEntries(Object.entries(p).map(([k,v])=>[k,sampleField(d,o,v,f)])));
+}
+
+export function textShadow(ctx){
+  ctx.shadowColor='#00152999';
+  ctx.shadowBlur=10;
+  ctx.shadowOffsetY=2;
 }
 
 export function drawMotion(ctx,d,o,frame,x,y){
@@ -166,6 +180,7 @@ export function drawMotion(ctx,d,o,frame,x,y){
       ctx.font='bold '+p.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
       ctx.textAlign='center';
       ctx.textBaseline='middle';
+      if(p.shadow)textShadow(ctx);
       ctx.fillText(p.text,0,0,p.width);
     }else{
       ctx.beginPath();

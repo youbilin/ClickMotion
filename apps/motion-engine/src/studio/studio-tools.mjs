@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {openProject} from './scene.js';
 import {readObjects,reviewChanges} from './proposals.js';
+import {readParts} from './part-brief.mjs';
 import {readCuts,reviewCut} from './cut-edit.mjs';
 
 // The MCP host selects one saved project. Tool arguments cannot grant access.
@@ -15,7 +16,7 @@ export function studioTool(args,allowed){
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
     if(args.action==='studio-read'){
-      const read=args.view==='clips'?readCuts:readObjects;
+      const read=args.view==='clips'?readCuts:args.view==='parts'?readParts:readObjects;
       return {ok:true,...read(studio.getState().timeline,args)};
     }
     if(args.action!=='studio-propose')throw new Error();

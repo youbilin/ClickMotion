@@ -4,7 +4,7 @@ import {validateSeries, visible} from './components.js';
 
 import {validateSequence,duration,dimensions,pictures,includesFrame,framing,projectPoint} from './sequence.js';
 
-import {validateMotions,definition,drawMotion} from './motion.js';
+import {validateMotions,definition,drawMotion,textShadow} from './motion.js';
 import {modelLayers,validateModel,viewAt} from './model.js';
 
 let stage;
@@ -165,11 +165,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
       ctx.font='bold '+o.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
       w=ctx.measureText(o.text).width || 12;
       h=o.size*1.2;
-      if(scene.sequence){
-        ctx.shadowColor='#00152999';
-        ctx.shadowBlur=10;
-        ctx.shadowOffsetY=2;
-      }
+      if(scene.sequence)textShadow(ctx);
       ctx.fillText(o.text,x,y);
     } else {
       ctx.beginPath();

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { launchBrowser } from '../render/browser.mjs';
 import { startStageHost } from '../render/stage-host.mjs';
+import { verifyClip } from './footage.mjs';
 import { frames, fps, validateScene } from './scene.js';
 
 export async function exportMovie(scene, output) {
@@ -13,17 +14,35 @@ export async function exportMovie(scene, output) {
   const movie=path.join(tmp,'movie.mp4');
   let host, browser;
   try {
+    const {clip}=scene;
+    const mix=[];
+    if(clip){
+      const media=await verifyClip(path.dirname(output),clip);
+      await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-i',media,'-map','0:v:0',
+        '-vf',"scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease",
+        '-frames:v',String(clip.nbFrames),'-fps_mode','passthrough','-start_number','0',path.join(tmp,'clip-%d.png')],{windowsHide:true});
+      if(clip.hasAudio){
+        const delay=clip.atFrame*48000/fps;
+        mix.push('-i',media,'-filter_complex',`[1:a:0]aresample=48000,atrim=end_sample=${clip.nbFrames*48000/fps},`+
+          `adelay=${delay}S:all=1,apad,atrim=end_sample=${frames*48000/fps}[sound]`,
+          '-map','0:v:0','-map','[sound]','-c:a','aac');
+      }
+    }
     host=await startStageHost();
     browser=await launchBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
     for(let f=0;f<frames;f++){
-      const png=await page.evaluate(([s,i])=>window.renderFrame(s,i),[scene,f]);
+      let picture=null;
+      if(clip && f>=clip.atFrame && f<clip.atFrame+clip.nbFrames)
+        picture=fs.readFileSync(path.join(tmp,'clip-'+(f-clip.atFrame)+'.png'),'base64');
+      const png=await page.evaluate(([s,i,p])=>window.renderFrame(s,i,p),[scene,f,picture]);
       fs.writeFileSync(path.join(tmp,f+'.png'),Buffer.from(png,'base64'));
     }
     await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-framerate',String(fps),
-      '-i',path.join(tmp,'%d.png'),'-c:v','libx264','-crf','16','-pix_fmt','yuv420p',
+      '-i',path.join(tmp,'%d.png'),...mix,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p',
       '-movflags','+faststart',movie],{windowsHide:true});
+    if(clip)await verifyClip(path.dirname(output),clip);
     fs.linkSync(movie,output);
     return output;
   } finally {

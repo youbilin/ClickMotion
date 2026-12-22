@@ -88,7 +88,7 @@ test('Local Studio works from a blank canvas with no remote requests and persist
     await page.mouse.move(box.x+box.width*.25,box.y+box.height*.2);
     await page.mouse.up();
     assert.ok(Math.abs(Number(await page.inputValue('#x'))-320)<=1);
-    await click('circle');await fill('x',1040);await click('key');
+    await click('circle');await fill('layerName','光点');await fill('x',1040);await click('key');
     await fill('frame',150);await fill('x',240);await fill('frame',90);
     assert.equal(await page.inputValue('#x'),'560');
     await click('undo');assert.equal(await page.inputValue('#x'),'1040');await click('redo');
@@ -96,6 +96,7 @@ test('Local Studio works from a blank canvas with no remote requests and persist
     await page.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
     await page.reload();await click('open');await page.locator('#files button').first().click();
     await page.locator('#layers button').last().click();
+    assert.equal(await page.locator('#layers button').first().textContent(),'光点');
     assert.equal(await page.inputValue('#copy'),'Studio');
     await fill('copy','Studio II');
     if(process.env.STUDIO_RESULTS){

@@ -49,6 +49,17 @@ export function createStudioController(initialTimeline, { saved, validate = () =
     next.revision = state.revision + 1;
     validate(next);
     undoStack.push(snapshot());
+    // Structural edits can also change object properties. Keep the same
+    // per-field conflict checks when a component updates in a transaction.
+    if(next.schema==='clickmotion.project/1'){
+      const prior=new Map(state.timeline.shots[0].objects.map(o=>[o.id,o]));
+      for(const o of next.shots[0].objects){
+        const old=prior.get(o.id);
+        for(const k of new Set([...Object.keys(old||{}),...Object.keys(o)])){
+          if(JSON.stringify(old?.[k])!==JSON.stringify(o[k]))fieldAudit.set(`main:${o.id}:${k}`,next.revision);
+        }
+      }
+    }
     if (undoStack.length > limit) undoStack.shift();
     redoStack.length = 0;
     state = { revision:next.revision, timeline:next };
@@ -184,6 +195,7 @@ export function createStudioController(initialTimeline, { saved, validate = () =
   }
 
   return {
+    historyStatus: () => ({canUndo:!!undoStack.length,canRedo:!!redoStack.length}),
     serialize: () => structuredClone({ ...pack(snapshot()), undo:undoStack.map(pack), redo:redoStack.map(pack) }),
     change,
     getState: () => ({ revision: state.revision, timeline: structuredClone(state.timeline) }),

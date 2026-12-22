@@ -7,9 +7,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sendFile } from '../render/stage-host.mjs';
 import { updateJson } from '../project-store.mjs';
 import { openProject } from './scene.js';
+import { probeMedia } from '../media/inspect-media.mjs';
+import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { exportMovie } from './export.mjs';
 
-const assets = ['index.html','studio.css','studio.js','scene.js','studio-controller.mjs'];
+const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -46,6 +48,8 @@ export async function startStudio(dir) {
           return json(entries.sort((a,b)=>b.modified-a.modified));
         }
       }
+      if(req.method==='POST'&&req.headers.origin===origin&&name==='import'&&req.headers['content-type']==='video/mp4')
+        return json(await importMovie(req,file));
       if(req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')
         return res.writeHead(403).end();
       const chunks=[];
@@ -55,8 +59,15 @@ export async function startStudio(dir) {
         chunks.push(chunk);
       }
       const {data,expected}=JSON.parse(Buffer.concat(chunks));
+      if(name==='source' && outputFile.test(data?.source)){
+        const {inventory,videoEndMs}=await probeMedia(file(data.source));
+        return json({source:data.source,inventory,videoEndMs});
+      }
+      if(name==='prepare')return json(await prepareClip(data,file));
       const doc=openProject(data).serialize();
       const t=doc.timeline;
+      if(t.clip && name!=='export')await verifyClip(root,t.clip);
+      if(name==='verify')return json({ok:true});
       if(name==='save'){
         const key=t.id+'.motion.json';
         updateJson(file(key),current=>{

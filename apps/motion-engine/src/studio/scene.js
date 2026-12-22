@@ -20,15 +20,24 @@ export function project(example = false) {
 
 export function validateScene(t) {
   const check = (ok, msg) => { if (!ok) throw new Error('工程数据无效 · '+msg); };
-  const color = v => /^#[0-9a-f]{6}$/i.test(v);
+  const color = v => typeof v==='string' && /^#[0-9a-f]{6}$/i.test(v);
   const pos = o => [o.x,o.y].every(v => Number.isFinite(v) && Math.abs(v)<=4096);
   check(t.schema==='clickmotion.project/1' && /^[\da-f-]{36}$/.test(t.id) &&
     Number.isSafeInteger(t.revision) && t.revision>0 && typeof t.name==='string' &&
     t.name.trim() && t.name.length<=80 && color(t.background),'作品');
+  if(t.clip!=null){
+    const c=t.clip;
+    check([c.source,c.media].every(k=>typeof k==='string'&&/^[0-9a-f-]{36}\.mp4$/.test(k)) &&
+      [c.digest,c.videoSha256].every(v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)) &&
+      [c.atFrame,c.nbFrames,c.startMs,c.endMs,c.videoStream].every(n=>Number.isSafeInteger(n)&&n>=0) &&
+      c.endMs>c.startMs && c.nbFrames>0 && c.atFrame+c.nbFrames<=frames &&
+      typeof c.hasAudio==='boolean' && (c.hasAudio?Number.isSafeInteger(c.audioStream):c.audioStream==='mute'),'视频');
+  }
   const objects=t.shots[0].objects;
   check(t.shots.length===1 && t.shots[0].id==='main' && Array.isArray(objects) &&
     objects.length<=100 && new Set(objects.map(o=>o.id)).size===objects.length,'图层');
   for(const o of objects) {
+    check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
     check(/^[\da-f-]{36}$/.test(o.id) && pos(o) && color(o.color) &&
       Number.isFinite(o.size) && o.size>=4 && o.size<=720,'位置或尺寸');
     check(o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
@@ -59,8 +68,9 @@ export function paint(ctx, scene, frame, image) {
   ctx.fillStyle=scene.background;
   ctx.fillRect(0,0,width,height);
   if(image) {
-    const scale=Math.min(width/image.width,height/image.height);
-    const w=image.width*scale,h=image.height*scale;
+    const iw=image.videoWidth||image.width, ih=image.videoHeight||image.height;
+    const scale=Math.min(width/iw,height/ih);
+    const w=iw*scale,h=ih*scale;
     ctx.drawImage(image,(width-w)/2,(height-h)/2,w,h);
   }
   return scene.shots[0].objects.map(o=>{

@@ -3,8 +3,14 @@
 import {paint} from './scene.js';
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
-window.renderFrame = async (scene,f) => {
-  paint(ctx,scene,f);
+window.renderFrame = async (scene,f,png) => {
+  let image;
+  if(png){
+    image=new Image();
+    image.src='data:image/png;base64,'+png;
+    await image.decode();
+  }
+  paint(ctx,scene,f,image);
   return canvas.toDataURL().split(',')[1];
 };
 </script>

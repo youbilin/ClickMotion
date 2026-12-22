@@ -45,6 +45,12 @@ test('VFR inventory and time lookup stay inside the inspection grant without sen
   assert.equal((await inspect('locate',999)).frame.frameIndex,29);
   assert.equal((await inspect('locate',1000)).frame.frameIndex,30);
   assert.equal((await inspect('locate',1900)).frame,null);
+  for(const timeMs of [999,1000]){
+    const detail=await inspectMedia({assetPath,action:'detail',timeMs,outDir:dir,
+      authScope:{allowed:true,allowImages:true},clientCapabilities:{vision:true}});
+    const pixel=ff(['-i',detail.framePath,'-vf','crop=2:2:92:176','-pix_fmt','rgb24','-f','rawvideo','-']);
+    assert.equal(pixel[0]>200,timeMs===1000);
+  }
 });
 
 test('Choose exactly one of two real signals or mute across cut, original and focus with reopen',async t=>{

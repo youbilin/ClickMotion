@@ -249,16 +249,18 @@ export function overviewCandidates(changes, limit) {
   return [...starts, ...spread(rest, limit - starts.length)].sort((a, b) => a.timeMs - b.timeMs);
 }
 
-function extractFrameAtMs({ assetPath, meta, timeMs, outDir, ffmpegBin = 'ffmpeg' }) {
+function extractFrameAtMs({ assetPath, meta, timeMs, outDir, ffmpegBin = 'ffmpeg', ffprobeBin }) {
   // Never substitute another time or a prior file for an audio-only tail.
   const endMs = Math.min(meta.videoEndMs, meta.durationMs);
   if (!Number.isFinite(timeMs) || timeMs < 0 || timeMs > endMs ||
       (timeMs === endMs && endMs < meta.durationMs)) return { ok: false };
-  const lastFrameMs = Math.max(0, endMs - Math.ceil(1000 / Math.max(1, meta.fps)));
-  const clampedMs = Math.min(lastFrameMs, Math.round(timeMs));
+  const sample=locate(meta,Math.min(endMs-1,Math.floor(timeMs)),ffprobeBin);
+  if(!sample)return {ok:false};
+  // -ss at the requested instant could skip the frame covering it.
+  const clampedMs=Math.max(0,Math.floor(sample.startMs*1000)/1000);
   const png = execFileSync(ffmpegBin, [
-    '-v', 'error', '-ss', (clampedMs / 1000).toFixed(3), '-i', assetPath,
-    '-map', '0:v:0', '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+    '-v', 'error', '-ss', (clampedMs / 1000).toFixed(6), '-i', assetPath,
+    '-map', '0:'+sample.streamIndex, '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
   ], { maxBuffer: 128 * 1024 * 1024 });
   if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) return { ok: false };
   const dir = join(outDir, meta.digest);
@@ -336,7 +338,7 @@ export async function inspectMedia({
         : [{ timeMs: Math.round(meta.videoEndMs / 2), observationId: null }];
       for (const cand of candidateTimes) {
         const extracted = extractFrameAtMs({
-          assetPath,
+          assetPath,ffprobeBin,
           meta,
           timeMs: cand.timeMs,
           outDir,
@@ -407,7 +409,7 @@ export async function inspectMedia({
       throw new Error('detail action requires outDir for frame extraction');
     }
     const extracted = extractFrameAtMs({
-      assetPath,
+      assetPath,ffprobeBin,
       meta,
       timeMs,
       outDir,

@@ -1,12 +1,40 @@
 import { openProject, layer, at, move, paint, project, frames, fps, width, height } from './scene.js';
 
+import { setupMedia } from './media-ui.js';
+
 const $=id=>document.getElementById(id);
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const dialog=document.querySelector('dialog');
+const video=document.createElement('video');
+let videoKey;
+video.preload='auto';
+video.onseeked=()=>{if(!anim)draw();};
+video.onloadeddata=()=>draw();
+video.onerror=()=>notice('片段读取失败，请重新导入');
+function picture(){
+  const c=scene.clip;
+  if(c?.media!==videoKey){
+    video.pause();
+    videoKey=c?.media;
+    if(videoKey)video.src=videoKey;
+  }
+  if(!c||frame<c.atFrame||frame>=c.atFrame+c.nbFrames){video.pause();return;}
+  const seconds=(frame-c.atFrame+.25)/fps;
+  if(!anim){
+    video.pause();
+    if(Math.abs(video.currentTime-seconds)>.001)video.currentTime=seconds;
+  }else if(video.paused && (!video.ended || seconds<video.duration-.08)){
+    video.currentTime=seconds;
+    video.play().catch(e=>{if(e.name!=='AbortError')notice('请点击播放以允许声音');});
+  }else if(Math.abs(video.currentTime-seconds)>.12){
+    video.currentTime=seconds;
+  }
+  if(video.readyState>=2 && video.videoWidth)return video;
+}
 let studio,scene,selected,boxes,frame=0,saved=null,anim,drag;
 const objects=()=>scene.shots[0].objects;
 const target=()=>objects().find(o=>o.id===selected);
-const title=o=>o.kind==='text'?o.text||'空文字':'圆形';
+const title=o=>o.label||(o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
 const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1);
 const notice=m=>$('notice').textContent=m;
 const button=(text,fn)=>{
@@ -23,6 +51,7 @@ async function api(name,body) {
 }
 const run=fn=>async()=>{try{await fn();}catch(e){notice(e.message);refresh();}};
 function stop(){
+  video.pause();
   cancelAnimationFrame(anim);
   anim=null;
   $('play').textContent='▶';
@@ -48,7 +77,7 @@ function update(fn){
 const edit=patch=>update(()=>studio.editObject('main',selected,patch));
 const modify=fn=>update(()=>studio.change(fn));
 function draw(){
-  boxes=paint(ctx,scene,frame);
+  boxes=paint(ctx,scene,frame,picture());
   const box=boxes.find(b=>b.id===selected);
   if(box&&!anim){
     ctx.strokeStyle='#c9bcff';
@@ -79,13 +108,14 @@ function select(id){
   refresh();
 }
 function refresh(){
-  const data=studio.serialize();
+  const data=studio.getState(), history=studio.historyStatus();
+  if(scene?.revision!==data.revision)$('result').hidden=true;
   scene=data.timeline;
-  $('undo').disabled=!data.undo.length;
-  $('redo').disabled=!data.redo.length;
+  $('undo').disabled=!history.canUndo;
+  $('redo').disabled=!history.canRedo;
   $('state').textContent=dirty()?'未保存':saved?'已保存':'本地工程';
   $('name').value=scene.name;
-  $('count').textContent=objects().length;
+  $('count').textContent=objects().length+Number(!!scene.clip);
   $('bg').value=scene.background;
   $('layers').replaceChildren();
   $('rows').replaceChildren();
@@ -111,11 +141,31 @@ function refresh(){
     row.append(button(title(item),pick),clip);
     $('rows').append(row);
   }
+  if(scene.clip){
+    const c=scene.clip;
+    const label='视频 · '+(c.hasAudio?'声轨 '+c.audioStream:'静音');
+    const show=()=>{select(null);seek(c.atFrame);};
+    const b=button(label,show);
+    b.className='video';
+    const remove=button('移除片段',()=>modify(t=>delete t.clip));
+    remove.className='remove';
+    $('layers').append(b,button('调整剪口与声音',run(()=>editClip(c))),remove);
+    const row=document.createElement('div'),track=document.createElement('div');
+    row.className='track';
+    track.className='mediaClip';
+    track.style.left=100*c.atFrame/frames+'%';
+    track.style.width=100*c.nbFrames/frames+'%';
+    track.onclick=run(()=>editClip(c));
+    row.append(button(label,show),track);
+    $('rows').append(row);
+  }
   const o=target();
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
   $('kind').textContent=o?(o.kind==='text'?'文字':'圆形'):'对象属性';
   if(o){
+    $('layerName').value=o.label??'';
+    $('layerName').placeholder=title(o)+'（图层名称）';
     $('copy').hidden=o.kind!=='text';
     $('copy').value=o.text??'';
     $('unit').textContent=o.kind==='text'?'字号':'半径';
@@ -137,7 +187,9 @@ $('open').onclick=run(async()=>{
   stop();
   const entries=await api('list');
   $('files').replaceChildren(...entries.map(e=>button(e.name+'　'+new Date(e.modified).toLocaleString(),
-    run(async()=>{const doc=await api(e.file);load(doc,doc.revision);}))));
+    run(async()=>{const doc=await api(e.file);
+      if(doc.timeline.clip)await api('verify',{data:doc});
+      load(doc,doc.revision);}))));
   if(!entries.length) $('files').textContent='保存作品后可以在这里重新打开。';
   dialog.showModal();
 });
@@ -152,14 +204,16 @@ $('save').onclick=run(save);
 $('export').onclick=run(async()=>{
   stop();
   const current=studio;
-  await save();
-  if(current!==studio || dirty()) throw new Error('作品已变化，请重新导出');
   $('export').disabled=true;
   $('result').hidden=true;
-  notice('正在导出 180 帧…');
   try{
+    await save();
+    if(current!==studio || dirty()) throw new Error('作品已变化，请重新导出');
+    const revision=scene.revision;
+    notice('正在导出 180 帧…');
     const {key}=await api('export',{data:studio.serialize()});
     if(current!==studio)return;
+    if(scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
     $('result').href=key;
     $('result').download=scene.name+'.mp4';
     $('result').hidden=false;
@@ -182,6 +236,7 @@ for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
     if(d) arr.splice(i+d,0,o);
   });
 }
+$('layerName').onchange=e=>edit({label:e.target.value.trim()});
 $('copy').onchange=e=>edit({text:e.target.value});
 $('color').onchange=e=>edit({color:e.target.value});
 $('size').onchange=e=>edit({size:+e.target.value});
@@ -212,7 +267,8 @@ function point(e){
 }
 canvas.onpointerdown=e=>{
   const [x,y]=point(e);
-  const hit=boxes.findLast(b=>x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h);
+  const hit=boxes.findLast((b,i)=>objects()[i].kind==='circle'?
+    Math.hypot(x-b.x-b.w/2,y-b.y-b.h/2)<=b.w/2:x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h);
   select(hit?.id);
   if(!hit)return;
   canvas.setPointerCapture(e.pointerId);
@@ -229,7 +285,7 @@ canvas.onpointermove=e=>{
 canvas.onpointerup=()=>{const patch=drag?.patch;drag=null;if(patch)edit(patch);};
 canvas.onpointercancel=()=>{drag=null;refresh();};
 window.onkeydown=e=>{
-  if(dialog.open||e.target.tagName==='INPUT')return;
+  if(dialog.open||$('media').open||e.target.tagName==='INPUT')return;
   if(e.ctrlKey||e.metaKey){
     const action={s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
@@ -239,4 +295,8 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+const editClip=setupMedia({api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene.clip,place:clip=>{
+  modify(t=>t.clip=clip);
+  seek(clip.atFrame);
+}});
 load(project());

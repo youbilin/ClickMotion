@@ -14,6 +14,7 @@ import { exportMovie } from './export.mjs';
 import { reviewCut } from './cut-edit.mjs';
 
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
+assets.push('cut-ui.js');
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 

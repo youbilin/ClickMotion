@@ -15,6 +15,7 @@
   <aside>
     <button id="sequence"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="16" height="8" rx="1"/><path d="M8 4v8m-6 4h10m2 0h4"/></svg><span>新建多段剪辑</span></button>
     <div id="library" hidden></div>
+    <button id="stock" hidden>＋ 仅导入素材</button>
     <button id="cities"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5h12v12H2zM5 2h12v12M2 14l4-4 4 4 2-2 2 2"/><circle cx="10" cy="9" r="1"/></svg>十城片头</button>
     <div id="series" hidden><h3>片头版本 <small id="versions"></small></h3><div id="variants"></div></div>
     <hr><h3 id="addLabel">添加图层</h3>
@@ -106,5 +107,23 @@
       <button id="apply" class="primary" disabled>采用无冲突修改</button>
     </div>
   </div>
+</dialog>
+<dialog id="cutReview" aria-labelledby="cutTitle">
+  <div class="bar"><strong id="cutTitle">修改镜头</strong><small id="cutUsage"></small><button id="rejectCut">取消</button></div>
+  <div class="compareCuts">
+    <figure><figcaption>原版<span id="beforeName"></span></figcaption><div><canvas id="beforeCut"></canvas></div></figure>
+    <figure><figcaption>提案<span id="afterName"></span></figcaption><div><canvas id="afterCut"></canvas><span id="cutPlaceholder"></span></div></figure>
+  </div>
+  <div class="bar scrub"><span id="cutTime"></span><input type="range" id="cutSeek" aria-label="对照帧"><small id="cutRange"></small></div>
+  <div class="cutForm">
+    <label>替换画面<select id="newAsset"></select></label>
+    <label>原片入点 · 帧<input id="newFrom" type="number" min="0"></label>
+    <label>镜头时长 · 帧<input id="newCount" type="number" min="1" max="900"></label>
+    <button id="oneSecond">＋ 1 秒</button><button id="testCut">检查改动</button>
+  </div>
+  <div class="bar"><h3 id="cutStatus" role="status"></h3><button id="useRoom" hidden></button></div>
+  <div id="cutEffects"></div>
+  <div class="bar decision"><small id="cutNote">声音保持原位。采用时一并保存当前工程。</small>
+    <button id="applyCut" class="primary" disabled>采用并保存</button></div>
 </dialog>
 <script type="module" src="studio.js"></script></body></html>

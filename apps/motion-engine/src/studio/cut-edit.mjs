@@ -100,7 +100,9 @@ export function reviewCut(studio,request,apply=false){
   if(conflicts.length){
     if(delta>0 && conflicts.every(v=>v.available>=c.count))
       report.suggestedCount=Math.min(...conflicts.map(v=>v.available));
-    return {report};
+    // A cut crossing an absolute cue is still drawable. Let the creator
+    // inspect the mismatch, but never allow it to enter saved history.
+    if(apply||conflicts.some(v=>v.reason!=='TIME_LOCKED'))return {report};
   }
   const change=next=>{
     Object.assign(next.sequence.clips[index],{asset:asset.id,from:cut.from,count:cut.count});

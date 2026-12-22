@@ -3,7 +3,8 @@ const $=id=>document.getElementById(id);
 export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,append}){
   const media=$('media'),sample=$('sample');
   let source,prepared,requestId=0,multi=false,label,owner;
-  const available=()=>900-(owner?.sequence?.clips.reduce((sum,c)=>sum+c.count,0)||0);
+  let stock=false;
+  const available=()=>stock?900:900-(owner?.sequence?.clips.reduce((sum,c)=>sum+c.count,0)||0);
   function report(){
     ++requestId;
     prepared=null;
@@ -42,20 +43,22 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     $('place').textContent=hasClip()?'替换底层视频':'放入画布';
     if(multi){
       $('end').value=Math.min(data.videoEndMs/1000,Math.min(300,available())/fps);
-      $('place').textContent=owner.sequence?'追加镜头':'创建多段作品';
+      $('place').textContent=stock?'仅加入素材库':owner.sequence?'追加镜头':'创建多段作品';
     }
     report();
     media.showModal();
   }
-  function pick(mode){
+  function pick(mode,library=false){
     stop();
     multi=mode;
+    stock=library;
     owner=getScene();
     if(mode && !available())return notice('时间线已满 30 秒，请先缩短镜头');
     $('picker').click();
   }
   $('import').onclick=()=>pick(false);
   $('sequence').onclick=()=>pick(true);
+  $('stock').onclick=()=>pick(true,true);
   $('picker').onchange=run(async()=>{
     const file=$('picker').files[0];
     if(!file)return;
@@ -116,7 +119,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     if(multi){
       const current=getScene();
       if(current.id!==owner.id||current.revision!==owner.revision)return notice('工程已变化，请重新导入');
-      append(prepared);
+      append(prepared,stock);
     }else place(prepared);
   };
   $('cancel').onclick=()=>media.close();

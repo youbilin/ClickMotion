@@ -13,11 +13,12 @@ function field(id,name,value,change,disabled=false,max=900){
   return l;
 }
 
-export function setupSequence({button,get,modify,edit,select,seek,load,player,api,run,stop}){
+export function setupSequence({button,get,modify,edit,select,seek,load,player,api,run,stop,reviewCut}){
   const control=(fn)=>modify(t=>fn(t.sequence,t));
   const choose=(id,frame)=>{select(id);seek(frame);};
-  function append({asset,from,count}){
+  function append({asset,from,count},stock=false){
     const {scene}=get();
+    if(stock)return control(s=>s.assets.push(asset));
     if(!scene.sequence){
       const t=project();t.name='我的短片';
       appendAsset(t,asset,from,count);
@@ -117,10 +118,27 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     const update=fn=>control(seq=>fn([...seq.clips,...seq.sounds].find(item=>item.id===c.id),seq));
     const start=r.startFrame+c.from;
     const panel=$('cut');
-    panel.append(el('h3',(video?'镜头':'声音')+'　'+a.name),
-      el('small','原片 '+secs(start)+' — '+secs(start+c.count)),
-      field('sourceIn','原片入点 · 帧',start,n=>update(item=>item.from=n-r.startFrame)),
-      field('length','时长 · 帧',c.count,n=>update(item=>item.count=n)),
+    const lock=button(c.locked?'解除锁定':video?'锁定镜头':'锁定声音',()=>update(item=>item.locked=!item.locked));
+    lock.id='lockClip';
+    panel.append(el('h3',(video?'镜头 '+(s.clips.findIndex(v=>v.id===c.id)+1):'声音')+'　'+a.name),
+      el('small','原片 '+secs(start)+' — '+secs(start+c.count)),lock);
+    if(c.locked)return;
+    if(video){
+      const revise=button('换镜与调整时长',()=>reviewCut({id:c.id}));
+      revise.id='revise';
+      panel.append(revise);
+    }
+    panel.append(
+      field('sourceIn','原片入点 · 帧',start,n=>{
+        if(!video)return update(item=>item.from=n-r.startFrame);
+        $('sourceIn').value=start;
+        reviewCut({id:c.id,from:n-r.startFrame});
+      },false,r.startFrame+r.frameCount-1),
+      field('length','时长 · 帧',c.count,n=>{
+        if(!video)return update(item=>item.count=n);
+        $('length').value=c.count;
+        reviewCut({id:c.id,count:n});
+      }),
       field('position','成片起帧',c.at,n=>update(item=>item.at=n),video),
       el('p','可用原片范围 '+r.startFrame+'–'+(r.startFrame+r.frameCount-1)+' 帧，流 '+(video?r.videoStream:r.audioStream)));
     if(video){
@@ -161,7 +179,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('frame').max=$('seek').max=len-1;
     $('last').textContent='/ '+(len-1);
     $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
-    for(const id of ['aspect','library','trace','sourceTime'])$(id).hidden=!s;
+    for(const id of ['aspect','library','trace','sourceTime','stock'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
     $('timing').hidden=!s||!o;
     $('cut').hidden=true;
@@ -169,6 +187,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('sequence').querySelector('span').textContent=s?'追加 MP4':'新建多段剪辑';
     player.sync(s);
     if(!s)return;
+    $('stock').disabled=s.assets.length>=12;
     $('board').textContent=s.clips.length+' 个镜头';
     $('import').hidden=$('settings').hidden=$('cities').hidden=$('example').hidden=true;
     for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===s.aspect);
@@ -198,7 +217,15 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     }
     if(o){
       const span=o.span??{at:0,count:len};
+      const follow=el('select'),label=el('label','跟随');
+      follow.id='follow';
+      follow.append(new Option('固定时间',''),...clips.map((c,i)=>new Option((i+1)+' · '+assetFor(s,c).name,c.id)));
+      follow.value=o.follow??'';
+      follow.disabled=!!o.locked;
+      follow.onchange=()=>edit({span,follow:follow.value||undefined});
+      label.append(follow);
       $('timing').append(el('hr'),el('h3','显示时间'),
+        label,
         field('showAt','出现帧',span.at,at=>edit({span:{at,count:Math.min(span.count,len-at)}}),o.locked),
         field('showFor','持续帧',span.count,count=>edit({span:{...span,count}}),o.locked));
     }
@@ -224,14 +251,15 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         b.className=video?'picture':'sound';
         b.dataset.id=c.id;b.setAttribute('aria-pressed',c.id===selected);
         b.style.left=c.at/len*100+'%';b.style.width=c.count/len*100+'%';
-        const label=a.name+'　'+(video?secs(c.count):c.gain+'%');
+        const label=(c.locked?'▣ ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
         b.dataset.label=label;
         b.title=label+'　'+c.at+'–'+(c.at+c.count-1)+' 帧';
         if(video && c.count/len>.12)b.append(player.poster(a,c));
         if(!video){
           const wave=el('canvas');wave.width=Math.max(8,c.count*3);wave.height=40;
           b.append(wave);player.waveform(wave,a,c);
-          dragSound(b,c,len);
+          if(!c.locked)dragSound(b,c,len);
+          else b.style.cursor='pointer';
         }
         b.append(el('span',label));
         strip.append(b);

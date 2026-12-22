@@ -18,7 +18,7 @@ const badge=color=>{
 };
 const city=i=>i?.params.city||i?.id;
 
-export function setupSeries({load,pick,modify,button,get,stop,refresh,notice}){
+export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,reviewCut}){
   const review=$('review');
   let view,request,original,frame,scene,studio,image,readId=0;
   review.onclose=()=>{readId++;view=request=scene=studio=image=null;};
@@ -75,6 +75,11 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice}){
   function preview(){
     try{
       request=JSON.parse($('request').value);
+      if(request?.cut&&scene.sequence){
+        reviewCut(request);
+        review.close();
+        return;
+      }
       const {preview,diff,conflicts}=reviewChanges(studio,request);
       const entries=[...conflicts,...diff];
       const lookup=new Map(scene.shots[0].objects.map(o=>[o.id,o]));

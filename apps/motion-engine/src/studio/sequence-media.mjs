@@ -123,8 +123,9 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const fingerprints=new Map(objects.map(o=>[o,createHash('sha256').update(JSON.stringify(o)).digest('hex')]));
   Object.assign(stats,{painted:0,reused:0,linked:0});
   for(let f=0;f<duration(t);f++){
-    const key=t.id+'/'+w+'/'+objects.filter(o=>!o.span||includesFrame(o.span,f))
+    const deps=objects.filter(o=>!o.span||includesFrame(o.span,f))
       .map(o=>fingerprints.get(o)+(o.keys.length||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
+    const key=t.id+'/'+w+'/'+createHash('sha256').update(deps).digest('hex');
     const png=join(tmp,f+'.png');
     if(cache.has(key)){fs.linkSync(cache.get(key),png);stats.linked++;continue;}
     let data=overlays.get(key);

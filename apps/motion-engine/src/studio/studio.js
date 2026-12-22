@@ -1,7 +1,8 @@
 import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
-import {duration,dimensions,projectPoint,includesFrame} from './sequence.js';
+import {duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
 import {setupSequence} from './sequence-ui.js';
+import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
@@ -76,6 +77,11 @@ function load(data,revision=null){
   scene=next.getState().timeline;
   instanceId=scene.series?.instances[0].id;
   frame=instanceId?60:0;
+  if(scene.sequence){
+    const s=scene.sequence;
+    frame=[...pictures(s),...s.sounds].find(v=>v.id===s.focus)?.at??
+      scene.shots[0].objects.find(o=>o.id===s.focus)?.span?.at??0;
+  }
   $('tracks').parentElement.scrollTop=0;
   selected=preferred();
   $('result').hidden=true;
@@ -255,13 +261,13 @@ $('export').onclick=run(async()=>{
     if(current!==studio || dirty()) throw new Error('作品已变化，请重新导出');
     const revision=scene.revision, version=instanceId;
     notice('正在导出 '+frames+' 帧…');
-    const {key}=await api('export',{data:studio.serialize(),instanceId:version});
+    const {key,stats}=await api('export',{data:studio.serialize(),instanceId:version});
     if(current!==studio)return;
     if(instanceId!==version||scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
     $('result').href=key;
     $('result').download=scene.name+(version?'-'+version:scene.sequence?'-'+scene.sequence.aspect:'')+'.mp4';
     $('result').hidden=false;
-    notice('已导出至工程目录');
+    notice('已导出至工程目录'+(stats?.reused?' · 复用 '+stats.reused+' 张图层画面':''));
   }finally{$('export').disabled=false;}
 });
 for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
@@ -361,12 +367,19 @@ window.onkeydown=e=>{
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
 const player=sequencePlayer({draw,notice,playing:()=>!!anim});
-const sequenceUI=setupSequence({button,get:()=>({scene,frame}),modify,edit,select,seek,load,player,api,run,stop});
+const reviewCut=setupCutReview({api,stop,get:()=>({studio,scene,frame,saved}),accept:(doc,f)=>{
+  studio=openProject(doc);
+  saved=doc.revision;
+  frame=f;
+  refresh();
+  notice('已保存，可撤销本次镜头修改');
+}});
+const sequenceUI=setupSequence({button,get:()=>({scene,frame}),modify,edit,select,seek,load,player,api,run,stop,reviewCut});
 const editClip=setupMedia({getScene:()=>scene,append:sequenceUI.append,api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene.clip,place:clip=>{
   modify(t=>t.clip=clip);
   seek(clip.atFrame);
 }});
-const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,
+const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,
   get:()=>({studio,scene,id:instanceId,frame,image:picture()}),
   pick:id=>{
     instanceId=id;

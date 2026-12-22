@@ -183,3 +183,47 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
 .editing footer{padding-bottom:8px}
 .editing footer>.bar{height:41px}
 @media(min-height:870px){body.editing{grid-template-rows:58px minmax(312px,1fr) clamp(262px,32vh,340px)}}
+#stock{color:#94dcc9;width:100%;padding:7px;margin-top:6px}
+#cut #lockClip{padding:5px 0;color:#c6bcff;margin-bottom:8px}
+#cut #revise{width:100%;background:#403960;color:#e4ddff;margin-bottom:10px;font-size:13px}
+#cut #revise:hover{background:#52487b}
+#timing select{min-width:0;max-width:72%}
+#cutReview{width:min(980px,96vw);max-height:94dvh;padding:18px 22px 14px;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
+#cutReview::backdrop{background:#090a10bf}
+#cutReview .bar{padding:0;gap:12px}
+#cutTitle,#cutEffects span,.compareCuts figcaption span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cutUsage,#cutRange,#cutTime{flex:none}
+#rejectCut{margin-left:auto;color:#ccccd6}
+.compareCuts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+.compareCuts figure{margin:0;min-width:0}
+.compareCuts figcaption{display:flex;align-items:center;gap:14px;color:#b8bdca;padding:8px 1px;white-space:nowrap}
+.compareCuts figure+figure figcaption,#cutTime{color:#c3b8ff}
+.compareCuts figcaption span{margin-left:auto;color:#a9aab9;font-size:12px}
+.compareCuts figure>div{display:grid;place-items:center;background:#101115;border-radius:6px;overflow:hidden;height:clamp(140px,31dvh,270px)}
+.compareCuts canvas,.compareCuts #cutPlaceholder{grid-area:1/1;max-height:100%;width:100%;height:100%;object-fit:contain;cursor:default;box-shadow:none;min-height:0}
+.compareCuts #cutPlaceholder{width:auto;height:auto;color:var(--muted)}
+#cutReview .scrub{min-height:43px}
+#cutSeek{padding:0;cursor:ew-resize}
+.cutForm{display:flex;gap:12px;align-items:end;padding:14px 0 16px;border-block:1px solid var(--line);margin-bottom:10px}
+.cutForm label{align-items:stretch;flex-direction:column;gap:6px;color:#babcc9;font-size:12px;min-width:0}
+.cutForm label:first-child{flex:1}
+.cutForm select,.cutForm input[type=number]{font-size:13px;height:34px;max-width:none;color:#eeeef4}
+.cutForm input[type=number]{width:110px}
+.cutForm button{background:#343541;height:34px}
+#testCut,#useRoom{background:#41395f;color:#e1dbff}
+#cutReview h3{margin:0;line-height:32px;color:#9be1cc}
+#cutReview .warning{color:#ffb999}
+#cutEffects{max-height:124px;overflow:auto;scrollbar-width:thin}
+#cutEffects div{display:grid;grid-template-columns:minmax(105px,30%) 1fr;padding:6px 0;gap:14px;font-size:12px;overflow-wrap:anywhere}
+#cutEffects div:not(.warning){color:#bcc1d0}
+#cutReview .decision{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:870px){.cutForm{gap:6px}.cutForm input[type=number]{width:85px}#cutReview{padding:12px 16px}}
+@media(max-height:760px){
+  #cutReview{padding-block:10px}
+  .compareCuts{margin-top:0}
+  .compareCuts figure>div{height:clamp(105px,27dvh,205px)}
+  #cutReview .scrub{min-height:34px}
+  .cutForm{padding:8px 0;margin-bottom:6px}
+  #cutEffects{max-height:clamp(60px,calc(67dvh - 330px),110px)}
+  #cutReview .decision{margin-top:6px;padding-top:8px}
+}

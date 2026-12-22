@@ -4,6 +4,7 @@ import {validateSeries, visible} from './components.js';
 
 import {validateSequence,duration,dimensions,pictures,includesFrame,framing,projectPoint} from './sequence.js';
 
+import {validateMotions,definition,drawMotion} from './motion.js';
 import {modelLayers,validateModel,viewAt} from './model.js';
 
 let stage;
@@ -22,6 +23,10 @@ const id = () => crypto.randomUUID();
 export function layer(kind, props = {}) {
   return { id:id(), kind, x:640, y:360, keys:[], size:96,
     ...(kind === 'text' ? { text:'新建标题', color:'#ffffff' } : { color:'#8c83ff' }), ...props };
+}
+
+export function motionLayer(scene,id,props={}) {
+  return layer('component',{size:100,params:{},span:{at:0,count:duration(scene)},...props,motion:id});
 }
 
 export function project(example = false) {
@@ -61,7 +66,7 @@ export function validateScene(t) {
     check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
     check(/^[\da-f-]{36}$/.test(o.id) && pos(o) && color(o.color) &&
       Number.isFinite(o.size) && o.size>=4 && o.size<=720,'位置或尺寸');
-    if(o.span!=null)check(t.sequence && [o.span.at,o.span.count].every(Number.isInteger) &&
+    if(o.span!=null)check((t.sequence||o.kind==='component') && [o.span.at,o.span.count].every(Number.isInteger) &&
       o.span.at>=0 && o.span.count>=1 && o.span.at+o.span.count<=frames,'图层时间超出成片');
     if(o.entrance!=null)check(Number.isInteger(o.entrance)&&o.entrance>0&&o.entrance<frames,'入场时长');
     if(o.kind==='vector'){
@@ -74,11 +79,12 @@ export function validateScene(t) {
       check(!t.series,'系列片头暂不支持模型');
       validateModel(o,frames);
     }
-    check(o.kind==='model' || o.kind==='vector' || o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
+    check(o.kind==='component'||o.kind==='model' || o.kind==='vector' || o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
     check(Array.isArray(o.keys) && o.keys.every((k,i,a)=> pos(k) && Number.isInteger(k.frame) &&
       k.frame>=0 && k.frame<frames && (!i || a[i-1].frame<k.frame)), '关键帧');
   }
   validateSeries(t);
+  validateMotions(t);
 }
 
 export function openProject(data) {
@@ -138,7 +144,9 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     }
     ctx.fillStyle=o.color;
     let w=o.size*2, h=w;
-    if(o.kind==='model'){
+    if(o.kind==='component'){
+      [w,h]=drawMotion(ctx,definition(scene,o),o,frame,x,y);
+    } else if(o.kind==='model'){
       if(!stage)throw new Error('模型尚未加载');
       w=h=o.size*2*viewAt(o,frame).zoom/100;
       stage.draw(ctx,o,frame,x,y,modelScale);

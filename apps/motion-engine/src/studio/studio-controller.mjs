@@ -4,6 +4,7 @@
  * and field-level conflict detection + selective merge for AI proposals.
  */
 
+import {definition} from './motion.js';
 import {assignLayer} from './components.js';
 import {reconcileCuts} from './sequence.js';
 
@@ -74,6 +75,13 @@ export function createStudioController(initialTimeline, { saved, validate = () =
       const prior=new Map(state.timeline.shots[0].objects.map(o=>[o.id,o]));
       for(const o of next.shots[0].objects){
         const old=prior.get(o.id);
+        if(o.kind==='component'){
+          const d=definition(next,o);
+          const changed=old?.motion!==o.motion||definition(state.timeline,old)?.version!==d.version;
+          for(const k of Object.keys(d.inputs)){
+            if(changed||old.params[k]!==o.params[k])fieldAudit.set('main:'+o.id+':$'+k,next.revision);
+          }
+        }
         for(const k of new Set([...Object.keys(old||{}),...Object.keys(o)])){
           if(JSON.stringify(old?.[k])!==JSON.stringify(o[k]))fieldAudit.set(`main:${o.id}:${k}`,next.revision);
         }

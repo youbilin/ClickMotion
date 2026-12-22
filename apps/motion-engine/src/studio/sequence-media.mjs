@@ -8,6 +8,8 @@ import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
 import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
 
+import {definition,sampleMotion} from './motion.js';
+
 const run=args=>promisify(execFile)('ffmpeg',['-nostdin','-n','-v','error',...args],{windowsHide:true});
 const file=(dir,key)=>{
   if(typeof key!=='string'||!/^[0-9a-f-]{36}\.mp4$/.test(key))throw new Error('素材编号无效');
@@ -120,11 +122,21 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const seq=t.sequence,[w,h]=dimensions(t);
   const cache=new Map();
   const objects=t.shots[0].objects;
-  const fingerprints=new Map(objects.map(o=>[o,createHash('sha256').update(JSON.stringify(o)).digest('hex')]));
+  const hashLayer=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  const fingerprints=new Map(objects.map(o=>[o,hashLayer(o)]));
+  function fingerprint(o,f){
+    const moving=o.keys.length||(o.kind==='model'&&(o.orbit.length||o.animation>=0))||f-(o.span?.at??0)<o.entrance;
+    const key=fingerprints.get(o)+(moving?'/'+f:'');
+    if(o.kind!=='component')return key;
+    const d=definition(t,o);
+    // Include the shared definition's actual visual contribution. Holds can
+    // reuse one PNG while a changed default invalidates only affected frames.
+    return key+'/'+hashLayer([d.width,d.height,sampleMotion(d,o,f)]);
+  }
   Object.assign(stats,{painted:0,reused:0,linked:0});
   for(let f=0;f<duration(t);f++){
     const deps=objects.filter(o=>!o.span||includesFrame(o.span,f))
-      .map(o=>fingerprints.get(o)+(o.keys.length||(o.kind==='model'&&(o.orbit.length||o.animation>=0))||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
+      .map(o=>fingerprint(o,f)).join(',');
     const key=t.id+'/'+w+'/'+createHash('sha256').update(deps).digest('hex');
     const png=join(tmp,f+'.png');
     if(cache.has(key)){fs.linkSync(cache.get(key),png);stats.linked++;continue;}

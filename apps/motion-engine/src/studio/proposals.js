@@ -1,9 +1,11 @@
 import {duration} from './sequence.js';
 import {assignLayer, member, setParameters} from './components.js';
 
+import {definition,valueOf,setInput} from './motion.js';
+
 const fields=['x','y','size','color','text'];
 const controls=['metalness','roughness','light','power','yaw','pitch','zoom'];
-const exposed=o=>o.kind==='model'?[...fields,...controls]:fields;
+const exposed=o=>o.kind==='component'?['x','y','size']:o.kind==='model'?[...fields,...controls]:fields;
 // A keyed transform has no single current value without a playhead time.
 const animated=(o,k)=>!!(o?.keys?.length&&['x','y'].includes(k)||
   o?.kind==='model'&&o.orbit.length&&['yaw','pitch','zoom'].includes(k));
@@ -26,12 +28,21 @@ export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   check(objectId===undefined||all.length,'OBJECT_NOT_FOUND');
   return {...base,...(instance&&{instanceId,params:instance.params}),
     objects:all.slice(offset,offset+6).map(o=>{
+      const d=o.kind==='component'&&definition(scene,o);
+      const inputs=d&&objectId?Object.keys(d.inputs):[];
       const editable=exposed(o).filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k))&&
-        (o.kind!=='model'||!animated(o,k)));
+        (!d&&o.kind!=='model'||!animated(o,k)));
       return {id:o.id,kind:o.kind,slot:o.slot,instanceId:o.instance,locked:!!o.locked,
         ...(o.span&&{at:o.span.at,count:o.span.count}),
+        ...(d&&{motion:d.id,version:d.version,...(objectId&&{
+          inputs:Object.fromEntries(inputs.map(k=>{
+            const p=d.inputs[k];
+            return ['$'+k,[p.label,p.type,...(p.type==='number'?[p.min,p.max]:[])]];
+          })),overrides:Object.keys(o.params).map(k=>'$'+k)
+        })}),
         ...(o.kind==='model'&&{material:o.model.materials[o.material].name,cameraKeys:o.orbit.length}),
-        ...(o.keys.length>0&&{animated:true}),fields:Object.fromEntries(editable.map(k=>[k,o[k]]))};
+        ...(o.keys.length>0&&{animated:true}),fields:Object.fromEntries([
+          ...editable.map(k=>[k,o[k]]),...inputs.map(k=>['$'+k,valueOf(d,o,k)])])};
     }),nextOffset:offset+6<all.length?offset+6:null};
 }
 
@@ -62,11 +73,13 @@ export function reviewChanges(studio,request,apply=false){
       const token=(instance?'param:':'main:')+id+':'+field;
       check(!seen.has(token),'DUPLICATE_FIELD');
       seen.add(token);
-      const allowed=instance?Object.hasOwn(target,field):
+      const d=layer?.kind==='component'&&definition(scene,layer);
+      const input=d&&field.startsWith('$')&&Object.hasOwn(d.inputs,field.slice(1));
+      const allowed=instance?Object.hasOwn(target,field):input||
         exposed(layer).includes(field)&&Object.hasOwn(target,field)&&(!layer.instance||layer.editable.includes(field));
       check(allowed,'FIELD_NOT_EXPOSED');
       check(['string','number'].includes(typeof to) && (typeof to!=='number'||Number.isFinite(to)),'INVALID_VALUE');
-      const from=target[field];
+      const from=input?valueOf(d,layer,field.slice(1)):target[field];
       if(from===to&&!(layer?.kind==='model'&&animated(layer,field)))continue;
       const item={id,field,from,to};
       const locked=instance?scene.shots[0].objects.some(o=>o.instance===id && o.locked &&
@@ -77,6 +90,7 @@ export function reviewChanges(studio,request,apply=false){
         animated(layer,field)?'ANIMATED':null;
       if(reason){conflicts.push({...item,reason});continue;}
       if(instance)setParameters(scene,id,{[field]:to});
+      else if(input)setInput(scene,layer,field.slice(1),to);
       else assignLayer(scene,layer,{[field]:to});
       diff.push(item);
     }

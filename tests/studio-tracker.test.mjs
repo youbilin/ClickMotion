@@ -24,3 +24,11 @@ test('Track translation, reject uniform patches, large jumps, loss and duplicate
   assert.throws(()=>makeTracker(first,key)(frame([36,50]),10),/速度/);
   assert.throws(()=>next(frame(),50),/外观/);
 });
+
+test('A hard cut cannot be bridged by an unchanged on-screen logo',()=>{
+  const before=frame([20,50]),after=frame([20,50]);
+  for(let y=0;y<100;y++)for(let x=0;x<100;x++){
+    if(x<20||x>=32||y<50||y>=66)after.data.fill(230,(y*100+x)*4,(y*100+x)*4+3);
+  }
+  assert.throws(()=>makeTracker(before,key)(after,10),/切换/);
+});

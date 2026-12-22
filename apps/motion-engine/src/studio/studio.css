@@ -491,3 +491,34 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #regionRevert{color:#efdb96}
 #regionSettings hr{margin:11px 0}
 .regionSide .tools button{padding-block:7px}
+
+/* One source and one clean output share the decoder and playhead. */
+#cut #cameraOpen{width:100%;background:#36334a;color:#d8cfff;margin-bottom:10px}
+#cut #cameraOpen:hover{background:#494366}
+#cut #markSubject:has(+ #cameraOpen){margin-bottom:4px}
+#cameraViews{display:grid;min-height:0;margin:0 18px;gap:14px;grid-template-columns:minmax(0,1fr)}
+#cameraViews section{margin:0}
+#cameraViews[data-mode=portrait]{grid-template-columns:1fr 30%}
+#cameraViews[data-mode=landscape]{grid-template-columns:1fr 1fr}
+#cameraFrame{cursor:default;box-shadow:0 0 0 1px #fff2}
+#cameraViews[data-mode=portrait] #cameraFrame{width:min(100cqw,56.25cqh);aspect-ratio:9/16}
+#cameraPlay{font-size:13px;color:#181b1f;background:#8fe2ed;padding:6px;width:33px}
+#cameraPanel{border-top:1px solid var(--line);background:#1b1c22;padding:12px 20px;display:grid;gap:9px}
+.cameraRow{display:flex;gap:18px;align-items:center;font-size:12px;color:#c8cad6;white-space:nowrap}
+.cameraRow label{flex:1;min-width:0}
+.cameraRow input{padding:0;margin:0;accent-color:#8fe2ed;flex:1;width:0;cursor:ew-resize}
+.cameraRow output{width:36px;color:#96e7f1}
+.cameraRow select{flex:1;min-width:0;padding:5px}
+.cameraRow button{padding:6px 9px;background:#32343e}
+#cameraCompare[aria-pressed=true]{color:#181b1f;background:#9fe4ef}
+#cameraStats{color:#a9cdd7;white-space:normal}
+#cameraStats.warn,#cameraResume{color:#ffc790}
+#cameraResume{margin-left:auto}
+@media(max-width:1030px){
+  #cameraViews{margin:0 11px;gap:8px}
+  #cameraPanel{padding:8px 10px;gap:6px}
+  .cameraRow{gap:9px}
+  .cameraRow label{gap:4px}
+  .cameraRow label:first-child{flex:1.25}
+  #regionCrop{font-size:11px}
+}

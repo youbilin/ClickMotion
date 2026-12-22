@@ -134,6 +134,12 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       const regions=button('标记主体'+(c.protect?' · '+c.protect.regions.length+' 个区域':''),()=>mark(c));
       regions.id='markSubject';
       panel.append(revise,regions);
+      if(c.protect){
+        const mode=s.aspect,subject=c.camera?.[mode]?.region;
+        const camera=button('智能运镜 · '+(mode==='portrait'?'竖版':'横版')+
+          (pinned(c,mode)?'已固定':subject?'跟随 '+subject:''),()=>mark(c,mode));
+        camera.id='cameraOpen';panel.append(camera);
+      }
     }
     panel.append(
       field('sourceIn','原片入点 · 帧',start,n=>{
@@ -167,7 +173,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       panel.append(tools,remove,el('hr'),el('h3',(k==='portrait'?'竖版':'横版')+'取景'),
         ...['水平','垂直'].map((name,i)=>field('crop'+i,name+'位置 %',c.crop[k][i],
           n=>update(item=>{item.crop[k][i]=n;(item.cropPinned??={})[k]=true;}),false,100)),
-        button(pinned(c,k)?'解除取景固定':'固定当前取景',()=>update(item=>{(item.cropPinned??={})[k]=!pinned(item,k);})),
+        button(pinned(c,k)?'解除取景固定':c.camera?.[k]?'暂停运镜，使用固定取景':'固定当前取景',()=>update(item=>{(item.cropPinned??={})[k]=!pinned(item,k);})),
         el('p','只调整当前画幅的裁切位置。移动镜头时，原声和字幕留在原处。'));
     }else{
       panel.append(field('gain','音量 %',c.gain,n=>update(item=>item.gain=n),false,100),

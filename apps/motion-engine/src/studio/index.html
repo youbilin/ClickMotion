@@ -110,7 +110,7 @@
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
 <dialog id="regionLab" aria-label="标记主体">
   <div class="bar labTop">
-    <strong>标记主体</strong><small id="regionSource"></small>
+    <strong>标记与运镜</strong><small id="regionSource"></small>
     <button id="regionCancel">取消</button>
     <button id="regionSave">保存标记</button>
     <button id="regionPlan" class="primary">保存并预览排版</button>
@@ -123,16 +123,32 @@
         </div>
         <small id="regionCrop"></small>
       </div>
-      <section><canvas id="regionCanvas" aria-label="在原片上拖出区域，拖动框内可改变位置"></canvas></section>
+        <div id="cameraViews">
+        <section><canvas id="regionCanvas" aria-label="在原片上拖出区域，拖动框内可改变位置"></canvas></section>
+          <section id="cameraMonitor" hidden><canvas id="cameraFrame" aria-label="取景预览，不含文字图层"></canvas></section>
+        </div>
       <div class="bar regionScrub">
+          <button id="cameraPlay" aria-label="播放镜头">▶</button>
         <button id="regionPrev" aria-label="前一帧">‹</button>
         <div><div id="regionDots"></div><input id="regionTime" type="range" min="0" aria-label="当前镜头内的帧"></div>
         <button id="regionNext" aria-label="后一帧">›</button>
         <span id="regionFrame"></span>
+        </div>
+        <div id="cameraPanel" hidden>
+          <div class="cameraRow">
+            <label>智能运镜<select id="cameraTarget" aria-label="跟随目标"></select></label>
+            <label>放大上限<input id="cameraZoom" type="range" min="100" max="150" step="1"><output for="cameraZoom"></output></label>
+            <label>平滑<input id="cameraSmooth" type="range" min="4" max="24"><output for="cameraSmooth"></output></label>
+          </div>
+          <div class="cameraRow">
+            <button id="cameraCompare" aria-pressed="false">对比原取景</button>
+            <small id="cameraStats"></small>
+            <button id="cameraResume" hidden>解除暂停</button>
+          </div>
       </div>
     </div>
     <div class="regionSide" role="group" aria-label="区域参数">
-      <div class="bar"><h3>避让区域</h3><button id="regionAdd">＋ 添加</button></div>
+      <div class="bar"><h3>标记区域</h3><button id="regionAdd">＋ 添加</button></div>
       <div id="regionList"></div>
       <label>类型<select id="regionKind"><option value="subject">主体</option><option value="face">人脸</option><option value="action">操作区</option></select></label>
       <p id="regionHelp" role="status"></p>

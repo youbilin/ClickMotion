@@ -21,12 +21,22 @@ export function makeTracker({width,height,data},key){
   const n=offsets.length;
   const contrast=Math.sqrt(square.reduce((s,v,i)=>s+v/n-(sum[i]/n)**2,0)/3);
   if(contrast<12)throw new Error('颜色过于均匀，请把轮廓或纹理一起框进来。');
-  let x=x0,y=y0;
+  let x=x0,y=y0,previous=data;
   const radius=16,separation=Math.max(4,Math.min(12,Math.floor(Math.min(w,h)*.32)));
   return (image,frame)=>{
     if(image.width!==width||image.height!==height)throw new Error('画面尺寸变化，请重新标记。');
     let best=Infinity,px=x,py=y;
     const scores=[],pixels=image.data;
+    // A persistent logo is not evidence of continuity across a hard cut.
+    // Check broad change before accepting the template match.
+    let changed=0,totalSamples=0;
+    for(let j=3;j<height;j+=7)for(let i=3;i<width;i+=7){
+      const k=4*(j*width+i);
+      const delta=Math.abs(previous[k]-pixels[k])+Math.abs(previous[k+1]-pixels[k+1])+Math.abs(previous[k+2]-pixels[k+2]);
+      if(delta>180)changed++;
+      totalSamples++;
+    }
+    if(changed>totalSamples*.72)throw new Error('画面可能发生切换，请分镜头标记。');
     for(let j=Math.max(0,y-radius);j<=Math.min(height-h,y+radius);j++){
       for(let i=Math.max(0,x-radius);i<=Math.min(width-w,x+radius);i++){
         const start=4*(j*width+i);
@@ -44,7 +54,7 @@ export function makeTracker({width,height,data},key){
       throw new Error('目标外观或速度变化较大，请手动校正。');
     if(scores.some(({i,j,score})=>score<=best*1.12+2&&Math.hypot(i-px,j-py)>=separation))
       throw new Error('附近有相似区域，请手动校正。');
-    x=px;y=py;
+    x=px;y=py;previous=pixels;
     const move=(start,delta,size,extent)=>Math.max(0,Math.min(grid-extent,start+Math.round(delta*grid/size)));
     return {...key,frame,x:move(key.x,x-x0,width,key.w),y:move(key.y,y-y0,height,key.h)};
   };

@@ -25,6 +25,12 @@ test('VFR proxies, one original reused twice, independent audio, history and sta
   const seq=scene.sequence;
   seq.sounds[0].count=36;
   assert.equal(duration(scene),52);
+  const mismatched=structuredClone(seq);
+  mismatched.assets[0].ref.audioStream=1;
+  await assert.rejects(verifySequence(dir,mismatched),/选轨不一致/);
+  const moved=structuredClone(seq);
+  moved.assets[0].ref.startFrame=2;
+  await assert.rejects(verifySequence(dir,moved),/剪口/);
   assert.deepEqual(sourcesAt(seq,27).map(c=>c.sourceFrame),[30,30]);
   assert.deepEqual(sourcesAt(seq,36).map(c=>c.kind),['video']);
   assert.equal((await traceFrame(dir,scene,27))[0].startMs,1000);

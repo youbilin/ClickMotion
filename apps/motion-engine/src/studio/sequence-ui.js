@@ -1,0 +1,246 @@
+import {duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
+import {project} from './scene.js';
+
+const $=id=>document.getElementById(id);
+const el=(tag,text='')=>{const e=document.createElement(tag);e.textContent=text;return e;};
+const secs=f=>(f/30).toFixed(2)+' s';
+function field(id,name,value,change,disabled=false,max=900){
+  const l=el('label',name),input=el('input');
+  input.id=id;input.type='number';input.value=value;input.min=0;input.max=max;
+  input.disabled=disabled;
+  input.onchange=()=>change(input.valueAsNumber);
+  l.append(input);
+  return l;
+}
+
+export function setupSequence({button,get,modify,edit,select,seek,load,player,api,run,stop}){
+  const control=(fn)=>modify(t=>fn(t.sequence,t));
+  const choose=(id,frame)=>{select(id);seek(frame);};
+  function append({asset,from,count}){
+    const {scene}=get();
+    if(!scene.sequence){
+      const t=project();t.name='我的短片';
+      appendAsset(t,asset,from,count);
+      load(t);
+    }else{
+      const start=duration(scene);
+      modify(t=>appendAsset(t,asset,from,count));
+      seek(start);
+    }
+  }
+  for(const mode of ['landscape','portrait'])$(mode).onclick=()=>control(s=>s.aspect=mode);
+  $('trace').onclick=run(async()=>{
+    stop();
+    const {scene,frame}=get();
+    const hits=await api('trace',{data:scene,frame});
+    if(get().scene!==scene||get().frame!==frame)return;
+    const list=$('matches');
+    const original=el('video'),hit=hits.find(h=>h.kind==='video');
+    const seq=scene.sequence,c=seq.clips.find(v=>v.id===hit.id);
+    original.muted=true;
+    original.onloadedmetadata=()=>original.currentTime=(hit.startMs+hit.endMs)/2000;
+    original.src=assetFor(seq,c).source;
+    list.replaceChildren(el('h3','成片第 '+frame+' 帧　'+secs(frame)),original);
+    for(const hit of hits){
+      const video=hit.kind==='video';
+      const b=button((video?'画面':'声音')+'　'+hit.name+'　'+(hit.sourceMs/1000).toFixed(3)+' s',()=>{
+        $('origin').close();choose(hit.id,frame);
+      });
+      list.append(b,el('p','流 '+hit.stream+'　'+(video?'PTS '+hit.pts+'　'+
+        hit.startMs.toFixed(2)+'–'+hit.endMs.toFixed(2)+' ms':'音量 '+hit.gain+'%')+'　'+hit.version));
+    }
+    $('origin').showModal();
+  });
+  $('origin').onclose=()=>$('matches').replaceChildren();
+  $('dismiss').onclick=()=>$('origin').close();
+  function clock(scene,frame){
+    const hits=scene.sequence?sourcesAt(scene.sequence,frame):[];
+    const text=hits.map(h=>(h.kind==='audio'?'♫ ':'')+h.asset.name+' '+secs(h.sourceFrame)).join('　');
+    $('sourceTime').textContent=$('sourceTime').title=text;
+  }
+
+  function dragSound(b,c,len){
+    let start,at;
+    b.onpointerdown=e=>{
+      if(e.button!==0)return;
+      start=e.clientX;at=c.at;
+      b.setPointerCapture(e.pointerId);
+    };
+    b.onpointermove=e=>{
+      if(start==null||Math.abs(e.clientX-start)<4 && at===c.at)return;
+      at=Math.max(0,Math.min(len-c.count,c.at+Math.round((e.clientX-start)*len/b.parentElement.clientWidth)));
+      b.style.left=at/len*100+'%';
+      b.querySelector('span').textContent='第 '+at+' 帧';
+    };
+    b.onpointercancel=()=>{start=null;b.style.left=c.at/len*100+'%';b.querySelector('span').textContent=b.dataset.label;};
+    b.onpointerup=()=>{
+      if(start==null)return;
+      start=null;
+      if(at===c.at){b.onpointercancel();return;}
+      b.onclick=null;
+      control(s=>{
+        s.sounds.find(v=>v.id===c.id).at=at;
+        s.focus=c.id;
+      });
+      seek(at);
+    };
+  }
+  function layers(t,len,selected){
+    // Group by kind and time, leaving z order in the layer list untouched.
+    const rows=$('rows'),items=[...t.shots[0].objects].reverse();
+    const tiles=[...rows.querySelectorAll('.clip')].map((clip,i)=>({
+      o:items[i],clip,...(items[i].span||{at:0,count:len})
+    }));
+    rows.replaceChildren();
+    for(const [kind,label] of [['text','文字'],['circle','圆形'],['vector','图形']]){
+      const lines=[];
+      for(const {o,clip,at,count} of tiles.filter(v=>v.o.kind===kind).sort((a,b)=>a.at-b.at)){
+        let line=lines.find(l=>l.end<=at);
+        if(!line){
+          const row=el('div'),strip=el('div');
+          row.className='track';strip.className='graphics';
+          row.append(el('span',label+' '+(lines.length+1)),strip);
+          rows.append(row);line={strip};lines.push(line);
+        }
+        line.end=at+count;
+        clip.style.marginLeft='0';
+        clip.style.left=100*at/len+'%';
+        clip.classList.toggle('chosen',o.id===selected);
+        clip.title=(o.label||o.text||label)+'　'+at+'–'+(line.end-1)+' 帧';
+        clip.append(el('span',o.text||o.label||label));
+        line.strip.append(clip);
+      }
+    }
+  }
+  function inspect(s,c){
+    const a=assetFor(s,c),r=a.ref,video=!!c.crop;
+    const update=fn=>control(seq=>fn([...seq.clips,...seq.sounds].find(item=>item.id===c.id),seq));
+    const start=r.startFrame+c.from;
+    const panel=$('cut');
+    panel.append(el('h3',(video?'镜头':'声音')+'　'+a.name),
+      el('small','原片 '+secs(start)+' — '+secs(start+c.count)),
+      field('sourceIn','原片入点 · 帧',start,n=>update(item=>item.from=n-r.startFrame)),
+      field('length','时长 · 帧',c.count,n=>update(item=>item.count=n)),
+      field('position','成片起帧',c.at,n=>update(item=>item.at=n),video),
+      el('p','可用原片范围 '+r.startFrame+'–'+(r.startFrame+r.frameCount-1)+' 帧，流 '+(video?r.videoStream:r.audioStream)));
+    if(video){
+      const k=s.aspect,index=s.clips.findIndex(v=>v.id===c.id);
+      const tools=el('div');tools.className='tools';
+      for(const dir of [-1,1]){
+        const b=button(dir<0?'左移镜头':'右移镜头',()=>control(seq=>{
+          const [moved]=seq.clips.splice(index,1);
+          seq.clips.splice(index+dir,0,moved);
+        }));
+        b.disabled=!s.clips[index+dir];
+        tools.append(b);
+      }
+      const remove=button('移除画面，保留声音',()=>control(seq=>{
+        seq.clips.splice(index,1);
+        seq.focus=seq.clips[Math.min(index,seq.clips.length-1)].id;
+      }));
+      remove.disabled=s.clips.length===1;
+      panel.append(tools,remove,el('hr'),el('h3',(k==='portrait'?'竖版':'横版')+'取景'),
+        ...['水平','垂直'].map((name,i)=>field('crop'+i,name+'位置 %',c.crop[k][i],
+          n=>update(item=>item.crop[k][i]=n),false,100)),
+        el('p','只调整当前画幅的裁切位置。移动镜头时，原声和字幕留在原处。'));
+    }else{
+      panel.append(field('gain','音量 %',c.gain,n=>update(item=>item.gain=n),false,100),
+        el('p','横向拖动波形或修改成片起帧，调整声音进场时间。音量设为 0 可静音。'),
+        button('移除声音',()=>control(seq=>{
+          seq.sounds=seq.sounds.filter(v=>v.id!==c.id);
+          seq.focus=seq.clips[0].id;
+        })));
+    }
+  }
+
+  function refresh(t,selected,o){
+    const s=t.sequence,len=duration(t),[w,h]=dimensions(t);
+    document.body.classList.toggle('editing',!!s);
+    $('resolution').textContent=w+' × '+h+'　/　30 fps';
+    $('total').textContent=secs(len).replace(' s',' 秒');
+    $('frame').max=$('seek').max=len-1;
+    $('last').textContent='/ '+(len-1);
+    $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
+    for(const id of ['aspect','library','trace','sourceTime'])$(id).hidden=!s;
+    for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
+    $('timing').hidden=!s||!o;
+    $('cut').hidden=true;
+    $('sequence').hidden=!!t.series;
+    $('sequence').querySelector('span').textContent=s?'追加 MP4':'新建多段剪辑';
+    player.sync(s);
+    if(!s)return;
+    $('board').textContent=s.clips.length+' 个镜头';
+    $('import').hidden=$('settings').hidden=$('cities').hidden=$('example').hidden=true;
+    for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===s.aspect);
+    const clips=pictures(s);
+    for(const a of s.assets){
+      const first=clips.find(v=>v.asset===a.id);
+      const row=el('div');
+      const asset=button(a.name,()=>{if(first)choose(first.id,first.at);});
+      asset.replaceChildren(el('span',a.name));
+      if(first)asset.prepend(player.poster(a,first));
+      asset.title=a.name+' · '+secs(a.ref.frameCount);
+      const more=button('＋',()=>append({asset:a,from:0,count:Math.min(a.ref.frameCount,900-len)}));
+      more.title='再用一次画面与原声';more.disabled=len>=900;
+      const sound=button('♫',()=>control(seq=>{
+        const at=get().frame,id=crypto.randomUUID();
+        seq.sounds.push({id,at,asset:a.id,from:0,count:Math.min(a.ref.frameCount,len-at),gain:60});
+        seq.focus=id;
+      }));
+      sound.title='从指针处添加独立原声';sound.disabled=a.ref.audioStream==='mute';
+      row.append(asset,more,sound);$('library').append(row);
+    }
+    const current=[...clips,...s.sounds].find(c=>c.id===selected);
+    if(current){
+      $('hint').hidden=$('kind').hidden=true;
+      $('cut').hidden=false;
+      inspect(s,current);
+    }
+    if(o){
+      const span=o.span??{at:0,count:len};
+      $('timing').append(el('hr'),el('h3','显示时间'),
+        field('showAt','出现帧',span.at,at=>edit({span:{at,count:Math.min(span.count,len-at)}}),o.locked),
+        field('showFor','持续帧',span.count,count=>edit({span:{...span,count}}),o.locked));
+    }
+
+    // Pack non-overlapping sounds into the same row. Overlaps always
+    // remain visible and clickable, even if their waveforms are identical.
+    const lanes=[];
+    for(const c of [...s.sounds].sort((a,b)=>a.at-b.at)){
+      let slot=lanes.find(l=>l.at(-1).at+l.at(-1).count<=c.at);
+      if(!slot){slot=[];lanes.push(slot);}
+      slot.push(c);
+    }
+    const track=(name,items)=>{
+      const row=el('div'),strip=el('div');
+      row.className='track';strip.className='strip';
+      for(const c of items){
+        const a=assetFor(s,c),video=!!c.crop;
+        const b=button('',e=>{
+          const bounds=b.getBoundingClientRect();
+          const f=e.detail?Math.floor(c.count*(e.clientX-bounds.left)/bounds.width):0;
+          choose(c.id,c.at+Math.max(0,Math.min(c.count-1,f)));
+        });
+        b.className=video?'picture':'sound';
+        b.dataset.id=c.id;b.setAttribute('aria-pressed',c.id===selected);
+        b.style.left=c.at/len*100+'%';b.style.width=c.count/len*100+'%';
+        const label=a.name+'　'+(video?secs(c.count):c.gain+'%');
+        b.dataset.label=label;
+        b.title=label+'　'+c.at+'–'+(c.at+c.count-1)+' 帧';
+        if(video && c.count/len>.12)b.append(player.poster(a,c));
+        if(!video){
+          const wave=el('canvas');wave.width=Math.max(8,c.count*3);wave.height=40;
+          b.append(wave);player.waveform(wave,a,c);
+          dragSound(b,c,len);
+        }
+        b.append(el('span',label));
+        strip.append(b);
+      }
+      row.append(el('span',name),strip);$('lanes').append(row);
+    };
+    layers(t,len,selected);
+    track('画面',clips);
+    lanes.forEach((l,i)=>track('原声 '+(i+1),l));
+  }
+  return {append,refresh,clock};
+}

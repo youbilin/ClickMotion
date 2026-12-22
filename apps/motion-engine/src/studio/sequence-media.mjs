@@ -31,6 +31,16 @@ function checkWindow(meta,start,count){
 const videoCut=(start,count)=>`fps=fps=30:start_time=0:round=up,trim=start_frame=${start}:end_frame=${start+count},setpts=PTS-STARTPTS`;
 const audioCut=(start,count)=>'aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,'+
   `atrim=start_sample=${start*1600}:end_sample=${(start+count)*1600},asetpts=PTS-STARTPTS`;
+// Bind the selected source, window and stream IDs to the hashed proxy
+// itself. A valid stream number from a different edit must not pass.
+function binding({assetDigest,videoStream,audioStream,startFrame,frameCount}){
+  return ['clickmotion/1',assetDigest,videoStream,audioStream,startFrame,frameCount,30].join('/');
+}
+async function readBinding(name){
+  const result=await promisify(execFile)('ffprobe',['-v','error','-show_entries','format_tags=comment',
+    '-of','default=nokey=1:noprint_wrappers=1',name],{windowsHide:true});
+  return result.stdout.trim();
+}
 const encode=['-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart'];
 export async function prepareWindow(dir,{source,assetDigest,name,startFrame,frameCount,audioStream}){
   const original=file(dir,source);
@@ -44,12 +54,13 @@ export async function prepareWindow(dir,{source,assetDigest,name,startFrame,fram
     const audio=audioStream==='mute'?[]:['-map','0:'+audioStream,'-af',audioCut(startFrame,frameCount),'-c:a','aac'];
     await run(['-i',original,'-map','0:'+videoStream,'-vf',videoCut(startFrame,frameCount)+
       ",scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-      ...audio,...encode,'-preset','veryfast','-crf','18','-g','15',target]);
+      ...audio,'-metadata','comment='+binding({assetDigest,videoStream,audioStream,startFrame,frameCount}),...encode,'-preset','veryfast','-crf','18','-g','15',target]);
     const proxy=await probeMedia(target);
     if(proxy.nbFrames!==frameCount || proxy.hasAudio!==(audioStream!=='mute') || await hash(original)!==assetDigest)
       throw new Error('预览帧数、音轨或原片版本不一致');
     const ref=validateMediaProxy({schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:proxy.digest,
       videoStream,audioStream,startFrame,frameCount,fps:30},meta.inventory);
+    if(await readBinding(target)!==binding(ref))throw new Error('未能写入预览副本的来源');
     return {id:randomUUID(),source,media,name:String(name||'素材').trim().slice(0,80),ref};
   }catch(e){fs.rmSync(target,{force:true});throw e;}
 }
@@ -58,13 +69,15 @@ export async function verifySequence(dir,seq){
   const hashes=new Map(),metadata=new Map();
   for(const a of seq.assets){
     const original=file(dir,a.source),proxy=file(dir,a.media);
-    if(!metadata.has(original))metadata.set(original,fs.existsSync(original)?await probeMedia(original).catch(()=>null):null);
+    if(!metadata.has(original))metadata.set(original,
+      fs.existsSync(original)?await probeMedia(original).catch(()=>null):null);
     const meta=metadata.get(original);
     if(!hashes.has(proxy))hashes.set(proxy,await hash(proxy));
     const issues=diagnoseMediaProxy(a.ref,{assetDigest:meta?.digest??await hash(original),proxyDigest:hashes.get(proxy)});
     if(issues.length)throw new Error(a.name+' · '+issues.map(code=>messages[code]).join('，'));
     if(!meta)throw new Error(a.name+' · 原片无法读取');
     validateMediaProxy(a.ref,meta.inventory);
+    if(await readBinding(proxy)!==binding(a.ref))throw new Error(a.name+' · 预览副本与原片剪口或选轨不一致');
     streamChoice(meta,a.ref.audioStream);
     checkWindow(meta,a.ref.startFrame,a.ref.frameCount);
   }

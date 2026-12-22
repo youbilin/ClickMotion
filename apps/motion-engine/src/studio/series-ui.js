@@ -1,5 +1,6 @@
 import {member,setParameters} from './components.js';
 import {cityProject} from './city.js';
+import {dimensions} from './sequence.js';
 import {paint} from './scene.js';
 import {reviewChanges,recolor} from './proposals.js';
 
@@ -63,6 +64,11 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice}){
     const t=original||!view?scene:view.preview;
     $('looking').textContent=(city(member(t,view?.id))||t.name)+(original?' · 原版':' · 预览');
     $('compare').textContent=original?'查看预览':'查看原版';
+    const [w,h]=dimensions(t);
+    $('proof').width=w;
+    $('proof').height=h;
+    $('proof').style.aspectRatio=w+'/'+h;
+    $('proof').style.maxWidth=w<h?'240px':'';
     paint($('proof').getContext('2d'),t,frame,image,view?.id);
   }
 

@@ -12,7 +12,7 @@ import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 
-const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js'];
+const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 

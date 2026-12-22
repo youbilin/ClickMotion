@@ -1,8 +1,9 @@
 import {frames,fps} from './scene.js';
 const $=id=>document.getElementById(id);
-export function setupMedia({api,notice,run,stop,now,hasClip,place}){
+export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,append}){
   const media=$('media'),sample=$('sample');
-  let source,prepared,requestId=0;
+  let source,prepared,requestId=0,multi=false,label,owner;
+  const available=()=>900-(owner?.sequence?.clips.reduce((sum,c)=>sum+c.count,0)||0);
   function report(){
     ++requestId;
     prepared=null;
@@ -23,6 +24,8 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place}){
   }
   function showSource(data,c){
     source=data;
+    $('atLabel').hidden=$('focusLabel').hidden=multi;
+    $('windowLabel').hidden=!multi;
     const v=data.inventory.streams.find(s=>s.kind==='video');
     if(!v.displaySize)throw new Error('暂不支持此旋转方式');
     $('dimensions').textContent=v.codedSize.join(' × ')+' → '+v.displaySize.join(' × ')+'　'+v.rotationDeg+'°';
@@ -37,13 +40,27 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place}){
     $('end').max=data.videoEndMs/1000;
     $('focus').value=c?.focus?(c.focus.bbox.nx===0?'left':c.focus.bbox.nx>.5?'right':'center'):'';
     $('place').textContent=hasClip()?'替换底层视频':'放入画布';
+    if(multi){
+      $('end').value=Math.min(data.videoEndMs/1000,Math.min(300,available())/fps);
+      $('place').textContent=owner.sequence?'追加镜头':'创建多段作品';
+    }
     report();
     media.showModal();
   }
-  $('import').onclick=()=>{stop();$('picker').click();};
+  function pick(mode){
+    stop();
+    multi=mode;
+    owner=getScene();
+    if(mode && !available())return notice('时间线已满 30 秒，请先缩短镜头');
+    $('picker').click();
+  }
+  $('import').onclick=()=>pick(false);
+  $('sequence').onclick=()=>pick(true);
   $('picker').onchange=run(async()=>{
     const file=$('picker').files[0];
     if(!file)return;
+    label=file.name.replace(/\.mp4$/i,'');
+    owner??=getScene();
     $('picker').value='';
     if(file.size>2**31)throw new Error('请选择 2 GB 以内的 MP4');
     notice('正在复制到本地工程目录…');
@@ -53,7 +70,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place}){
     notice('');
     showSource(data);
   });
-  for(const id of ['audio','start','end','at','focus'])$(id).onchange=report;
+  for(const id of ['audio','start','end','at','focus','handles'])$(id).onchange=report;
   $('preview').onclick=async()=>{
     const id=++requestId;
     sample.pause();
@@ -61,6 +78,24 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place}){
     $('place').disabled=true;
     $('message').textContent='正在生成片段…';
     try{
+      if(multi){
+        const first=Math.round(+$('start').value*fps),end=Math.round(+$('end').value*fps);
+        const last=Math.floor(source.videoEndMs*fps/1000),extra=+$('handles').value;
+        const count=end-first;
+        if(first<0||count<1||end>last||count>available())throw new Error('请检查剪口，剩余 '+available()+' 帧可用');
+        const startFrame=Math.max(0,first-Math.min(extra,900-count));
+        const frameCount=Math.min(last,end+extra,startFrame+900)-startFrame;
+        const asset=await api('window',{data:{name:label,source:source.source,assetDigest:source.inventory.assetDigest,
+          startFrame,frameCount,audioStream:$('audio').value==='mute'?'mute':Number($('audio').value)}});
+        if(id!==requestId)return;
+        prepared={asset,from:first-startFrame,count};
+        sample.src=asset.media;
+        sample.currentTime=prepared.from/fps;
+        sample.muted=false;
+        $('place').disabled=false;
+        $('message').textContent='选中 '+count+' 帧，预览包含剪口余量。放入后可分别调整画面与声音。';
+        return;
+      }
       const k=$('focus').value;
       const bbox=k?{nx:{left:0,right:.8,center:.4}[k],ny:k==='center'?.4:0,nw:.2,nh:.2}:undefined;
       const clip=await api('prepare',{data:{source:source.source,videoSha256:source.inventory.assetDigest,
@@ -78,12 +113,17 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place}){
   $('place').onclick=()=>{
     if(!prepared)return;
     media.close();
-    place(prepared);
+    if(multi){
+      const current=getScene();
+      if(current.id!==owner.id||current.revision!==owner.revision)return notice('工程已变化，请重新导入');
+      append(prepared);
+    }else place(prepared);
   };
   $('cancel').onclick=()=>media.close();
   media.onclose=()=>{++requestId;sample.pause();};
   return async c=>{
     stop();
+    multi=false;
     const data=await api('source',{data:{source:c.source}});
     if(data.inventory.assetDigest!==c.videoSha256)throw new Error('原片已修改，请重新导入');
     showSource(data,c);

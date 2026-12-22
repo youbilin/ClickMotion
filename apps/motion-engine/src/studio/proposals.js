@@ -1,3 +1,4 @@
+import {duration} from './sequence.js';
 import {assignLayer, member, setParameters} from './components.js';
 
 const fields=['x','y','size','color','text'];
@@ -7,6 +8,8 @@ const header=scene=>({projectId:scene.id,baseRevision:scene.revision,
 
 export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   const base=header(scene);
+  if(scene.sequence)base.composition={fps:30,frames:duration(scene),
+    aspect:scene.sequence.aspect};
   check(Number.isSafeInteger(offset)&&offset>=0,'INVALID_OFFSET');
   if(scene.series&&!objectId&&!instanceId){
     return {...base,parameters:scene.series.parameters,instances:scene.series.instances.map(i=>i.id)};
@@ -20,6 +23,7 @@ export function readObjects(scene,{instanceId,objectId,offset=0}={}){
     objects:all.slice(offset,offset+6).map(o=>{
       const editable=fields.filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k)));
       return {id:o.id,kind:o.kind,slot:o.slot,instanceId:o.instance,locked:!!o.locked,
+        ...(o.span&&{at:o.span.at,count:o.span.count}),
         ...(o.keys.length>0&&{animated:true}),fields:Object.fromEntries(editable.map(k=>[k,o[k]]))};
     }),nextOffset:offset+6<all.length?offset+6:null};
 }

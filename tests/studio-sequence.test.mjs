@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {launchBrowser} from '../apps/motion-engine/src/render/browser.mjs';
+import {startStudio} from '../apps/motion-engine/src/studio/server.mjs';
+import {phone,streams} from './phone-fixture.mjs';
+
+test('Build and reopen a sequence in Studio, inspect both sides of a cut and recover the active sound',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cm-ui-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=phone(dir),server=await startStudio(dir);
+  const browser=await launchBrowser(),page=await browser.newPage({viewport:{width:1280,height:800}});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.setDefaultTimeout(10000);
+  const click=id=>page.locator('#'+id).click();
+  const fill=async(id,v)=>{const field=page.locator('#'+id);await field.fill(String(v));await field.blur();};
+  const set=async(id,v)=>{await fill(id,v);assert.equal(await page.inputValue('#'+id),String(v),await page.innerText('#notice'));};
+  const read=()=>JSON.parse(fs.readFileSync(path.join(dir,fs.readdirSync(dir).find(n=>n.endsWith('.motion.json'))))).timeline;
+  try{
+    await page.goto(server.url);
+    for(const channel of ['2','mute','1']){
+      await click('sequence');
+      await page.setInputFiles('#picker',file);
+      await page.locator('#media').waitFor();
+      assert.ok(await page.isDisabled('#preview'));
+      await page.selectOption('#audio',channel);
+      await fill('start',.3);await fill('end',1.3);
+      await click('preview');
+      await page.waitForFunction(()=>!document.querySelector('#preview').disabled);
+      assert.ok(await page.isEnabled('#place'),await page.innerText('#message'));
+      await click('place');
+    }
+    assert.equal(await page.locator('.picture').count(),3);
+    assert.equal(await page.locator('.sound').count(),2);
+    await click('portrait');
+    await set('crop0',10);
+    await click('text');await fill('copy','标题');
+    await set('showAt',29);await set('showFor',23);
+    await page.locator('.sound').first().click();
+    const wave=await page.locator('.sound').first().boundingBox();
+    await page.mouse.move(wave.x+10,wave.y+8);
+    await page.mouse.down();await page.mouse.move(wave.x+10+wave.width/3,wave.y+8,{steps:6});
+    await page.mouse.up();
+    assert.equal(await page.inputValue('#position'),'10');
+    await set('position',0);await set('length',45);await set('gain',42);
+    await fill('frame',30);
+    await click('trace');await page.locator('#origin').waitFor();
+    assert.match(await page.innerText('#matches'),/PTS/);
+    assert.match(await page.innerText('#matches'),/流 2/);
+    await click('dismiss');
+    await fill('frame',25);
+    await click('play');
+    await page.waitForFunction(()=>Number(document.querySelector('#frame').value)>35);
+    await click('play');
+    await click('save');
+    await page.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
+    const s=read().sequence;
+    assert.deepEqual(s.assets.map(a=>a.ref.audioStream),[2,'mute',1]);
+    assert.equal(s.sounds[0].id,s.focus);
+    assert.equal(s.sounds[0].gain,42);
+    await page.reload();await click('open');await page.locator('#files button').first().click();
+    await page.locator('#gain').waitFor();
+    assert.equal(await page.inputValue('#gain'),'42');
+    await click('undo');
+    await page.waitForFunction(()=>document.querySelector('#gain').value==='80');
+    assert.equal(await page.locator('.sound[aria-pressed=true]').getAttribute('data-id'),s.focus);
+    await click('redo');
+    await page.waitForFunction(()=>document.querySelector('#gain').value==='42');
+    await click('export');
+    await page.waitForFunction(()=>!document.querySelector('#export').disabled,null,{timeout:60000});
+    assert.ok(await page.isVisible('#result'),await page.innerText('#notice'));
+    const v=streams(path.join(dir,await page.getAttribute('#result','href')))[0];
+    assert.deepEqual([v.width,v.height,v.nb_frames],[720,1280,'90']);
+    assert.deepEqual(read().sequence,s);
+    assert.equal(read().shots[0].objects[0].span.at,29);
+    fs.appendFileSync(path.join(dir,s.assets[0].media),'changed');
+    await click('undo');
+    await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('预览副本已更换'));
+    assert.equal(await page.inputValue('#gain'),'42');
+    assert.deepEqual(errors,[]);
+  }catch(e){
+    console.error(errors,await page.innerText('#notice'),await page.innerText('#message'));
+    throw e;
+  }finally{await browser.close();await server.close();}
+});

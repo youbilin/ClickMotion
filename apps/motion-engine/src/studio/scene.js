@@ -135,6 +135,11 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false) {
       ctx.font='bold '+o.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
       w=ctx.measureText(o.text).width || 12;
       h=o.size*1.2;
+      if(scene.sequence){
+        ctx.shadowColor='#00152999';
+        ctx.shadowBlur=10;
+        ctx.shadowOffsetY=2;
+      }
       ctx.fillText(o.text,x,y);
     } else {
       ctx.beginPath();

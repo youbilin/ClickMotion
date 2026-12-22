@@ -118,3 +118,68 @@ select{background:#15161b;padding:7px;border-radius:6px;border:0;max-width:164px
 #status{overflow-wrap:anywhere}
 #changes .current{background:#34323f}
 @media(max-width:980px){header{gap:2px;padding:0 10px}strong{margin-right:2px}aside{padding:14px 10px}#state{font-size:10px}}
+#sequence{width:100%;display:flex;justify-content:center;align-items:center;gap:8px;background:#254943;color:#b4f3df;margin-bottom:8px;padding-block:10px}
+#sequence:hover{background:#366059}
+body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px,1fr) clamp(228px,32vh,340px)}
+.editing article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/16}
+.editing aside{padding-block:14px}
+.editing h3{margin-bottom:10px}
+.editing hr{margin:12px 0}
+.editing #settings+div+hr{display:none}
+.editing #layers button{padding-block:6px}
+.editing .bar{gap:10px}
+.editing #ruler{position:sticky;top:0;background:var(--panel)}
+.editing #resolution,.editing #total,#sourceTime{font-variant-numeric:tabular-nums}
+#aspect{gap:2px;background:#24252d;border-radius:7px;padding:3px}
+#aspect button{font-size:12px;padding:4px 9px;color:#bfbfcb;background:none}
+#aspect [aria-pressed=true]{color:#f0eaff;background:#48415f}
+#library>div{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px}
+#library button{overflow:hidden;text-overflow:ellipsis;text-align:left;padding:6px 5px}
+#library button:first-child span{overflow:hidden;text-overflow:ellipsis}
+#library button+button{color:#a9b6c9;font-size:15px}
+#cut h3,#matches button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cut small{display:block;color:#adc6e5;margin:10px 0 16px}
+#cut p{line-height:1.55;margin:11px 0 16px}
+#cut input:disabled{color:#999fae}
+#trace{background:#353444;color:#ded7ff;padding:5px 10px}
+#sourceTime{color:#b2c5d6;font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#notice:empty{display:none}
+#notice:not(:empty)+a{flex:none}
+#notice{max-width:60%;overflow-wrap:anywhere}
+#origin{padding:20px;width:480px}
+#origin .bar{padding:0;margin-bottom:14px}
+#matches button{width:100%;text-align:left;background:#343844}
+#matches p{margin:5px 10px 13px}
+.strip{position:relative;height:34px}
+.strip button{position:absolute;top:1px;height:32px;padding:0 9px;border-radius:5px;overflow:hidden;display:flex;align-items:center;border:1px solid #202127}
+.strip .picture{background:#315783;color:#e0eeff}
+.strip .sound{background:#20504b;color:#ddfff2;cursor:grab;touch-action:none}
+.strip .sound:active{cursor:grabbing;z-index:1}
+#cut>button{color:#ffc1ac;font-size:12px}
+.strip button:hover{filter:brightness(1.2)}
+.strip [aria-pressed=true]{box-shadow:inset 0 0 0 2px #ddd5ff}
+.strip button span{position:relative;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.strip canvas{position:absolute;width:100%;height:100%;left:0;top:0;opacity:.52;box-shadow:none;pointer-events:none}
+.sound span{background:#173634bd;padding:2px 5px;border-radius:3px}
+#lanes .track>span{padding:5px 6px;color:#c4c8d6}
+#lanes{margin-bottom:4px}
+.editing .track{min-height:27px}
+.editing .clip{height:21px;background:#494364}
+.editing .clip:hover{background:#5a527d}
+.editing .track button{font-size:12px}
+.editing .track{grid-template-columns:var(--left) minmax(0,1fr)}
+.editing #ticks{background-size:100% 4px}
+@media(max-width:1030px){.editing #resolution{display:none}.editing header{gap:0}.editing .bar{padding-inline:10px}}
+#library button:first-child{display:flex;align-items:center;gap:7px;min-width:0}
+#library img,.strip img{width:44px;height:25px;object-fit:cover;border-radius:3px;flex:none}
+.strip img{margin:0 8px 0 -4px}
+#matches video{max-height:230px;margin-bottom:10px;background:#15161a}
+.graphics{position:relative;height:25px}
+.graphics .clip{position:absolute;top:2px}
+.graphics span{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;pointer-events:none;line-height:21px;padding-inline:10px;font-size:11px;color:#e1dcff}
+.graphics .chosen{outline:1px solid var(--accent)}
+.editing #rows .track>span{color:#c6c5d3;padding-inline:6px}
+.editing #rows .track{min-height:25px}
+.editing footer{padding-bottom:8px}
+.editing footer>.bar{height:41px}
+@media(min-height:870px){body.editing{grid-template-rows:58px minmax(312px,1fr) clamp(262px,32vh,340px)}}

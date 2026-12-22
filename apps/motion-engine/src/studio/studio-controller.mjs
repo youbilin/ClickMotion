@@ -45,6 +45,16 @@ export function createStudioController(initialTimeline, { saved, validate = () =
     };
   }
 
+  // Keep the active clip in saved undo snapshots without spending an undo
+  // step on navigation. The revision still guards cross-window saves.
+  function focus(id){
+    const s=state.timeline.sequence;
+    if(!s||s.focus===id)return;
+    const next={...state.timeline,sequence:{...s,focus:id},revision:state.revision+1};
+    validate(next);
+    state={timeline:next,revision:next.revision};
+  }
+
   function change(transform) {
     const next = structuredClone(state.timeline);
     transform(next);
@@ -208,6 +218,7 @@ export function createStudioController(initialTimeline, { saved, validate = () =
   return {
     validate,
     fieldRevision: key => fieldAudit.get(key) || 0,
+    focus,
     historyStatus: () => ({canUndo:!!undoStack.length,canRedo:!!redoStack.length}),
     serialize: () => structuredClone({ ...pack(snapshot()), undo:undoStack.map(pack), redo:redoStack.map(pack) }),
     change,

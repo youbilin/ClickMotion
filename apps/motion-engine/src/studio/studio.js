@@ -1,5 +1,8 @@
-import { openProject, layer, at, move, paint, project, frames, fps, width, height } from './scene.js';
+import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
+import {duration,dimensions,projectPoint,includesFrame} from './sequence.js';
+import {setupSequence} from './sequence-ui.js';
+import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
 import { setupMedia } from './media-ui.js';
@@ -13,7 +16,9 @@ video.preload='auto';
 video.onseeked=()=>{if(!anim)draw();};
 video.onloadeddata=()=>draw();
 video.onerror=()=>notice('片段读取失败，请重新导入');
+let frames=180,playToken=0;
 function picture(){
+  if(scene.sequence)return player.picture(scene.sequence,frame);
   const c=scene.clip;
   if(c?.media!==videoKey){
     video.pause();
@@ -39,7 +44,7 @@ const preferred=()=>objects().find(o=>o.slot==='title')?.id;
 const allowed=(o,k)=>!o.locked&&(!o.instance||o.editable.includes(k));
 const target=()=>objects().find(o=>o.id===selected);
 const title=o=>o.label||(o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
-const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1);
+const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1||!!scene.sequence);
 const notice=m=>$('notice').textContent=m;
 const button=(text,fn)=>{
   const b=document.createElement('button');
@@ -55,6 +60,8 @@ async function api(name,body) {
 }
 const run=fn=>async()=>{try{await fn();}catch(e){notice(e.message);refresh();}};
 function stop(){
+  playToken++;
+  player.pause();
   video.pause();
   cancelAnimationFrame(anim);
   anim=null;
@@ -69,6 +76,7 @@ function load(data,revision=null){
   scene=next.getState().timeline;
   instanceId=scene.series?.instances[0].id;
   frame=instanceId?60:0;
+  $('tracks').parentElement.scrollTop=0;
   selected=preferred();
   $('result').hidden=true;
   dialog.close();
@@ -83,6 +91,7 @@ function update(fn){
 const edit=patch=>update(()=>studio.editObject('main',selected,patch));
 const modify=fn=>update(()=>studio.change(fn));
 function draw(){
+  sequenceUI.clock(scene,frame);
   boxes=paint(ctx,scene,frame,picture(),instanceId);
   const box=boxes.find(b=>b.id===selected);
   if(box&&!anim&&target()?.kind!=='vector'){
@@ -94,7 +103,7 @@ function draw(){
   }
   $('seek').value=$('frame').value=frame;
   $('clock').textContent=(frame/fps).toFixed(2)+' s';
-  $('head').style.setProperty('--pct',frame/(frames-1));
+  $('head').style.setProperty('--pct',frame/Math.max(1,frames-1));
   const o=target();
   if(o){
     const {x,y}=at(o,frame);
@@ -111,12 +120,19 @@ function seek(f){
 function select(id){
   stop();
   selected=id;
+  studio.focus(id);
   refresh();
 }
 function refresh(){
   const data=studio.getState(), history=studio.historyStatus();
   if(scene?.revision!==data.revision)$('result').hidden=true;
   scene=data.timeline;
+  frames=duration(scene);
+  frame=Math.min(frames-1,frame);
+  if(scene.sequence)selected=scene.sequence.focus;
+  const [w,h]=dimensions(scene);
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+  $('example').hidden=$('kind').hidden=false;
   if(!member(scene,instanceId))instanceId=scene.series?.instances[0].id;
   refreshSeries(scene,instanceId);
   $('import').hidden=scene.series?.type==='city';
@@ -129,7 +145,10 @@ function refresh(){
   $('layers').replaceChildren();
   $('rows').replaceChildren();
   for(const item of [...objects()].reverse()){
-    const pick=()=>select(item.id);
+    const pick=()=>{
+      select(item.id);
+      if(item.span&&!includesFrame(item.span,frame))seek(item.span.at);
+    };
     const b=button((item.locked?'▣ ':'')+title(item),pick);
     const swatch=document.createElement('i');
     swatch.style.background=item.color;
@@ -140,11 +159,17 @@ function refresh(){
     row.className='track';
     if(item.id===selected){b.className='selected';row.classList.add('active');}
     clip.className='clip';
-    clip.onclick=e=>{pick();seek((frames-1)*e.offsetX/clip.clientWidth);};
-    for(const k of item.keys){
+    const span=item.span||{at:0,count:frames};
+    clip.style.marginLeft=100*span.at/frames+'%';
+    clip.style.width=100*span.count/frames+'%';
+    clip.onclick=e=>{
+      const f=span.at+Math.min(span.count-1,Math.floor(span.count*e.offsetX/clip.clientWidth));
+      pick();seek(f);
+    };
+    for(const k of item.keys.filter(k=>includesFrame(span,k.frame))){
       const dot=button('',e=>{e.stopPropagation();pick();seek(k.frame);});
       dot.title='第 '+k.frame+' 帧';
-      dot.style.left=(100*k.frame/(frames-1))+'%';
+      dot.style.left=(100*(k.frame-span.at)/Math.max(1,span.count-1))+'%';
       clip.append(dot);
     }
     row.append(button(title(item),pick),clip);
@@ -193,12 +218,8 @@ function refresh(){
     $('down').disabled=o.locked||o===objects()[0]||!!objects()[objects().indexOf(o)-1]?.instance;
     $('keys').replaceChildren(...o.keys.map(k=>button('◆ '+k.frame,()=>seek(k.frame))));
   }
+  sequenceUI.refresh(scene,selected,o);
   draw();
-}
-for(let i=0;i<=6;i++){
-  const tick=document.createElement('span');
-  tick.textContent=i+'s';
-  $('ticks').append(tick);
 }
 $('new').onclick=()=>load(project());
 // Example projects are independent documents.
@@ -208,7 +229,10 @@ $('open').onclick=run(async()=>{
   const entries=await api('list');
   $('files').replaceChildren(...entries.map(e=>button(e.name+'　'+new Date(e.modified).toLocaleString(),
     run(async()=>{const doc=await api(e.file);
-      if(doc.timeline.clip)await api('verify',{data:doc});
+      if(doc.timeline.clip||doc.timeline.sequence){
+        try{await api('verify',{data:doc});}
+        catch(e){dialog.close();throw e;}
+      }
       load(doc,doc.revision);}))));
   if(!entries.length) $('files').textContent='保存作品后可以在这里重新打开。';
   dialog.showModal();
@@ -230,25 +254,37 @@ $('export').onclick=run(async()=>{
     await save();
     if(current!==studio || dirty()) throw new Error('作品已变化，请重新导出');
     const revision=scene.revision, version=instanceId;
-    notice('正在导出 180 帧…');
+    notice('正在导出 '+frames+' 帧…');
     const {key}=await api('export',{data:studio.serialize(),instanceId:version});
     if(current!==studio)return;
     if(instanceId!==version||scene.revision!==revision)return notice('旧版本已导出至工程目录，请重新导出当前作品');
     $('result').href=key;
-    $('result').download=scene.name+(version?'-'+version:'')+'.mp4';
+    $('result').download=scene.name+(version?'-'+version:scene.sequence?'-'+scene.sequence.aspect:'')+'.mp4';
     $('result').hidden=false;
     notice('已导出至工程目录');
   }finally{$('export').disabled=false;}
 });
-$('undo').onclick=()=>update(()=>studio.undo());
-$('redo').onclick=()=>update(()=>studio.redo());
+for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
+  const current=studio,rev=scene.revision;
+  if(scene.sequence){
+    stop();
+    const next=studio.serialize()[action].at(-1);
+    if(!next)return;
+    await api('verify',{data:next.timeline});
+    if(current!==studio||rev!==scene.revision)return;
+  }
+  update(()=>studio[action]());
+});
 $('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);
 $('name').onchange=e=>modify(t=>t.name=e.target.value.trim());
 for(const type of ['text','circle']) $(type).onclick=()=>{
   const o=layer(type);
   selected=o.id;
-  modify(t=>t.shots[0].objects.push(o));
+  modify(t=>{
+    t.shots[0].objects.push(o);
+    if(t.sequence)t.sequence.focus=o.id;
+  });
 };
 for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
   $(id).onclick=()=>modify(t=>{
@@ -256,6 +292,7 @@ for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
     if(i<0 || arr[i].instance || arr[i].locked)return;
     const [o]=arr.splice(i,1);
     if(d) arr.splice(i+d,0,o);
+    else if(t.sequence)t.sequence.focus=t.sequence.clips[0].id;
   });
 }
 $('layerName').onchange=e=>edit({label:e.target.value.trim()});
@@ -271,36 +308,41 @@ $('key').onclick=()=>{
 $('seek').oninput=$('frame').onchange=e=>seek(+e.target.value);
 $('back').onclick=()=>seek(0);
 $('next').onclick=()=>seek(frame+1);
-$('play').onclick=()=>{
+$('play').onclick=run(async()=>{
   if(anim){stop();draw();return;}
-  const start=performance.now()-(frame===frames-1?0:frame)*1000/fps;
+  const first=frame===frames-1?0:frame;
+  const token=++playToken;
+  const start=performance.now();
+  const clock=scene.sequence?await player.play(scene.sequence,first):()=>first+(performance.now()-start)*fps/1000;
+  if(token!==playToken||!clock)return;
   $('play').textContent='Ⅱ';
-  function tick(now){
-    frame=Math.max(0,Math.floor((now-start)*fps/1000));
+  function tick(){
+    frame=Math.max(0,Math.floor(clock()));
     if(frame>=frames) return seek(frames-1);
     draw();
     anim=requestAnimationFrame(tick);
   }
   anim=requestAnimationFrame(tick);
-};
+});
 function point(e){
   const b=canvas.getBoundingClientRect();
-  return [(e.clientX-b.left)*width/b.width,(e.clientY-b.top)*height/b.height];
+  return [(e.clientX-b.left)*canvas.width/b.width,(e.clientY-b.top)*canvas.height/b.height];
 }
 canvas.onpointerdown=e=>{
   const [x,y]=point(e);
-  const layers=objects();
+  const layers=objects().filter(o=>!o.span||includesFrame(o.span,frame));
   const hit=boxes.findLast((b,i)=>layers[i].kind!=='vector' && (layers[i].kind==='circle'?
     Math.hypot(x-b.x-b.w/2,y-b.y-b.h/2)<=b.w/2:x>=b.x&&y>=b.y&&x<b.x+b.w&&y<b.y+b.h));
   select(hit?.id);
   if(!hit||!allowed(target(),'x')||!allowed(target(),'y'))return;
   canvas.setPointerCapture(e.pointerId);
   const o=target(),p=at(o,frame);
-  drag={original:structuredClone(o),dx:p.x-x,dy:p.y-y};
+  const [px,py]=projectPoint(scene,x,y,true);
+  drag={original:structuredClone(o),dx:p.x-px,dy:p.y-py};
 };
 canvas.onpointermove=e=>{
   if(!drag)return;
-  const [x,y]=point(e);
+  const [x,y]=projectPoint(scene,...point(e),true);
   drag.patch=move(drag.original,frame,Math.round(x+drag.dx),Math.round(y+drag.dy));
   Object.assign(target(),drag.patch);
   draw();
@@ -318,7 +360,9 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
-const editClip=setupMedia({api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene.clip,place:clip=>{
+const player=sequencePlayer({draw,notice,playing:()=>!!anim});
+const sequenceUI=setupSequence({button,get:()=>({scene,frame}),modify,edit,select,seek,load,player,api,run,stop});
+const editClip=setupMedia({getScene:()=>scene,append:sequenceUI.append,api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene.clip,place:clip=>{
   modify(t=>t.clip=clip);
   seek(clip.atFrame);
 }});

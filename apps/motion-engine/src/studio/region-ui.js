@@ -124,6 +124,7 @@ export function setupRegions({get,modify,seek,stop,button}){
       return b;
     }));
     help.textContent=!size?'正在载入原片预览…':!r?'在左侧拖出一个框，标记需要保留的区域。':
+      gapAt(r,frame)?.reason==='cut'?'疑似切镜。请先核对两侧画面，确有切换时分镜头标记。':
       gapAt(r,frame)?'框的位置未经确认。请在目标清晰时补框，再点「双向修复」。':
       box?'拖动或重新框选后，可从当前关键帧向两侧修复。':'当前帧在标记范围外。可调整起止帧或覆盖整个镜头。';
     review(r,frame);

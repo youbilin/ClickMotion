@@ -96,6 +96,15 @@ test('Stop on a crossing reversal, hard cut or unreadable sample. Repair cannot 
   const cut=run(region(),10,false,f=>tile(f,f+15,f<35?0:240)).region;
   assert.equal(cut.stop,30);assert.deepEqual(cut.gaps,[{from:31,count:5,reason:'cut'}]);
   assert.equal(trackBounds(cut,clip,30,true).hi,30);
+  // Coming from the second scene cannot clear a cut by landing on
+  // the first frame after it, without seeing the preceding picture.
+  cut.keys.splice(-1,0,key(45));
+  const post=run(cut,45,true,f=>tile(f,f+15,240)).region;
+  assert.equal(post.keys.find(k=>k.frame>30).frame,36);
+  assert.deepEqual(post.gaps,cut.gaps);
+  syncMarks(post,33);
+  assert.deepEqual(trackBounds(post,clip,33,true),{lo:33,hi:33});
+  assert.deepEqual(post.gaps,cut.gaps);
   const missing=run(region(),10,false,f=>f===25?null:tile(f)).region;
   assert.equal(missing.stop,20);assert.equal(missing.gaps[0].reason,'decode');
 });

@@ -63,7 +63,8 @@ export function syncMarks(r,manual,added=[]){
   const gaps=visibleGaps(r,r);
   if(gaps.length)r.gaps=gaps;
   else delete r.gaps;
-  if(manual!==undefined)markRange(r,manual,manual+1);
+  // A corrected box cannot confirm where the scene actually changed.
+  if(manual!==undefined&&gapAt(r,manual)?.reason!=='cut')markRange(r,manual,manual+1);
 }
 
 export function trackSummary(c){

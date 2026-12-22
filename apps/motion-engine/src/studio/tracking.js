@@ -17,7 +17,8 @@ export function trackBounds(r,clip,start,repair){
   for(const g of r.gaps??[]){
     if(g.reason!=='cut')continue;
     if(start<g.from)hi=Math.min(hi,g.from-1);
-    else lo=Math.max(lo,g.from);
+    else if(start>=g.from+g.count)lo=Math.max(lo,g.from+g.count);
+    else return {lo:start,hi:start};
   }
   return {lo,hi};
 }

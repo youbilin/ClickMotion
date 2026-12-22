@@ -4,6 +4,9 @@ import {assignLayer, member, setParameters} from './components.js';
 const fields=['x','y','size','color','text'];
 const controls=['metalness','roughness','light','power','yaw','pitch','zoom'];
 const exposed=o=>o.kind==='model'?[...fields,...controls]:fields;
+// A keyed transform has no single current value without a playhead time.
+const animated=(o,k)=>!!(o?.keys?.length&&['x','y'].includes(k)||
+  o?.kind==='model'&&o.orbit.length&&['yaw','pitch','zoom'].includes(k));
 const check=(ok,msg)=>{if(!ok)throw new Error(msg);};
 const header=scene=>({projectId:scene.id,baseRevision:scene.revision,
   ...(scene.series&&{component:scene.series.type,version:scene.series.version})});
@@ -23,7 +26,8 @@ export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   check(objectId===undefined||all.length,'OBJECT_NOT_FOUND');
   return {...base,...(instance&&{instanceId,params:instance.params}),
     objects:all.slice(offset,offset+6).map(o=>{
-      const editable=exposed(o).filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k)));
+      const editable=exposed(o).filter(k=>Object.hasOwn(o,k)&&(!o.instance||o.editable.includes(k))&&
+        (o.kind!=='model'||!animated(o,k)));
       return {id:o.id,kind:o.kind,slot:o.slot,instanceId:o.instance,locked:!!o.locked,
         ...(o.span&&{at:o.span.at,count:o.span.count}),
         ...(o.kind==='model'&&{material:o.model.materials[o.material].name,cameraKeys:o.orbit.length}),
@@ -63,15 +67,14 @@ export function reviewChanges(studio,request,apply=false){
       check(allowed,'FIELD_NOT_EXPOSED');
       check(['string','number'].includes(typeof to) && (typeof to!=='number'||Number.isFinite(to)),'INVALID_VALUE');
       const from=target[field];
-      if(from===to)continue;
+      if(from===to&&!(layer?.kind==='model'&&animated(layer,field)))continue;
       const item={id,field,from,to};
       const locked=instance?scene.shots[0].objects.some(o=>o.instance===id && o.locked &&
         Object.values(o.bind).includes(field)):layer.locked;
       const model=layer?.kind==='model';
       const switched=model&&['color','roughness','metalness'].includes(field)&&studio.fieldRevision('main:'+id+':material')>baseRevision;
-      const keyed=model&&layer.orbit.length&&['yaw','pitch','zoom'].includes(field);
       const reason=locked?'LOCKED':switched||studio.fieldRevision(token)>baseRevision?'MODIFIED':
-        keyed||(layer?.keys.length && ['x','y'].includes(field))?'ANIMATED':null;
+        animated(layer,field)?'ANIMATED':null;
       if(reason){conflicts.push({...item,reason});continue;}
       if(instance)setParameters(scene,id,{[field]:to});
       else assignLayer(scene,layer,{[field]:to});

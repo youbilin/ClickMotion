@@ -16,6 +16,28 @@ function rgb(values){
   }).join('');
 }
 
+// Bound decoded pixels before allocating a browser texture. The GLB byte
+// limit alone says little about a highly compressed image.
+function imageSize(data,type){
+  if(type==='image/png'){
+    check(data.length>=33&&data.readUInt32BE(0)===0x89504e47&&data.readUInt32BE(12)===0x49484452,'PNG 贴图损坏');
+    return [data.readUInt32BE(16),data.readUInt32BE(20)];
+  }
+  check(data[0]===255&&data[1]===216,'JPEG 贴图损坏');
+  let pos=2;
+  while(pos+9<data.length&&data[pos]===255){
+    while(data[pos]===255)pos++;
+    const marker=data[pos++];
+    if(pos+7>data.length||marker===218||marker===217)break;
+    const length=data.readUInt16BE(pos);
+    if(length<2||pos+length>data.length)break;
+    if([192,193,194].includes(marker)&&length>=7)
+      return [data.readUInt16BE(pos+5),data.readUInt16BE(pos+3)];
+    pos+=length;
+  }
+  throw new Error('模型 · 无法读取 JPEG 尺寸');
+}
+
 // Inspect the container before any browser loader sees the bytes. Only
 // embedded binary resources are supported. No author scripts or resolvers.
 export function inspectGlb(data){
@@ -49,8 +71,15 @@ export function inspectGlb(data){
     check(positive(width)&&Number.isSafeInteger(offset)&&offset>=0&&positive(stride)&&stride>=width&&
       offset+(a.count-1)*stride+width<=view.byteLength,'顶点或动画数据越界');
   }
-  for(const img of images)check(!('uri' in img)&&index(bufferViews,img.bufferView)&&
-    ['image/png','image/jpeg'].includes(img.mimeType),'请将 PNG / JPEG 贴图嵌入 GLB');
+  let pixels=0;
+  for(const img of images){
+    check(!('uri' in img)&&index(bufferViews,img.bufferView)&&
+      ['image/png','image/jpeg'].includes(img.mimeType),'请将 PNG / JPEG 贴图嵌入 GLB');
+    const view=bufferViews[img.bufferView],start=end+8+(view.byteOffset??0);
+    const [w,h]=imageSize(data.subarray(start,start+view.byteLength),img.mimeType);
+    check(positive(w)&&positive(h)&&w<=4096&&h<=4096&&(pixels+=w*h)<=32*1024*1024,
+      '贴图单边最多 4096 像素，总面积不能超过 32 Mi 像素');
+  }
   for(const tex of textures)check(index(images,tex.source),'找不到内嵌贴图');
   const slots=new Set(),seen=new Set();
   let triangles=0;
@@ -73,6 +102,16 @@ export function inspectGlb(data){
   }
   for(const id of scenes[g.scene??0].nodes??[])visit(id);
   check(triangles>=1&&slots.size<=64,'默认场景为空或材质过多');
+  for(const clip of animations){
+    check(Array.isArray(clip.channels)&&clip.channels.length>0&&clip.channels.length<=4096,'动画通道无效');
+    for(const channel of clip.channels){
+      check(index(clip.samplers,channel.sampler)&&seen.has(channel.target?.node)&&
+        ['translation','rotation','scale','weights'].includes(channel.target.path),'动画引用了未知部件或属性');
+      const s=clip.samplers[channel.sampler];
+      check(index(accessors,s.input)&&index(accessors,s.output)&&
+        ['LINEAR','STEP','CUBICSPLINE'].includes(s.interpolation??'LINEAR'),'动画采样器无效');
+    }
+  }
   const surfaces=Array.from(slots,slot=>{
     const m=materials[slot],p=m?.pbrMetallicRoughness??{};
     for(const tex of [p.baseColorTexture,p.metallicRoughnessTexture,m?.normalTexture,m?.emissiveTexture,m?.occlusionTexture])

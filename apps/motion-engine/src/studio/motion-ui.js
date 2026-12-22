@@ -1,0 +1,188 @@
+import {motionLayer,validateScene} from './scene.js';
+import {duration,includesFrame} from './sequence.js';
+import {defineMotion,definition,instances,valueOf,installMotion,setInput,drawMotion} from './motion.js';
+import {builtins} from './motion-presets.js';
+
+const $=id=>document.getElementById(id);
+const el=(tag,text='')=>{const v=document.createElement(tag);v.textContent=text;return v;};
+
+function preview(canvas,d,frame,o={params:{},span:{at:0}}){
+  const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+  ctx.clearRect(0,0,w,h);
+  const size=90*Math.min(w/d.width,h/d.height);
+  ctx.save();
+  drawMotion(ctx,d,{...o,size},frame+o.span.at,w/2,h/2);
+  ctx.restore();
+}
+
+export function setupMotions({get,add,draw,stop,modify,button,seek}){
+  const dialog=$('motionGallery'),slider=$('motionSeek'),list=$('motionList');
+  let selected,anim,serial=0;
+  function pause(){
+    cancelAnimationFrame(anim);
+    anim=null;
+    $('motionPlay').textContent='▶';
+  }
+  function paint(){
+    preview($('motionPreview'),selected.d,+slider.value,selected.sample);
+    $('motionFrame').textContent=slider.value+' 帧';
+  }
+  function choose(item,d,importing){
+    pause();
+    const {scene,frame,o}=get();
+    const current=definition(scene,{motion:d.id});
+    const affected=instances(scene,d.id);
+    const upgrade=!!(importing&&current);
+    const sample=upgrade?(o?.motion===d.id?o:affected[0]):undefined;
+    const action=$('placeMotion');
+    action.disabled=false;
+    action.textContent=upgrade?'更新 '+affected.length+' 个实例':'添加到画布';
+    $('motionInfo').textContent=d.name+'　v'+d.version;
+    $('motionDescription').textContent=d.width+' × '+d.height+'　·　'+
+      (Object.values(d.inputs).map(p=>p.label).join(' / ')||'固定图形');
+    $('motionStatus').textContent=upgrade?'v'+current.version+' → v'+d.version+'，保留各实例的手动参数与位置。':
+      '从第 '+frame+' 帧开始';
+    for(const b of list.children)b.setAttribute('aria-pressed',String(b===item));
+    selected={d,upgrade,sample};
+    try{
+      const trial=structuredClone(scene);
+      if(importing||!current)installMotion(trial,d);
+      if(!upgrade)trial.shots[0].objects.push(motionLayer(trial,d.id));
+      validateScene(trial);
+    }catch(e){
+      action.disabled=true;
+      $('motionStatus').textContent=e.message;
+      selected.sample=undefined;
+    }
+    const last=Math.max(179,...d.parts.flatMap(p=>Object.values(p).filter(Array.isArray).map(v=>v.at(-1)[0])));
+    slider.max=last;
+    slider.value=sample&&includesFrame(sample.span,frame)?Math.min(last,frame-sample.span.at):42;
+    paint();
+  }
+  function entry(d,importing=false){
+    const item=button('',()=>choose(item,d,importing));
+    const image=el('canvas');
+    image.width=128;image.height=84;
+    preview(image,d,42);
+    const desc=el('span',d.name);
+    desc.append(el('small',(importing?'待导入':definition(get().scene,{motion:d.id})?'工程':'内置')+'  ·  v'+d.version));
+    item.dataset.motion=d.id;
+    item.append(image,desc);
+    list.append(item);
+    return item;
+  }
+  $('addMotion').onclick=()=>{
+    stop();
+    const {scene,o}=get();
+    list.replaceChildren();
+    const options=[...(scene.motions??[]),...builtins().filter(d=>!definition(scene,{motion:d.id}))];
+    const items=options.map(d=>entry(d));
+    dialog.showModal();
+    (items.find(b=>b.dataset.motion===o?.motion)??items[0]).click();
+  };
+  $('closeMotion').onclick=()=>dialog.close();
+  dialog.onclose=()=>{pause();serial++;selected=null;};
+  slider.oninput=()=>{pause();paint();};
+  $('motionPlay').onclick=()=>{
+    if(anim)return pause();
+    const start=performance.now(),first=+slider.value;
+    $('motionPlay').textContent='Ⅱ';
+    function tick(){
+      const f=(first+Math.floor((performance.now()-start)*.03))%(+slider.max+1);
+      if(+slider.value!==f){slider.value=f;paint();}
+      anim=requestAnimationFrame(tick);
+    }
+    anim=requestAnimationFrame(tick);
+  };
+  $('importMotion').onclick=()=>{pause();$('motionFile').click();};
+  $('motionFile').onchange=async e=>{
+    const file=e.target.files[0];
+    e.target.value='';
+    if(!file)return;
+    const token=++serial;
+    try{
+      if(file.size>131072)throw new Error('请导入 128 KiB 以内的 JSON 文件');
+      const data=await file.text();
+      if(token!==serial||!dialog.open)return;
+      const d=defineMotion(JSON.parse(data));
+      list.querySelector('[data-import]')?.remove();
+      const item=entry(d,true);
+      item.dataset.import='';
+      item.click();item.scrollIntoView({block:'nearest'});
+    }catch(err){
+      if(token!==serial)return;
+      $('placeMotion').disabled=true;
+      $('motionStatus').textContent=err instanceof SyntaxError?'组件 JSON 格式有误':err.message;
+    }
+  };
+  $('placeMotion').onclick=()=>{
+    const {d,upgrade}=selected,{scene,frame}=get();
+    dialog.close();
+    if(upgrade)return modify(t=>installMotion(t,d));
+    const o=motionLayer(scene,d.id,{span:{at:frame,count:duration(scene)-frame}});
+    add(o,t=>{if(!definition(t,o))installMotion(t,d);});
+  };
+  $('duplicateMotion').onclick=()=>{
+    const {o,frame}=get();
+    const clone=structuredClone(o);
+    clone.id=crypto.randomUUID();
+    clone.label=((o.label||definition(get().scene,o).name).slice(0,43)+' 副本');
+    for(const p of [clone,...clone.keys]){
+      p.x+=p.x>640?-36:36;
+      p.y+=p.y>360?-36:36;
+    }
+    add(clone);
+    if(!includesFrame(o.span,frame))seek(o.span.at);
+  };
+  $('downloadMotion').onclick=()=>{
+    const {scene,o}=get(),d=definition(scene,o);
+    const link=el('a');
+    link.download=d.id+'-v'+d.version+'.component.json';
+    link.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(d));
+    link.click();
+  };
+  function inspect(scene,o){
+    $('addMotion').hidden=!!scene.series;
+    $('motionPanel').hidden=o?.kind!=='component';
+    if(o?.kind!=='component')return;
+    $('color').parentElement.hidden=true;
+    const d=definition(scene,o);
+    $('motionName').textContent=d.name;
+    $('motionVersion').textContent='v'+d.version+'  ·  '+instances(scene,d.id).length+' 个实例';
+    $('duplicateMotion').disabled=!!o.locked;
+    $('motionParams').replaceChildren();
+    for(const [k,p] of Object.entries(d.inputs)){
+      const label=el('label'),name=el('span',p.label),input=el('input');
+      const commit=v=>modify(t=>setInput(t,instances(t,d.id).find(i=>i.id===o.id),k,v));
+      const reset=button('↶',()=>commit(undefined));
+      reset.disabled=!!o.locked||!Object.hasOwn(o.params,k);
+      reset.title='还原'+p.label+' · '+p.default;
+      reset.setAttribute('aria-label','还原'+p.label);
+      name.title=p.label;
+      input.type=p.type;
+      input.id='motion-'+k;
+      input.disabled=!!o.locked;
+      if(p.type==='number'){
+        input.min=p.min;input.max=p.max;input.step='any';input.title=p.min+' – '+p.max;
+      }else if(p.type==='text')input.maxLength=64;
+      input.value=valueOf(d,o,k);
+      const read=()=>p.type==='number'?input.valueAsNumber:input.value;
+      input.oninput=()=>{
+        stop();
+        const prior=o.params;
+        o.params={...prior};
+        try{
+          setInput(scene,o,k,read());
+          draw();
+        }catch{ /* Incomplete typing is checked again on commit. */ }
+        finally{o.params=prior;}
+      };
+      input.onchange=()=>commit(read());
+      const row=el('div');
+      label.append(name,input);
+      row.append(label,reset);
+      $('motionParams').append(row);
+    }
+  }
+  return {inspect};
+}

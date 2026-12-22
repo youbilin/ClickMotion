@@ -21,6 +21,7 @@
     <div id="series" hidden><h3>片头版本 <small id="versions"></small></h3><div id="variants"></div></div>
     <hr><h3 id="addLabel">添加图层</h3>
     <div class="tools"><button id="text"><b>T</b> 文字</button><button id="circle"><b>◯</b> 圆形</button></div>
+    <button id="addMotion"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m10 1 4 4-4 4-4-4zM5 6l4 4-4 4-4-4zm10 0 4 4-4 4-4-4zm-5 5 4 4-4 4-4-4z"/></svg>动效组件<small>＋</small></button>
     <input id="picker" type="file" accept="video/mp4,.mp4" hidden>
     <input id="modelPicker" type="file" accept=".glb,model/gltf-binary" hidden>
     <button id="addModel" title="支持 32 MB 以内、内嵌资源的 GLB 2.0"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 1 18 5.5v9L10 19l-8-4.5v-9zM2 5.5l8 4.5 8-4.5M10 10v9"/></svg>导入 3D 模型<small>GLB</small></button>
@@ -48,6 +49,12 @@
     <div id="inspector" hidden>
       <input id="layerName" aria-label="图层名称" placeholder="图层名称" maxlength="48">
       <input id="copy" aria-label="标题文字" maxlength="256">
+      <div id="motionPanel" hidden>
+        <div class="bar"><span id="motionName"></span><small id="motionVersion"></small></div>
+        <div id="motionParams"></div>
+        <div class="tools"><button id="duplicateMotion">复制图层</button><button id="downloadMotion">导出定义</button></div>
+        <hr>
+      </div>
       <div id="modelPanel" hidden>
         <div id="modelTabs" class="tools"><button data-panel="surface">材质</button><button data-panel="cameraProps">镜头</button><button data-panel="lighting">灯光</button></div>
         <div id="surface">
@@ -81,6 +88,23 @@
   </div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="motionGallery" aria-labelledby="motionTitle">
+  <div class="bar"><strong id="motionTitle">动效组件</strong><button id="closeMotion">关闭</button></div>
+  <div class="motionBody">
+    <div id="motionList"></div>
+    <div class="motionDetail">
+      <canvas id="motionPreview" width="840" height="470"></canvas>
+      <div class="bar"><button id="motionPlay" aria-label="播放或暂停组件">▶</button><input id="motionSeek" type="range" aria-label="组件预览帧" min="0" max="179"><small id="motionFrame"></small></div>
+      <h3 id="motionInfo"></h3>
+      <div id="motionDescription"></div>
+    </div>
+  </div>
+  <div class="bar decision">
+    <input id="motionFile" type="file" accept=".json,application/json" hidden>
+    <button id="importMotion">导入组件 JSON</button><small id="motionStatus" role="status"></small>
+    <button id="placeMotion" class="primary">添加到画布</button>
+  </div>
+</dialog>
 <dialog id="origin"><div class="bar">原片定位<button id="dismiss">关闭</button></div><div id="matches"></div></dialog>
 <dialog id="media">
   <div class="bar"><strong>视频片段</strong><button id="cancel">关闭</button></div>

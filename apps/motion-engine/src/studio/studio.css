@@ -256,3 +256,39 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
   #cutEffects{max-height:clamp(60px,calc(67dvh - 330px),110px)}
   #cutReview .decision{margin-top:6px;padding-top:8px}
 }
+
+#addMotion{display:flex;gap:7px;align-items:center;width:100%;margin-top:8px;background:#343048;color:#dfd8ff;padding:10px}
+#addMotion small{margin-left:auto;color:#d2c5ff}
+#addMotion:hover{background:#494162}
+.motionSymbol{width:9px;height:9px;margin-inline:1px;background:#b5dcf9;transform:rotate(45deg);border-radius:2px}
+.track .clip.motionTrack{background:#355274}
+.track .motionTrack span{color:#d0ebff}
+#motionPanel .bar{padding:6px 0;color:#c2ddff}
+#motionName,#motionList span,#motionParams span{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#motionVersion,#motionFrame{flex:none;font-variant-numeric:tabular-nums}
+#motionParams>div{display:grid;grid-template-columns:minmax(0,1fr) 24px;align-items:center;gap:3px;margin:6px 0}
+#motionParams label{margin:0;gap:6px;min-width:0;font-size:12px}
+#motionParams input{max-width:68%;padding-inline:5px}
+#motionParams button{color:#c8c0ff;padding:4px}
+#motionPanel .tools{gap:5px;margin-top:12px;font-size:12px}
+#motionPanel .tools button{padding:7px 2px}
+#motionGallery{width:min(800px,94vw);padding:18px 22px}
+#motionGallery .bar{padding:0}
+.motionBody{display:grid;grid-template-columns:minmax(154px,28%) 1fr;gap:20px;margin-block:16px 20px}
+#motionList{display:flex;flex-direction:column;gap:5px;overflow:auto;scrollbar-width:thin;height:clamp(255px,48vh,376px)}
+#motionList button{padding:9px;display:flex;align-items:center;gap:10px;border:1px solid transparent;text-align:left}
+#motionList button[aria-pressed=true]{background:#373349;border-color:#7b70b4}
+#motionList small{display:block;margin-top:5px}
+#motionList canvas,#motionPreview{cursor:inherit;background:#111217;box-shadow:none;border-radius:5px}
+#motionList canvas{width:34%;aspect-ratio:128/84}
+.motionDetail{min-width:0}
+#motionPreview{width:100%;height:clamp(150px,34vh,285px);object-fit:contain;aspect-ratio:auto}
+#motionSeek{cursor:ew-resize;margin:0;padding:0}
+#motionFrame{width:44px;text-align:right}
+#motionPlay{width:36px;padding:8px}
+#motionInfo{margin:9px 0 6px;overflow-wrap:anywhere}
+#motionDescription{font-size:12px;line-height:1.5;color:#b4b5c4;overflow-wrap:anywhere}
+#motionGallery .decision{border-top:1px solid var(--line);padding-top:15px;gap:13px}
+#motionStatus{margin-right:auto;overflow-wrap:anywhere}
+#importMotion{background:#343540}
+#importMotion:hover{background:#414353}

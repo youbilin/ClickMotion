@@ -20,7 +20,7 @@ const vendors=new Set(['build/three.module.js','build/three.core.js','examples/j
 const map=fs.readFileSync(new URL('index.html',import.meta.url),'utf8').match(/<script type="importmap">(.+?)<\/script>/)[1];
 const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
-assets.push('motion.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
+assets.push('motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 

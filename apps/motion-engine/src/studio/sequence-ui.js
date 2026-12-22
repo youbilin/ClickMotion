@@ -93,7 +93,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       o:items[i],clip,...(items[i].span||{at:0,count:len})
     }));
     rows.replaceChildren();
-    for(const [kind,label] of [['model','模型'],['text','文字'],['circle','圆形'],['vector','图形']]){
+    for(const [kind,label] of [['component','组件'],['model','模型'],['text','文字'],['circle','圆形'],['vector','图形']]){
       const lines=[];
       for(const {o,clip,at,count} of tiles.filter(v=>v.o.kind===kind).sort((a,b)=>a.at-b.at)){
         let line=lines.find(l=>l.end<=at);
@@ -181,7 +181,13 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
     for(const id of ['aspect','library','trace','sourceTime','stock'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
-    $('timing').hidden=!s||!o;
+    $('timing').hidden=!o||(!s&&o.kind!=='component');
+    if(!s&&o?.kind==='component'){
+      const {span}=o;
+      $('timing').append(el('hr'),el('h3','显示时间'),
+        field('showAt','出现帧',span.at,at=>edit({span:{at,count:Math.min(span.count,len-at)}}),o.locked,len-1),
+        field('showFor','持续帧',span.count,count=>edit({span:{...span,count}}),o.locked,len-span.at));
+    }
     $('cut').hidden=true;
     $('sequence').hidden=!!t.series;
     $('sequence').querySelector('span').textContent=s?'追加 MP4':'新建多段剪辑';

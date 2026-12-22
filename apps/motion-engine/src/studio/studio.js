@@ -6,6 +6,8 @@ import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
+import {setupMotions} from './motion-ui.js';
+import {definition} from './motion.js';
 import {setupModels} from './model-ui.js';
 import {modelLayers} from './model.js';
 import { setupMedia } from './media-ui.js';
@@ -43,10 +45,10 @@ function picture(){
 }
 let studio,scene,instanceId,selected,boxes,frame=0,saved=null,anim,drag;
 const objects=()=>visible(scene,instanceId);
-const preferred=()=>objects().find(o=>o.slot==='title'||o.kind==='model')?.id;
+const preferred=()=>objects().find(o=>o.slot==='title'||o.kind==='model'||o.kind==='component')?.id;
 const allowed=(o,k)=>!o.locked&&(!o.instance||o.editable.includes(k));
 const target=()=>objects().find(o=>o.id===selected);
-const title=o=>o.label||(o.kind==='model'?'3D 模型':o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
+const title=o=>o.label||(o.kind==='component'&&definition(scene,o).name)||(o.kind==='model'?'3D 模型':o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
 const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1||!!scene.sequence);
 const notice=m=>$('notice').textContent=m;
 const button=(text,fn)=>{
@@ -79,6 +81,7 @@ function load(data,revision=null){
   scene=next.getState().timeline;
   instanceId=scene.series?.instances[0].id;
   frame=instanceId?60:0;
+  if(!scene.sequence)frame=objects().find(o=>o.id===preferred())?.span?.at??frame;
   if(scene.sequence){
     const s=scene.sequence;
     frame=[...pictures(s),...s.sounds].find(v=>v.id===s.focus)?.at??
@@ -110,7 +113,7 @@ function draw(){
   if(box&&!anim&&target()?.kind!=='vector'){
     ctx.strokeStyle='#c9bcff';
     ctx.lineWidth=2;
-    if(target().kind==='model'){
+    if(['model','component'].includes(target().kind)){
       ctx.beginPath();
       for(const sx of [-1,1])for(const sy of [-1,1]){
         const x=box.x+(sx>0?box.w:0),y=box.y+(sy>0?box.h:0);
@@ -119,7 +122,7 @@ function draw(){
       ctx.stroke();
     }else ctx.strokeRect(box.x-6,box.y-6,box.w+12,box.h+12);
     ctx.fillStyle='white';
-    if(target().kind!=='model')for(const x of [box.x-6,box.x+box.w+6]) for(const y of [box.y-6,box.y+box.h+6]) ctx.fillRect(x-4,y-4,8,8);
+    if(!['model','component'].includes(target().kind))for(const x of [box.x-6,box.x+box.w+6]) for(const y of [box.y-6,box.y+box.h+6]) ctx.fillRect(x-4,y-4,8,8);
   }
   $('seek').value=$('frame').value=frame;
   $('clock').textContent=(frame/fps).toFixed(2)+' s';
@@ -172,14 +175,15 @@ function refresh(){
     };
     const b=button((item.locked?'▣ ':'')+title(item),pick);
     const swatch=document.createElement('i');
-    swatch.style.background=item.color;
+    if(item.kind==='component')swatch.className='motionSymbol';
+    else swatch.style.background=item.color;
     b.prepend(swatch);
     $('layers').append(b);
     const row=document.createElement('div');
     const clip=document.createElement('div');
     row.className='track';
     if(item.id===selected){b.className='selected';row.classList.add('active');}
-    clip.className=item.kind==='model'?'clip modelTrack':'clip';
+    clip.className=item.kind==='model'?'clip modelTrack':item.kind==='component'?'clip motionTrack':'clip';
     const span=item.span||{at:0,count:frames};
     clip.style.marginLeft=100*span.at/frames+'%';
     clip.style.width=100*span.count/frames+'%';
@@ -218,9 +222,10 @@ function refresh(){
   }
   const o=target();
   models.inspect(o);
+  motions.inspect(scene,o);
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
-  $('kind').textContent=o?(o.instance?title(o):o.kind==='model'?'3D 模型':o.kind==='text'?'文字':'圆形'):'对象属性';
+  $('kind').textContent=o?(o.instance?title(o):o.kind==='component'?'动效组件':o.kind==='model'?'3D 模型':o.kind==='text'?'文字':'圆形'):'对象属性';
   $('lock').hidden=!o;
   $('hint').textContent=scene.series?'选择当前版本的标题或路线，拖动调整位置。':'添加文字或圆形，拖动画布上的对象来定位。';
   if(o){
@@ -236,7 +241,7 @@ function refresh(){
     $('layerName').placeholder=title(o)+'（图层名称）';
     $('copy').hidden=o.kind!=='text'||!!o.bind?.text;
     $('copy').value=o.text??'';
-    $('unit').textContent=o.kind==='model'?'模型尺寸':o.kind==='text'?'字号':'半径';
+    $('unit').textContent=o.kind==='component'?'缩放 %':o.kind==='model'?'模型尺寸':o.kind==='text'?'字号':'半径';
     for(const field of ['size','color']) $(field).value=o[field];
     $('up').disabled=o.locked||o===objects().at(-1);
     $('down').disabled=o.locked||o===objects()[0]||!!objects()[objects().indexOf(o)-1]?.instance;
@@ -302,12 +307,12 @@ for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
 $('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);
 $('name').onchange=e=>modify(t=>t.name=e.target.value.trim());
-function addLayer(o){
-  selected=o.id;
-  modify(t=>{
+function addLayer(o,prepare){
+  update(()=>{studio.change(t=>{
+    prepare?.(t);
     t.shots[0].objects.push(o);
     if(t.sequence)t.sequence.focus=o.id;
-  });
+  });selected=o.id;});
 }
 for(const type of ['text','circle']) $(type).onclick=()=>addLayer(layer(type));
 for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
@@ -387,6 +392,7 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+const motions=setupMotions({get:()=>({scene,frame,o:target()}),add:addLayer,draw,stop,modify,button,seek});
 const models=setupModels({get:()=>({scene,frame,o:target()}),run,stop,edit,add:addLayer,draw,seek,notice,button});
 const player=sequencePlayer({draw,notice,playing:()=>!!anim});
 const reviewCut=setupCutReview({api,stop,get:()=>({studio,scene,frame,saved}),accept:(doc,f)=>{

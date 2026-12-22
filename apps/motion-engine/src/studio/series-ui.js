@@ -1,3 +1,4 @@
+import {definition} from './motion.js';
 import {member,setParameters} from './components.js';
 import {cityProject} from './city.js';
 import {dimensions} from './sequence.js';
@@ -89,8 +90,10 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
       original=false;
       $('changes').replaceChildren(...entries.map(item=>{
         const {from,to,field,id,reason}=item;
-        const label=city(member(scene,of(item)))||lookup.get(id)?.label||'图层';
-        const row=button(label+' · '+(names[field]||field),()=>{
+        const o=lookup.get(id),d=o?.kind==='component'&&definition(scene,o);
+        const label=city(member(scene,of(item)))||o?.label||d?.name||'图层';
+        const name=field.startsWith('$')&&d?.inputs[field.slice(1)]?.label;
+        const row=button(label+' · '+(name||names[field]||field),()=>{
           view.id=of(item)||current;
           original=false;
           render();

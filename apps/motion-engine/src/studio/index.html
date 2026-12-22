@@ -22,6 +22,8 @@
     <hr><h3 id="addLabel">添加图层</h3>
     <div class="tools"><button id="text"><b>T</b> 文字</button><button id="circle"><b>◯</b> 圆形</button></div>
     <input id="picker" type="file" accept="video/mp4,.mp4" hidden>
+    <input id="modelPicker" type="file" accept=".glb,model/gltf-binary" hidden>
+    <button id="addModel" title="支持 32 MB 以内、内嵌资源的 GLB 2.0"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 1 18 5.5v9L10 19l-8-4.5v-9zM2 5.5l8 4.5 8-4.5M10 10v9"/></svg>导入 3D 模型<small>GLB</small></button>
     <button id="import">＋　导入 MP4</button>
     <hr><h3>图层顺序 <small id="count"></small></h3>
     <div id="layers"></div>
@@ -29,7 +31,7 @@
   </aside>
   <article>
     <div class="bar"><span id="board">画布</span><div class="tools" id="aspect" hidden><button id="landscape">横版 16∶9</button><button id="portrait">竖版 9∶16</button></div><small id="resolution">1280 × 720　/　30 fps</small></div>
-    <section><canvas width="1280" height="720"></canvas></section>
+    <section><canvas width="1280" height="720"></canvas><span id="stageMessage" hidden role="status"></span></section>
     <div class="bar"><span id="clock"></span><div><button id="back" title="返回起点">|◀</button><button id="play" title="播放 / 暂停（空格）">▶</button><button id="next" title="下一帧">▶|</button></div><small id="total">6.00 秒</small></div>
   </article>
   <aside>
@@ -46,6 +48,20 @@
     <div id="inspector" hidden>
       <input id="layerName" aria-label="图层名称" placeholder="图层名称" maxlength="48">
       <input id="copy" aria-label="标题文字" maxlength="256">
+      <div id="modelPanel" hidden>
+        <div id="modelTabs" class="tools"><button data-panel="surface">材质</button><button data-panel="cameraProps">镜头</button><button data-panel="lighting">灯光</button></div>
+        <div id="surface">
+          <select id="material" aria-label="材质部件"></select>
+          <div id="finishBar"><div id="finishes"></div><input type="color" id="modelColor" aria-label="材质颜色"></div>
+          <button id="resetFinish">恢复原材质</button>
+        </div>
+        <div id="cameraProps" hidden>
+          <button id="viewKey"></button><div id="viewKeys"></div>
+        </div>
+        <div id="lighting" hidden></div>
+        <label>内置动画<select id="motionClip"></select></label>
+        <hr>
+      </div>
       <div class="pair"><label>X<input type="number" id="x"></label><label>Y<input type="number" id="y"></label></div>
       <label><span id="unit"></span><input id="size" type="number" min="4" max="720"></label>
       <label>颜色<input type="color" id="color"></label>

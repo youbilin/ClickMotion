@@ -6,7 +6,7 @@ import {reviewChanges,recolor} from './proposals.js';
 
 const $=id=>document.getElementById(id);
 const colors=['#f5bf72','#91cddc','#f99978','#a1d2be','#cfb6dc','#efa9ae'];
-const names={city:'城市',route:'路线',theme:'主题色',entrance:'入场帧数',size:'尺寸',text:'文字',color:'颜色'};
+const names={metalness:'金属度',roughness:'粗糙度',light:'光照方向',power:'光照强度',yaw:'环绕',pitch:'俯仰',zoom:'推拉',city:'城市',route:'路线',theme:'主题色',entrance:'入场帧数',size:'尺寸',text:'文字',color:'颜色'};
 const reasons={MODIFIED:'已手动修改',LOCKED:'已锁定',ANIMATED:'使用关键帧'};
 const errors={PROJECT_MISMATCH:'提案属于其他作品',COMPONENT_VERSION_MISMATCH:'组件版本已变更',
   INVALID_BASE_REVISION:'工程版本无效',FIELD_NOT_EXPOSED:'提案修改了未开放的属性',

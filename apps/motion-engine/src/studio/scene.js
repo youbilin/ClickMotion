@@ -108,7 +108,7 @@ function geometry(d){
   return pathCache.get(d);
 }
 
-export function paint(ctx, scene, frame, image, instanceId, overlay=false) {
+export function paint(ctx, scene, frame, image, instanceId, overlay=false, modelScale=1) {
   const [width,height]=dimensions(scene);
   if(overlay)ctx.clearRect(0,0,width,height);
   else{
@@ -141,7 +141,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false) {
     if(o.kind==='model'){
       if(!stage)throw new Error('模型尚未加载');
       w=h=o.size*2*viewAt(o,frame).zoom/100;
-      stage.draw(ctx,o,frame,x,y);
+      stage.draw(ctx,o,frame,x,y,modelScale);
     } else if(o.kind==='vector'){
       ctx.translate(x,y);
       const alpha=ctx.globalAlpha;

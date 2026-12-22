@@ -93,7 +93,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       o:items[i],clip,...(items[i].span||{at:0,count:len})
     }));
     rows.replaceChildren();
-    for(const [kind,label] of [['text','文字'],['circle','圆形'],['vector','图形']]){
+    for(const [kind,label] of [['model','模型'],['text','文字'],['circle','圆形'],['vector','图形']]){
       const lines=[];
       for(const {o,clip,at,count} of tiles.filter(v=>v.o.kind===kind).sort((a,b)=>a.at-b.at)){
         let line=lines.find(l=>l.end<=at);

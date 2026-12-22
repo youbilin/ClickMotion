@@ -6,6 +6,8 @@ import {setupCutReview} from './cut-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
+import {setupModels} from './model-ui.js';
+import {modelLayers} from './model.js';
 import { setupMedia } from './media-ui.js';
 
 const $=id=>document.getElementById(id);
@@ -41,10 +43,10 @@ function picture(){
 }
 let studio,scene,instanceId,selected,boxes,frame=0,saved=null,anim,drag;
 const objects=()=>visible(scene,instanceId);
-const preferred=()=>objects().find(o=>o.slot==='title')?.id;
+const preferred=()=>objects().find(o=>o.slot==='title'||o.kind==='model')?.id;
 const allowed=(o,k)=>!o.locked&&(!o.instance||o.editable.includes(k));
 const target=()=>objects().find(o=>o.id===selected);
-const title=o=>o.label||(o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
+const title=o=>o.label||(o.kind==='model'?'3D 模型':o.kind==='text'?o.text||'空文字':'圆形 · '+o.size+' px');
 const dirty=() => saved!==scene.revision && (saved!==null||scene.revision>1||!!scene.sequence);
 const notice=m=>$('notice').textContent=m;
 const button=(text,fn)=>{
@@ -98,14 +100,26 @@ const edit=patch=>update(()=>studio.editObject('main',selected,patch));
 const modify=fn=>update(()=>studio.change(fn));
 function draw(){
   sequenceUI.clock(scene,frame);
-  boxes=paint(ctx,scene,frame,picture(),instanceId);
+  models.clock(target(),frame);
+  // While playing, resolve only the model pass at the displayed size.
+  // Paused inspection, comparisons and exports always use the full canvas.
+  const scale=anim&&models.hasModels()?Math.min(1,Math.max(.5,canvas.clientWidth/canvas.width)):1;
+  if(models.ready())boxes=paint(ctx,scene,frame,picture(),instanceId,false,scale);
+  else{ctx.clearRect(0,0,canvas.width,canvas.height);boxes=[];}
   const box=boxes.find(b=>b.id===selected);
   if(box&&!anim&&target()?.kind!=='vector'){
     ctx.strokeStyle='#c9bcff';
     ctx.lineWidth=2;
-    ctx.strokeRect(box.x-6,box.y-6,box.w+12,box.h+12);
+    if(target().kind==='model'){
+      ctx.beginPath();
+      for(const sx of [-1,1])for(const sy of [-1,1]){
+        const x=box.x+(sx>0?box.w:0),y=box.y+(sy>0?box.h:0);
+        ctx.moveTo(x-sx*16,y);ctx.lineTo(x,y);ctx.lineTo(x,y-sy*16);
+      }
+      ctx.stroke();
+    }else ctx.strokeRect(box.x-6,box.y-6,box.w+12,box.h+12);
     ctx.fillStyle='white';
-    for(const x of [box.x-6,box.x+box.w+6]) for(const y of [box.y-6,box.y+box.h+6]) ctx.fillRect(x-4,y-4,8,8);
+    if(target().kind!=='model')for(const x of [box.x-6,box.x+box.w+6]) for(const y of [box.y-6,box.y+box.h+6]) ctx.fillRect(x-4,y-4,8,8);
   }
   $('seek').value=$('frame').value=frame;
   $('clock').textContent=(frame/fps).toFixed(2)+' s';
@@ -134,6 +148,7 @@ function refresh(){
   if(scene?.revision!==data.revision)$('result').hidden=true;
   scene=data.timeline;
   frames=duration(scene);
+  models.sync(scene);
   frame=Math.min(frames-1,frame);
   if(scene.sequence)selected=scene.sequence.focus;
   const [w,h]=dimensions(scene);
@@ -164,7 +179,7 @@ function refresh(){
     const clip=document.createElement('div');
     row.className='track';
     if(item.id===selected){b.className='selected';row.classList.add('active');}
-    clip.className='clip';
+    clip.className=item.kind==='model'?'clip modelTrack':'clip';
     const span=item.span||{at:0,count:frames};
     clip.style.marginLeft=100*span.at/frames+'%';
     clip.style.width=100*span.count/frames+'%';
@@ -172,9 +187,11 @@ function refresh(){
       const f=span.at+Math.min(span.count-1,Math.floor(span.count*e.offsetX/clip.clientWidth));
       pick();seek(f);
     };
-    for(const k of item.keys.filter(k=>includesFrame(span,k.frame))){
+    const orbit=item.kind==='model'?item.orbit:[];
+    for(const k of [...item.keys,...orbit].filter(k=>includesFrame(span,k.frame))){
       const dot=button('',e=>{e.stopPropagation();pick();seek(k.frame);});
-      dot.title='第 '+k.frame+' 帧';
+      dot.title=(orbit.includes(k)?'镜头 · ':'')+'第 '+k.frame+' 帧';
+      if(orbit.includes(k))dot.className='orbitKey';
       dot.style.left=(100*(k.frame-span.at)/Math.max(1,span.count-1))+'%';
       clip.append(dot);
     }
@@ -200,9 +217,10 @@ function refresh(){
     $('rows').append(row);
   }
   const o=target();
+  models.inspect(o);
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
-  $('kind').textContent=o?(o.instance?title(o):o.kind==='text'?'文字':'圆形'):'对象属性';
+  $('kind').textContent=o?(o.instance?title(o):o.kind==='model'?'3D 模型':o.kind==='text'?'文字':'圆形'):'对象属性';
   $('lock').hidden=!o;
   $('hint').textContent=scene.series?'选择当前版本的标题或路线，拖动调整位置。':'添加文字或圆形，拖动画布上的对象来定位。';
   if(o){
@@ -218,7 +236,7 @@ function refresh(){
     $('layerName').placeholder=title(o)+'（图层名称）';
     $('copy').hidden=o.kind!=='text'||!!o.bind?.text;
     $('copy').value=o.text??'';
-    $('unit').textContent=o.kind==='text'?'字号':'半径';
+    $('unit').textContent=o.kind==='model'?'模型尺寸':o.kind==='text'?'字号':'半径';
     for(const field of ['size','color']) $(field).value=o[field];
     $('up').disabled=o.locked||o===objects().at(-1);
     $('down').disabled=o.locked||o===objects()[0]||!!objects()[objects().indexOf(o)-1]?.instance;
@@ -235,7 +253,7 @@ $('open').onclick=run(async()=>{
   const entries=await api('list');
   $('files').replaceChildren(...entries.map(e=>button(e.name+'　'+new Date(e.modified).toLocaleString(),
     run(async()=>{const doc=await api(e.file);
-      if(doc.timeline.clip||doc.timeline.sequence){
+      if(doc.timeline.clip||doc.timeline.sequence||modelLayers(doc.timeline).length){
         try{await api('verify',{data:doc});}
         catch(e){dialog.close();throw e;}
       }
@@ -272,9 +290,9 @@ $('export').onclick=run(async()=>{
 });
 for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
   const current=studio,rev=scene.revision;
-  if(scene.sequence){
+  const next=studio.serialize()[action].at(-1);
+  if(scene.sequence||next&&modelLayers(next.timeline).length){
     stop();
-    const next=studio.serialize()[action].at(-1);
     if(!next)return;
     await api('verify',{data:next.timeline});
     if(current!==studio||rev!==scene.revision)return;
@@ -284,14 +302,14 @@ for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
 $('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);
 $('name').onchange=e=>modify(t=>t.name=e.target.value.trim());
-for(const type of ['text','circle']) $(type).onclick=()=>{
-  const o=layer(type);
+function addLayer(o){
   selected=o.id;
   modify(t=>{
     t.shots[0].objects.push(o);
     if(t.sequence)t.sequence.focus=o.id;
   });
-};
+}
+for(const type of ['text','circle']) $(type).onclick=()=>addLayer(layer(type));
 for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
   $(id).onclick=()=>modify(t=>{
     const arr=t.shots[0].objects,i=arr.findIndex(o=>o.id===selected);
@@ -316,16 +334,19 @@ $('back').onclick=()=>seek(0);
 $('next').onclick=()=>seek(frame+1);
 $('play').onclick=run(async()=>{
   if(anim){stop();draw();return;}
+  if(!models.ready())return notice('请等待模型载入');
   const first=frame===frames-1?0:frame;
   const token=++playToken;
   const start=performance.now();
   const clock=scene.sequence?await player.play(scene.sequence,first):()=>first+(performance.now()-start)*fps/1000;
   if(token!==playToken||!clock)return;
   $('play').textContent='Ⅱ';
+  let last=-1;
   function tick(){
     frame=Math.max(0,Math.floor(clock()));
     if(frame>=frames) return seek(frames-1);
-    draw();
+    if(frame!==last||!models.hasModels())draw();
+    last=frame;
     anim=requestAnimationFrame(tick);
   }
   anim=requestAnimationFrame(tick);
@@ -356,7 +377,7 @@ canvas.onpointermove=e=>{
 canvas.onpointerup=()=>{const patch=drag?.patch;drag=null;if(patch)edit(patch);};
 canvas.onpointercancel=()=>{drag=null;refresh();};
 window.onkeydown=e=>{
-  if(document.querySelector('dialog[open]')||e.target.tagName==='INPUT')return;
+  if(document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
   if(e.ctrlKey||e.metaKey){
     const action={s:'save',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
@@ -366,6 +387,7 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+const models=setupModels({get:()=>({scene,frame,o:target()}),run,stop,edit,add:addLayer,draw,seek,notice,button});
 const player=sequencePlayer({draw,notice,playing:()=>!!anim});
 const reviewCut=setupCutReview({api,stop,get:()=>({studio,scene,frame,saved}),accept:(doc,f)=>{
   studio=openProject(doc);

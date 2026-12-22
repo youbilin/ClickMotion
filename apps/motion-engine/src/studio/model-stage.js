@@ -93,7 +93,7 @@ export function stage(){
       }
       for(const [id,model] of models)if(!assets.has(id))assets.set(id,await load(model,base));
     },
-    draw(ctx,o,f,x,y){
+    draw(ctx,o,f,x,y,scale){
       const asset=assets.get(o.model.digest);
       if(!asset)throw new Error('模型尚未加载');
       if(current!==asset){
@@ -104,7 +104,8 @@ export function stage(){
       asset.update(o,f);
       const {yaw,pitch,zoom}=viewAt(o,f);
       const {width:w,height:h}=ctx.canvas,canvas=renderer.domElement;
-      if(w!==canvas.width||h!==canvas.height)renderer.setSize(w,h,false);
+      const rw=Math.round(w*scale),rh=Math.round(h*scale);
+      if(rw!==canvas.width||rh!==canvas.height)renderer.setSize(rw,rh,false);
       camera.position.setFromSphericalCoords(4.5,(90-pitch)*radians,yaw*radians);
       camera.lookAt(0,0,0);
       camera.zoom=2*4.5*Math.tan(camera.fov*radians/2)*o.size*zoom/(100*h);
@@ -114,7 +115,7 @@ export function stage(){
       scene.environmentRotation.y=-o.light*radians;
       renderer.render(scene,camera);
       if(renderer.getContext().isContextLost())throw new Error('WebGL 上下文已丢失，请重新打开作品');
-      ctx.drawImage(canvas,0,0);
+      ctx.drawImage(canvas,0,0,w,h);
     },
     dispose(){
       for(const asset of assets.values())asset.dispose();

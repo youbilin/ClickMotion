@@ -6,6 +6,11 @@ import {paint,prepareModels} from './scene.js';
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
 window.prepareModels = scene=>prepareModels(scene,'/assets/');
+// An export owns one page. Send its scene once, then only time and footage.
+window.useProject = async scene=>{
+  await window.prepareModels(scene);
+  window.renderAt=(frame,png)=>window.renderFrame(scene,frame,png);
+};
 window.renderFrame = async (scene,f,png) => {
   const [w,h]=dimensions(scene);
   if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}

@@ -120,7 +120,7 @@ function remember(key,png){
 // Chromium. Repeated static overlays share a single PNG on disk.
 export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const seq=t.sequence,[w,h]=dimensions(t);
-  const cache=new Map();
+  const cache=new Map(),missing=[],links=[];
   const objects=t.shots[0].objects;
   const hashLayer=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
   const fingerprints=new Map(objects.map(o=>[o,hashLayer(o)]));
@@ -139,18 +139,25 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
       .map(o=>fingerprint(o,f)).join(',');
     const key=t.id+'/'+w+'/'+createHash('sha256').update(deps).digest('hex');
     const png=join(tmp,f+'.png');
-    if(cache.has(key)){fs.linkSync(cache.get(key),png);stats.linked++;continue;}
-    let data=overlays.get(key);
-    if(data)stats.reused++;
-    else{
-      const encoded=await page.evaluate(([s,i])=>window.renderFrame(s,i),[t,f]);
-      data=Buffer.from(encoded,'base64');
-      remember(key,data);
-      stats.painted++;
-    }
-    fs.writeFileSync(png,data);
+    if(cache.has(key)){links.push([cache.get(key),png]);continue;}
     cache.set(key,png);
+    // Consume every hit before admitting misses. Otherwise an edited intro
+    // can evict the entire unchanged ending before we ever reach it.
+    const data=overlays.get(key);
+    if(data){
+      fs.writeFileSync(png,data);
+      stats.reused++;
+    }else missing.push({key,f,png});
   }
+  for(const {key,f,png} of missing){
+    const encoded=await page.evaluate(i=>window.renderAt(i),f);
+    const data=Buffer.from(encoded,'base64');
+    remember(key,data);
+    fs.writeFileSync(png,data);
+    stats.painted++;
+  }
+  for(const [from,to] of links)fs.linkSync(from,to);
+  stats.linked=links.length;
   const args=[],filters=[],visual=[],sound=[];
   // Separate input branches keep repeated ranges independent.
   let i=0;
@@ -173,8 +180,10 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
       `,volume=${c.gain/100},adelay=${c.at*1600}S:all=1[a${i}]`);
     sound.push(`[a${i++}]`);
   }
-  filters.push(visual.join('')+`concat=n=${visual.length}:v=1:a=0[base]`,
-    `[base][${i}:v]overlay=shortest=1,settb=1/30,setpts=N[out]`);
+  // Concat rounds each clip boundary to microseconds. Rebuild the exact
+  // frame grid BEFORE framesync or a short cut can reuse the previous PNG.
+  filters.push(visual.join('')+`concat=n=${visual.length}:v=1:a=0,settb=1/30,setpts=N[base]`,
+    `[base][${i}:v]overlay=shortest=1[out]`);
   if(sound.length)filters.push(sound.join('')+`amix=inputs=${sound.length}:normalize=0,apad,atrim=end_sample=${duration(t)*1600}[mix]`);
   await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),'-filter_complex',filters.join(';'),
     '-map','[out]',...(sound.length?['-map','[mix]','-c:a','aac','-b:a','192k']:[]),

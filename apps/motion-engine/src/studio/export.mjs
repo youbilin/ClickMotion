@@ -55,7 +55,7 @@ export async function exportMovie(scene, output, instanceId,stats) {
     browser=await launchExportBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
-    if(Object.keys(assetMounts).length)await page.evaluate(t=>window.prepareModels(t),scene);
+    await page.evaluate(t=>window.useProject(t),scene);
     if(sequence){
       await renderSequence(dir,scene,tmp,movie,page,meta,stats);
       verifyModels(dir,scene);
@@ -66,7 +66,7 @@ export async function exportMovie(scene, output, instanceId,stats) {
       let picture=null;
       if(clip && f>=clip.atFrame && f<clip.atFrame+clip.nbFrames)
         picture=fs.readFileSync(path.join(tmp,'clip-'+(f-clip.atFrame)+'.png'),'base64');
-      const png=await page.evaluate(([s,i,p])=>window.renderFrame(s,i,p),[scene,f,picture]);
+      const png=await page.evaluate(([i,p])=>window.renderAt(i,p),[f,picture]);
       fs.writeFileSync(path.join(tmp,f+'.png'),Buffer.from(png,'base64'));
     }
     await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-framerate',String(fps),

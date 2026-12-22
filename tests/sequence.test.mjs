@@ -47,7 +47,10 @@ test('VFR proxies, one original reused twice, independent audio, history and sta
   assert.deepEqual(next.redo().timeline.sequence.clips[1].crop,{landscape:[50,50],portrait:[25,50]});
   const out=join(dir,'test.mp4');
   await exportMovie(scene,out);
-  assert.equal(streams(out)[0].nb_frames,'52');
+  const [movie]=streams(out);
+  assert.equal(movie.nb_frames,'52');
+  assert.equal(movie.avg_frame_rate,'30/1');
+  assert.equal(movie.duration,'1.733333');
   const audio=pcm(out);
   assert.ok(db(audio)>30);
   assert.ok(audio.subarray(2*1600*40).every(v=>v===0));
@@ -55,6 +58,11 @@ test('VFR proxies, one original reused twice, independent audio, history and sta
     '-fps_mode','passthrough','-pix_fmt','rgb24','-f','rawvideo','-']);
   assert.deepEqual([0,1,2,3].map(i=>frames[i*12]>210),[false,true,true,false]);
   assert.equal(await sha256File(file),assetDigest);
+  const muted=structuredClone(scene);
+  muted.sequence.sounds[0].gain=0;
+  const silent=join(dir,'silent.mp4');
+  await exportMovie(muted,silent);
+  assert.deepEqual(streams(silent).map(s=>[s.codec_type,s.duration]),[['video','1.733333']]);
   fs.appendFileSync(join(dir,asset.media),'changed');
   await assert.rejects(verifySequence(dir,seq),/预览副本已更换/);
   fs.appendFileSync(file,'changed');
@@ -85,6 +93,7 @@ test('three cuts preserve chosen streams through overlapping J and L edits and p
   const out=join(dir,'portrait.mp4');
   await exportMovie(scene,out);
   const [v,a]=streams(out);
+  assert.deepEqual([v.avg_frame_rate,v.duration,a.duration],['30/1','3.000000','3.000000']);
   assert.deepEqual([v.width,v.height,v.nb_frames,a.sample_rate],[720,1280,'90','48000']);
   const audio=pcm(out);
   assert.ok(db(audio,900)<-30);

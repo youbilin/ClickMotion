@@ -136,13 +136,14 @@ export async function renderSequence(dir,t,tmp,movie,page,meta){
     sound.push(`[a${i++}]`);
   }
   filters.push(visual.join('')+`concat=n=${visual.length}:v=1:a=0[base]`,
-    `[base][${i}:v]overlay=shortest=1[out]`);
+    `[base][${i}:v]overlay=shortest=1,settb=1/30,setpts=N[out]`);
   if(sound.length)filters.push(sound.join('')+`amix=inputs=${sound.length}:normalize=0,apad,atrim=end_sample=${duration(t)*1600}[mix]`);
   await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),'-filter_complex',filters.join(';'),
     '-map','[out]',...(sound.length?['-map','[mix]','-c:a','aac','-b:a','192k']:[]),
-    ...encode,'-crf','16','-preset','veryfast',movie]);
+    ...encode,'-r','30','-fps_mode','cfr','-crf','16','-preset','veryfast',movie]);
   const check=await probeMedia(movie);
-  if(check.nbFrames!==duration(t)||check.width!==w||check.height!==h||check.hasAudio!==!!sound.length)
-    throw new Error('导出画面帧数、画幅或音轨不符 · '+[check.nbFrames,check.width,check.height,check.hasAudio].join(' / '));
+  if(check.nbFrames!==duration(t)||check.width!==w||check.height!==h||check.hasAudio!==!!sound.length||
+    check.fps!==30||check.videoEndMs!==Math.round(duration(t)*1000/30))
+    throw new Error('导出画面帧数、画幅或音轨不符 · '+[check.nbFrames,check.width,check.height,check.hasAudio,check.fps,check.videoEndMs].join(' / '));
   await verifySequence(dir,seq);
 }

@@ -438,3 +438,5 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
   #formatTools{padding:7px}
   #formatTools .pair{gap:4px}
 }
+#editPathRow{font-size:12px;justify-content:flex-start}
+#editPath{width:auto;margin:0}

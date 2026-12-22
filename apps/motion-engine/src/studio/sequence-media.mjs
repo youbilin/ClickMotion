@@ -123,7 +123,9 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   const cache=new Map(),missing=[],links=[];
   const objects=t.shots[0].objects;
   const hashLayer=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
-  const fingerprints=new Map(objects.map(o=>[o,hashLayer(o)]));
+  // Repositioning a portrait title cannot change an existing landscape
+  // overlay. Width already separates the two render targets below.
+  const fingerprints=new Map(objects.map(o=>[o,hashLayer({...o,layout:o.layout?.[seq.aspect]})]));
   function fingerprint(o,f){
     const moving=o.keys.length||(o.kind==='model'&&(o.orbit.length||o.animation>=0))||f-(o.span?.at??0)<o.entrance;
     const key=fingerprints.get(o)+(moving?'/'+f:'');

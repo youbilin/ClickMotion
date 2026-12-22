@@ -98,3 +98,22 @@ test('Subtitle controls, issue navigation, hard line breaks and locked layouts',
   await click('layoutCancel');
   assert.deepEqual(await save(),before);
 });
+
+test('Longer subtitle reflows at the safe bottom and shared position keys remain editable',async t=>{
+  const {p,click,fill,save}=await setup(t);
+  await click('portrait');await click('text');
+  await fill('copy','暮色');await fill('size',40);
+  await p.selectOption('#formatRole','subtitle');
+  const start=Number(await p.inputValue('#y'));
+  await fill('copy','天色暗下来时，灯火一盏一盏越过山谷。');
+  assert.ok(Number(await p.inputValue('#y'))<start);
+  assert.ok(await p.isHidden('#layoutCount'));
+  const before=(await save()).shots[0].objects[0];
+  assert.ok(await p.isDisabled('#key'));
+  await click('editPath');await click('key');await fill('frame',90);await fill('x',655);
+  const after=(await save()).shots[0].objects[0];
+  assert.deepEqual(after.layout,before.layout);
+  assert.deepEqual(after.keys.map(k=>[k.frame,k.x]),[[0,640],[90,655]]);
+  await click('landscape');await click('portrait');
+  assert.ok(!await p.isChecked('#editPath'));
+});

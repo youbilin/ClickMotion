@@ -68,7 +68,20 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
   $('formatScale').onchange=e=>patch({manual:true,scale:e.target.valueAsNumber});
   $('formatLines').onchange=e=>patch({lines:e.target.valueAsNumber});
   $('formatWidth').onchange=e=>patch({width:e.target.valueAsNumber});
+  let pathOwner;
+  const baseHelp=$('keyHelp').textContent;
+  function pathHelp(){
+    const enabled=$('editPath').checked;
+    $('keyHelp').textContent=enabled?baseHelp:'勾选后拖动可修改原轨迹。两版的独立偏移会保留。';
+    $('key').disabled=!enabled||get().o.locked;
+  }
+  $('editPath').onchange=pathHelp;
   function inspect(t,o){
+    const owner=o&&styleOf(t,o)&&!o.locked?t.id+'/'+aspectOf(t)+'/'+o.id:null;
+    if(owner!==pathOwner)$('editPath').checked=false;
+    pathOwner=owner;
+    $('editPathRow').hidden=!owner;
+    $('keyHelp').textContent=baseHelp;
     $('layoutOpen').hidden=!!t.series;
     $('formatTools').hidden=!o||!!t.series||o.kind==='vector';
     if($('formatTools').hidden)return;
@@ -84,7 +97,8 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
     $('formatScale').value=+(s?.scale??100).toFixed(2);
     $('formatPin').textContent=s?.manual?'解除固定':'单独固定'+names[aspect];
     for(const e of $('formatTools').querySelectorAll('button,select,input'))e.disabled=!!o.locked;
-    $('formatHint').textContent=s?'拖动只平移本版，保留原关键帧。':'';
+    $('formatHint').textContent=s?'本版独立偏移，保留原关键帧。':'';
+    if(owner)pathHelp();
   }
   function clock(t,o,f,image,playing){
     if(t.series||playing)return;
@@ -94,7 +108,7 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
     $('layoutOpen').title=results.length?'本帧 · '+[...new Set(results.map(i=>issues[i.code]))].join('、'):'检查两种画幅的全部帧';
     if(o?.kind==='text'&&styleOf(t,o)){
       const type=placement(context,t,o,f).type;
-      $('formatHint').textContent=type.lines.length+' 行 · 实际 '+(+type.size.toFixed(1))+' px · 拖动只平移本版';
+      $('formatHint').textContent=type.lines.length+' 行 · 实际 '+(+type.size.toFixed(1))+' px · '+($('editPath').checked?'共享轨迹':'拖动只平移本版');
     }
     if(!lab.open)return;
     $('layoutClock').textContent=(f/30).toFixed(2)+' s';

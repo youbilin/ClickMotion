@@ -254,7 +254,6 @@ function refresh(){
   const o=target();
   models.inspect(o);
   motions.inspect(scene,o);
-  layout.inspect(scene,o);
   $('editMotion').disabled=!!o?.locked;
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
@@ -280,6 +279,7 @@ function refresh(){
     $('down').disabled=o.locked||o===objects()[0]||!!objects()[objects().indexOf(o)-1]?.instance;
     $('keys').replaceChildren(...o.keys.map(k=>button('◆ '+k.frame,()=>seek(k.frame))));
   }
+  layout.inspect(scene,o);
   sequenceUI.refresh(scene,selected,o);
   draw();
 }
@@ -362,24 +362,34 @@ for(const [id,d] of [['up',1],['down',-1],['delete',0]]){
   });
 }
 $('layerName').onchange=e=>edit({label:e.target.value.trim()});
-$('copy').onchange=e=>{
-  const text=e.target.value,o=target();
-  if(scene.series||o.layout||o.locked)return edit({text});
+function editType(patch){
+  const o=target();
+  if(scene.series||o.locked||!['text','component'].includes(o.kind))return edit(patch);
+  const changed={...o,...patch};
   // A newly typed long title starts with a fitted layout in both formats.
   // Existing untouched projects retain their original single-line rendering.
-  const needsFit=/[\r\n]/.test(text)||formats.some(mode=>{
-    const view=asFormat(scene,mode),area=safeArea(view);
-    return placement(ctx,view,{...o,text},frame).type.w>area.right-area.left;
-  });
-  if(!needsFit)return edit({text});
+  const needsFit=o.kind==='text'&&patch.text!==undefined&&!o.layout&&(
+    /[\r\n]/.test(changed.text)||formats.some(mode=>{
+      const view=asFormat(scene,mode),area=safeArea(view);
+      return placement(ctx,view,changed,frame).type.w>area.right-area.left;
+    }));
+  const active=formats.filter(k=>needsFit||o.layout?.[k]&&!o.layout[k].manual);
+  if(!active.length||patch.size!==undefined&&!(patch.size>=4&&patch.size<=720))return edit(patch);
   modify(t=>{
-    t.shots[0].objects.find(l=>l.id===selected).text=text;
-    for(const mode of formats)arrange(ctx,t,mode,selected);
+    Object.assign(t.shots[0].objects.find(l=>l.id===selected),patch);
+    for(const mode of active)arrange(ctx,t,mode,selected);
   });
-};
+}
+$('copy').onchange=e=>editType({text:e.target.value});
 $('color').onchange=e=>edit({color:e.target.value});
-$('size').onchange=e=>edit({size:+e.target.value});
-const reposition=(o,x,y)=>styleOf(scene,o)?formatMove(scene,o,frame,x,y):move(o,frame,x,y);
+$('size').onchange=e=>editType({size:+e.target.value});
+function reposition(o,x,y){
+  const s=styleOf(scene,o);
+  if(!s)return move(o,frame,x,y);
+  if(!$('editPath').checked)return formatMove(scene,o,frame,x,y);
+  const [dx,dy]=projectPoint(scene,s.dx,s.dy,true);
+  return move(o,frame,x-dx,y-dy);
+}
 $('x').onchange=$('y').onchange=()=>edit(reposition(target(),+$('x').value,+$('y').value));
 $('key').onclick=()=>{
   const o=target(),{x,y}=at(o,frame);

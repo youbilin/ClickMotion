@@ -32,3 +32,14 @@ test('A hard cut cannot be bridged by an unchanged on-screen logo',()=>{
   }
   assert.throws(()=>makeTracker(before,key)(after,10),/切换/);
 });
+
+test('Allow periodic vertical motion and a small occluder while the target keeps moving horizontally',()=>{
+  const next=makeTracker(frame([20,50]),key);
+  for(let i=1;i<=5;i++){
+    const x=20+7*i,y=50+(i%2)*4;
+    const image=frame([x,y]);
+    for(let j=0;j<4;j++)image.data.fill(255,4*((y+j)*100+x),4*((y+j)*100+x+8));
+    const result=next(image,5+5*i);
+    assert.deepEqual([result.x,result.y],[100*x,100*y]);
+  }
+});

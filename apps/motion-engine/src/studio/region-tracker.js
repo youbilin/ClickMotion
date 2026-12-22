@@ -47,7 +47,9 @@ export function makeTracker({width,height,data},key){
         let total=0;
         for(let s=0;s<n;s++){
           const q=start+offsets[s],p=s*3;
-          total+=Math.abs(pixels[q]-rgb[p])+Math.abs(pixels[q+1]-rgb[p+1])+Math.abs(pixels[q+2]-rgb[p+2]);
+          // Bound the effect of a few changed pixels (e.g. a moving arm).
+          const diff=Math.abs(pixels[q]-rgb[p])+Math.abs(pixels[q+1]-rgb[p+1])+Math.abs(pixels[q+2]-rgb[p+2]);
+          total+=Math.min(210,diff);
         }
         const score=total/(n*3);
         scores.push({i,j,score});
@@ -61,7 +63,8 @@ export function makeTracker({width,height,data},key){
     // A lookalike can replace the target exactly at a crossing. Even a
     // perfect match should not reverse the inferred motion in one step.
     const dt=frame-prior,dx=px-x,dy=py-y;
-    if(velocity&&Math.hypot(dx-velocity.x*dt,dy-velocity.y*dt)>Math.max(5,separation))
+    const reversal=velocity&&(dx*velocity.x+dy*velocity.y)*dt<=0;
+    if(reversal&&Math.hypot(dx-velocity.x*dt,dy-velocity.y*dt)>Math.max(5,separation))
       stop('similar','轨迹突然改变方向，请核对是否跟错目标。');
     if(dt)velocity={x:dx/dt,y:dy/dt};
     prior=frame;

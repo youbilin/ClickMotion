@@ -1,4 +1,6 @@
-# ClickMotion 本地工作台 · 第九轮
+# ClickMotion 本地工作台 · 第十轮
+
+**智能排版**　点画布上方「智能排版」同时查看横竖两版。点问题区间可查看出错的帧。切换「智能建议」，确认后点「采用横竖两版」。试试《NORTH · 山间末班车》第 88 帧，选中片名或字幕后可以分别改宽度、行数和位置。见[第十轮操作、检测范围和复测](ROUND-10.md)。
 
 **制作组件**　按住 Shift 依次选中相邻的文字或圆形图层，点「创建组件」。也可以选已有组件，点「编辑内部图形…」。试试《SOL · 日月潮汐》第 38 帧和 132 帧的两处题签。见[第九轮编辑、关键帧和提案复测](ROUND-9.md)。
 
@@ -20,7 +22,7 @@ Windows 双击 [ClickMotion.cmd](../ClickMotion.cmd)，或在仓库根目录执�
 4. 导出前会保存工程。每次导出生成一个新 MP4。默认目录为 `output/studio`，文件名用唯一 ID 区分。文件列表以作品名和时间检索。窗口关闭前请保存。
 5. 想直接试动画，点击「打开动效示例」。示例中的两层圆形和两层文字都能分开修改。
 
-普通单场景工程固定 1280 × 720、30 fps、180 帧。每份工程最多 100 个对象，保留最近 80 次修改，工程请求上限 8 MB。文字使用本机字体。导出重新绘制每一帧，可能需要数秒。画布选区不写入成片。
+普通单场景工程支持 1280 × 720 和 720 × 1280，固定 30 fps、180 帧。每份工程最多 100 个对象，保留最近 80 次修改，工程请求上限 8 MB。文字使用本机字体。导出重新绘制每一帧，可能需要数秒。画布选区不写入成片。
 
 ## 加入手机片段
 
@@ -33,8 +35,9 @@ Windows 双击 [ClickMotion.cmd](../ClickMotion.cmd)，或在仓库根目录执�
 
 ## 随附实验
 
+- 用 `node scripts/north-example.mjs --render` 生成《NORTH · 山间末班车》和横竖两条 MP4。回到工作台打开后撤销一次，再点击「智能排版」对照原稿与建议。
 - 用 `node scripts/studio-example.mjs --render` 生成一份有 19 个可编辑图层的《月相》工程和成片。回到工作台点「打开」，选择「月相 · 动态片头」。
 - 运行 `node --test --test-concurrency=1 tests/studio.test.mjs tests/phone.test.mjs tests/studio-media.test.mjs` 验证。测试默认在系统临时目录内生成合成素材，结束后清理。需要保留时，先创建目录并将环境变量 `STUDIO_RESULTS` 设为该目录的绝对路径。每次会生成新的子目录，可用 `npm run studio -- <子目录>` 打开。
-- 选轨、CLI 和 MCP 详见[媒体接口](../skills/clickmotion-v3/references/media.md)。本轮测量与已知限制见[实验记录](ROUND-3.md)。
+- 选轨、CLI 和 MCP 详见[媒体接口](../skills/clickmotion-v3/references/media.md)。初版媒体测量见[第三轮记录](ROUND-3.md)，排版见[第十轮记录](ROUND-10.md)。
 
 代码入口见 [scene.js](../apps/motion-engine/src/studio/scene.js)。用 `openProject(JSON.parse(...))` 打开保存数据，调用 `editObject('main', id, { color:'#ffeeaa' })` 后将 `serialize()` 的完整结果保存到新目录。旧提案按字段检查冲突。用 `node --test tests/studio.test.mjs` 复测实际浏览器和像素。

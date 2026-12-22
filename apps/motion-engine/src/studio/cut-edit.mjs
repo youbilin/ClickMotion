@@ -1,15 +1,21 @@
 import {proxySourceSlice} from '../../../../packages/cvcap/src/media-proxy.js';
 import {assetFor,duration,limit,pictures} from './sequence.js';
+import {cameraPath,cameraSummary} from './regions.js';
 import {openProject} from './scene.js';
 
 const check=(ok,code)=>{if(!ok)throw new Error(code);};
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
 const range=c=>[c.at,c.at+c.count];
 const hasOnly=(obj,fields)=>obj && Object.keys(obj).length===fields.length && fields.every(k=>Object.hasOwn(obj,k));
-const describe=(t,c)=>{
+const describe=(t,c,detail)=>{
   const seq=t.sequence,a=assetFor(seq,c);
   const uses=seq.clips.filter(v=>assetFor(seq,v).ref.assetDigest===a.ref.assetDigest);
-  return {clipId:c.id,assetId:c.asset,occurrence:uses.findIndex(v=>v.id===c.id)+1,uses:uses.length,
+  const camera={};
+  for(const aspect of Object.keys(c.camera??{})){
+    const summary=cameraSummary(c,aspect);
+    camera[aspect]=summary?(detail?summary:summary.region):null;
+  }
+  return {clipId:c.id,...(c.camera&&{camera}),assetId:c.asset,occurrence:uses.findIndex(v=>v.id===c.id)+1,uses:uses.length,
     at:c.at,from:c.from,count:c.count,locked:!!c.locked,...(c.protect&&{regions:c.protect.regions.length})};
 };
 
@@ -21,7 +27,7 @@ export function readCuts(t,{offset=0,clipId}={}){
   const all=pictures(t.sequence).filter(c=>clipId===undefined||c.id===clipId);
   check(all.length,'CLIP_NOT_FOUND');
   return {projectId:t.id,baseRevision:t.revision,fps:30,frames:duration(t),
-    clips:all.slice(offset,offset+6).map(c=>describe(t,c)),nextOffset:offset+6<all.length?offset+6:null};
+    clips:all.slice(offset,offset+6).map(c=>describe(t,c,!!clipId)),nextOffset:offset+6<all.length?offset+6:null};
 }
 
 // Compute the intervals where a cut's dependencies differ. Adjacent cuts
@@ -32,8 +38,9 @@ function pictureChanges(t,next){
     return pictures(seq).flatMap(c=>{
       const a=assetFor(seq,c);
       const slice=proxySourceSlice(a.ref,'video',c.from,c.count);
-      const base=[slice.assetDigest,slice.streamIndex,slice.timeScale,c.crop.landscape,c.crop.portrait];
-      return Array.from({length:c.count},(_,i)=>JSON.stringify([...base,slice.start+1000*i]));
+      const views=['landscape','portrait'].map(aspect=>cameraPath(c,aspect)??Array(c.count).fill(c.crop[aspect]));
+      return Array.from({length:c.count},(_,i)=>JSON.stringify([slice.assetDigest,slice.streamIndex,
+        slice.timeScale,...views.map(v=>v[i]),slice.start+1000*i]));
     });
   }
   const a=dependencies(t),b=dependencies(next),ranges=[];

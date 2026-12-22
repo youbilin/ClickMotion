@@ -55,6 +55,7 @@ export function reconcileCuts(before,after){
     const prior=old.find(v=>v.id===c.id);
     if(!prior?.protect||prior.asset===c.asset)continue;
     delete c.protect;
+    delete c.camera;
     for(const aspect of ['landscape','portrait'])if(!pinned(prior,aspect))c.crop[aspect]=[50,50];
   }
   for(const o of layers){
@@ -127,7 +128,7 @@ export function validateSequence(t){
         requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');
       }
     }else{
-      requireValue(!c.crop && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
+      requireValue(!c.crop && c.camera===undefined && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
         natural(c.gain) && c.gain<=100,'请检查音轨、音量或声音出点，声音须在成片内');
     }
   }

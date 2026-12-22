@@ -8,7 +8,7 @@ import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
 import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
 
-import {clipAt} from './regions.js';
+import {clipAt,cameraPath} from './regions.js';
 import {definition,sampleMotion} from './motion.js';
 
 const run=args=>promisify(execFile)('ffmpeg',['-nostdin','-n','-v','error',...args],{windowsHide:true});
@@ -118,6 +118,26 @@ function remember(key,png){
   bytes+=png.length;
 }
 
+// On this filter "on" starts at 1 per trimmed branch. Use a balanced
+// decision tree (depth <= 10 for 900 frames) and share equal runs.
+// The graph goes to a file, never to the Windows command line.
+function coordinate(values,start=0,end=values.length){
+  if(end-start===1)return values[start];
+  const mid=(start+end)>>1;
+  const a=coordinate(values,start,mid),b=coordinate(values,mid,end);
+  return a===b?a:`if(lte(on,${mid}),${a},${b})`;
+}
+
+function cameraFilter(path,w,h){
+  const axis=(dim,offset,size,edge)=>"'"+dim+'*'+coordinate(path.map(p=>
+    ((p[offset]+edge)/p[size]).toFixed(9)))+"'";
+  const l=axis('W','x','sw',0),r=axis('W','x','sw',w);
+  const t=axis('H','y','sh',0),b=axis('H','y','sh',h);
+  // Sample the original at fractional coordinates. Transform before
+  // reducing to output size, preserving detail inside the chosen view.
+  return `perspective=${l}:${t}:${r}:${t}:${l}:${b}:${r}:${b}:eval=frame:interpolation=cubic,scale=${w}:${h}`;
+}
+
 // Encode from originals. Only the transparent graphics pass crosses
 // Chromium. Repeated static overlays share a single PNG on disk.
 export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
@@ -173,13 +193,15 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   for(const c of seq.clips){
     const a=assetFor(seq,c),m=meta(a),r=a.ref;
     const {sw,sh,x,y}=framing(m.width,m.height,w,h,c.crop[seq.aspect]);
+    const path=cameraPath(c,seq.aspect);
+    const view=path?cameraFilter(path,w,h):`scale=${sw}:${sh},crop=${w}:${h}:${x}:${y}`;
     // Strip the input matrix once and rotate pixels explicitly. Some muxers
     // otherwise copy the first input's rotation onto the composed canvas.
     const rotation=m.inventory.streams.find(s=>s.kind==='video').rotationDeg;
     const turn=['','transpose=cclock,','hflip,vflip,','transpose=clock,'][rotation/90];
     args.push(...(rotation?['-display_rotation:'+r.videoStream,'0']:[]),'-i',m.filePath);
     filters.push(`[${i}:${r.videoStream}]${turn}${videoCut(r.startFrame+c.from,c.count)},`+
-      `scale=${sw}:${sh},crop=${w}:${h}:${x}:${y},setsar=1,format=yuv420p[v${i}]`);
+      `${view},setsar=1,format=yuv420p[v${i}]`);
     visual.push(`[v${i++}]`);
   }
   for(const c of seq.sounds.filter(c=>c.gain)){
@@ -194,7 +216,11 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
   filters.push(visual.join('')+`concat=n=${visual.length}:v=1:a=0,settb=1/30,setpts=N[base]`,
     `[base][${i}:v]overlay=shortest=1[out]`);
   if(sound.length)filters.push(sound.join('')+`amix=inputs=${sound.length}:normalize=0,apad,atrim=end_sample=${duration(t)*1600}[mix]`);
-  await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),'-filter_complex',filters.join(';'),
+  const graph=filters.join(';'),script=join(tmp,'sequence.ffgraph');
+  const useFile=graph.length>12000;
+  if(useFile)fs.writeFileSync(script,graph);
+  await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),
+    ...(useFile?['-/filter_complex',script]:['-filter_complex',graph]),
     '-map','[out]',...(sound.length?['-map','[mix]','-c:a','aac','-b:a','192k']:[]),
     ...encode,'-r','30','-fps_mode','cfr','-crf','16','-preset','veryfast',movie]);
   const check=await probeMedia(movie);

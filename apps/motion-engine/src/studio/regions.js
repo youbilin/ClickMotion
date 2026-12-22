@@ -1,3 +1,5 @@
+import {planCamera,motionStats} from './camera.js';
+
 export const aspectOf=t=>t.sequence?.aspect??t.aspect??'landscape';
 export const dimensions=t=>aspectOf(t)==='portrait'?[720,1280]:[1280,720];
 export function framing(iw,ih,w,h,[cx,cy]){
@@ -19,11 +21,12 @@ export function validateRegions(c,a){
   const p=c.protect;
   if(c.cropPinned!==undefined&&(!shape(c.cropPinned,['landscape','portrait'])||
     !Object.values(c.cropPinned).every(v=>typeof v==='boolean')))fail();
-  if(p===undefined)return;
+  if(p===undefined){if(c.camera!==undefined)fail();return;}
   if(!shape(p,['size','regions'])||!validSize(p.size)||a.size&&a.size.some((n,i)=>n!==p.size[i])||
     !Array.isArray(p.regions)||!integer(p.regions.length,1,8))fail();
   for(const r of p.regions){
-    if(!shape(r,['kind','from','count','keys'])||typeof r.kind!=='string'||!Object.hasOwn(kinds,r.kind)||
+    if(!shape(r,['kind','from','count','keys','stop'])||
+      r.stop!==undefined&&!integer(r.stop,r.from,r.from+r.count-1)||typeof r.kind!=='string'||!Object.hasOwn(kinds,r.kind)||
       !integer(r.from,0,a.ref.frameCount-1)||!integer(r.count,1,a.ref.frameCount-r.from)||
       !Array.isArray(r.keys)||!integer(r.keys.length,1,32))fail();
     let last=r.from-1;
@@ -32,6 +35,12 @@ export function validateRegions(c,a){
         !integer(k.x,0,grid-1)||!integer(k.y,0,grid-1)||!integer(k.w,1,grid-k.x)||!integer(k.h,1,grid-k.y))fail();
       last=k.frame;
     }
+  }
+  if(c.camera===undefined)return;
+  if(!shape(c.camera,['portrait','landscape']))fail();
+  for(const v of Object.values(c.camera)){
+    if(!shape(v,['region','zoom','smooth'])||!integer(v.region,1,p.regions.length)||
+      !integer(v.zoom,100,150)||!integer(v.smooth,4,24))fail();
   }
 }
 
@@ -54,18 +63,62 @@ export function regionAt(r,frame){
   return {frame,x:lerp('x'),y:lerp('y'),w:lerp('w'),h:lerp('h')};
 }
 
+// Paths are derived, never serialized. Key by the region and every input
+// that can change in-place while scrubbing an unsaved draft.
+const paths=new WeakMap();
+export function cameraPath(c,aspect){
+  const settings=c.camera?.[aspect];
+  if(!settings||pinned(c,aspect))return;
+  const {size,regions}=c.protect,r=regions[settings.region-1];
+  const first=Math.max(c.from,r.from),last=Math.min(c.from+c.count,r.from+r.count)-1;
+  if(first>last)return;
+  const sig=JSON.stringify([c.from,c.count,size,c.crop[aspect],settings,r]);
+  let cache=paths.get(r);
+  if(!cache){cache={};paths.set(r,cache);}
+  if(cache[aspect]?.sig===sig)return cache[aspect].path;
+  const [w,h]=dimensions({aspect}),base=framing(...size,w,h,c.crop[aspect]);
+  const boxes=Array.from({length:c.count},(_,i)=>{
+    const k=regionAt(r,i+c.from);
+    if(!k)return;
+    return {x:(k.x+k.w/2)*base.sw/grid,y:(k.y+k.h/2)*base.sh/grid,
+      w:k.w*base.sw/grid,h:k.h*base.sh/grid};
+  });
+  const path=planCamera({boxes,first:first-c.from,last:last-c.from,base,w,h,settings,
+    stop:(r.stop??Infinity)-c.from});
+  cache[aspect]={sig,path};
+  return path;
+}
+
+export function frameView(c,aspect,offset,size){
+  return cameraPath(c,aspect)?.[offset]??framing(...size,...dimensions({aspect}),c.crop[aspect]);
+}
+
+export function cameraSummary(c,aspect){
+  const path=cameraPath(c,aspect);
+  if(!path)return;
+  const [w,h]=dimensions({aspect}),{region}=c.camera[aspect];
+  const r=c.protect.regions[region-1];
+  let lost=0;
+  for(const [i,p] of path.entries()){
+    const b=regionAt(r,c.from+i);
+    if(b&&(b.x*p.sw/grid<p.x-.01||b.y*p.sh/grid<p.y-.01||
+      (b.x+b.w)*p.sw/grid>p.x+w+.01||(b.y+b.h)*p.sh/grid>p.y+h+.01))lost++;
+  }
+  return {region,lost,...motionStats(path,w,h)};
+}
+
 export function areasAt(t,f){
   const hit=clipAt(t,f);
   if(!hit?.c.protect)return [];
-  const {c,source}=hit,[w,h]=dimensions(t);
-  const {sw,sh,x,y}=framing(...c.protect.size,w,h,c.crop[aspectOf(t)]);
+  const {c,source}=hit,aspect=aspectOf(t);
+  const {sw,sh,x,y,held}=frameView(c,aspect,source-c.from,c.protect.size);
   const areas=[];
   for(const [i,r] of c.protect.regions.entries()){
     const key=regionAt(r,source);
     if(!key)continue;
     const left=key.x*sw/grid-x,top=key.y*sh/grid-y;
     const box={left,top,right:left+key.w*sw/grid,bottom:top+key.h*sh/grid};
-    areas.push({id:c.id,region:i+1,kind:r.kind,box});
+    areas.push({id:c.id,region:i+1,kind:r.kind,box,...(held&&c.camera[aspect].region===i+1&&{held:true})});
   }
   return areas;
 }
@@ -78,7 +131,7 @@ export const pinned=(c,aspect)=>c.cropPinned?.[aspect]??c.crop[aspect].some(v=>v
 // and the original crop. Use the same even-pixel grid as the encoder.
 export function fitCrop(t,c){
   const aspect=aspectOf(t),prior=c.crop[aspect];
-  if(!c.protect||c.locked||pinned(c,aspect))return prior;
+  if(!c.protect||c.locked||pinned(c,aspect)||cameraPath(c,aspect))return prior;
   const [w,h]=dimensions(t),{sw,sh}=framing(...c.protect.size,w,h,prior);
   const points=[];
   for(const r of c.protect.regions){

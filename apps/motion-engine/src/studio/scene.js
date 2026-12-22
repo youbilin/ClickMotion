@@ -2,7 +2,8 @@ import { createStudioController } from './studio-controller.mjs';
 
 import {validateSeries, visible} from './components.js';
 
-import {validateSequence,duration,dimensions,pictures,includesFrame,framing} from './sequence.js';
+import {validateSequence,duration,dimensions,includesFrame} from './sequence.js';
+import {clipAt,frameView} from './regions.js';
 
 import {drawType} from './typography.js';
 import {validateLayout,placement} from './layout.js';
@@ -121,8 +122,8 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
   if(image) {
     const iw=image.videoWidth||image.width, ih=image.videoHeight||image.height;
     if(scene.sequence){
-      const c=pictures(scene.sequence).find(c=>includesFrame(c,frame));
-      const {sw,sh,x,y}=framing(...(c.protect?.size??[iw,ih]),width,height,c.crop[scene.sequence.aspect]);
+      const {c,at}=clipAt(scene,frame);
+      const {sw,sh,x,y}=frameView(c,scene.sequence.aspect,frame-at,c.protect?.size??[iw,ih]);
       ctx.drawImage(image,-x,-y,sw,sh);
     }else{
       const scale=Math.min(width/iw,height/ih);

@@ -127,12 +127,20 @@
         <section><canvas id="regionCanvas" aria-label="在原片上拖出区域，拖动框内可改变位置"></canvas></section>
           <section id="cameraMonitor" hidden><canvas id="cameraFrame" aria-label="取景预览，不含文字图层"></canvas></section>
         </div>
-      <div class="bar regionScrub">
+      <div class="regionDeck">
+        <div id="trackInfo" hidden>
+          <small id="trackManual"></small>
+          <small id="trackAuto"></small>
+          <button id="regionIssue" hidden title="定位到下一个待核对区间"></button>
+          <button id="regionAccept" hidden title="仅清除当前区间的提示，保持运镜暂停">此段已核对</button>
+        </div>
+        <div class="bar regionScrub">
           <button id="cameraPlay" aria-label="播放镜头">▶</button>
         <button id="regionPrev" aria-label="前一帧">‹</button>
-        <div><div id="regionDots"></div><input id="regionTime" type="range" min="0" aria-label="当前镜头内的帧"></div>
+        <div><div id="regionGaps"></div><div id="regionDots"></div><input id="regionTime" type="range" min="0" aria-label="当前镜头内的帧"></div>
         <button id="regionNext" aria-label="后一帧">›</button>
         <span id="regionFrame"></span>
+        </div>
         </div>
         <div id="cameraPanel" hidden>
           <div class="cameraRow">
@@ -162,7 +170,10 @@
           <label>高<input id="regionH" type="number" min=".01" max="100" step=".01"></label>
         </div>
         <div class="tools"><button id="regionKey">插入关键帧</button><button id="regionDelete">删除区域</button></div>
-        <button id="regionTrack" title="从选中关键帧往后搜索相似图案，最多 5 秒，遇到已有关键帧即停">从此帧跟踪</button>
+        <div class="trackActions">
+          <button id="regionTrack" title="从选中帧往后跟踪，遇到已有关键帧即停">向后跟踪</button>
+          <button id="regionRepair" title="以选中的关键帧为准，向两边各跟踪最多 75 帧，保留手工键">双向修复</button>
+        </div>
         <button id="regionRevert" hidden>撤回跟踪</button>
         <hr>
         <h3>生效范围 <small>成片帧，含首尾</small></h3>

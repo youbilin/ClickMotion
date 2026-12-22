@@ -1,3 +1,4 @@
+import {causes} from './track-marks.js';
 import {kinds} from './regions.js';
 import {paint} from './scene.js';
 import {aspectOf,duration,projectPoint,at} from './sequence.js';
@@ -158,7 +159,7 @@ export function setupLayout({get,modify,stop,seek,select,notice,ready}){
         const range=issue.at+(issue.count>1?'–'+(issue.at+issue.count-1):'');
         b.prepend(node('span',range));
         const message=name(issue.id)+(issue.part?' / '+issue.part:'')+(issue.other?' × '+name(issue.other):'')+
-          (issue.region?' · '+kinds[issue.kind]+' '+issue.region:'');
+          (issue.region?' · '+kinds[issue.kind]+' '+issue.region:'')+(issue.reason?' · '+causes[issue.reason]:'');
         b.append(node('small',message));b.title=message;
         b.onclick=()=>{
           list.querySelector('[aria-pressed=true]')?.removeAttribute('aria-pressed');

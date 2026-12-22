@@ -326,16 +326,30 @@ $('export').onclick=run(async()=>{
     notice('已导出至工程目录'+(stats?.reused?' · 复用 '+stats.reused+' 张图层画面':''));
   }finally{$('export').disabled=false;}
 });
+// Serialize repeated history clicks while the next snapshot's media is
+// checked. A new edit or a different project invalidates the entire batch.
+let pendingHistory;
 for(const action of ['undo','redo'])$(action).onclick=run(async()=>{
-  const current=studio,rev=scene.revision;
-  const next=studio.serialize()[action].at(-1);
-  if(scene.sequence||next&&modelLayers(next.timeline).length){
-    stop();
-    if(!next)return;
-    await api('verify',{data:next.timeline});
-    if(current!==studio||rev!==scene.revision)return;
+  if(pendingHistory?.studio===studio&&pendingHistory.revision===scene.revision){
+    pendingHistory.actions.push(action);return;
   }
-  update(()=>studio[action]());
+  const batch=pendingHistory={studio,revision:scene.revision,actions:[action]};
+  $('save').disabled=true;
+  try{
+    while(batch.actions.length){
+      const op=batch.actions.shift(),next=studio.serialize()[op].at(-1);
+      if(!next)continue;
+      if(scene.sequence||modelLayers(next.timeline).length){
+        stop();
+        await api('verify',{data:next.timeline});
+        if(batch!==pendingHistory||batch.studio!==studio||batch.revision!==scene.revision)return;
+      }
+      update(()=>studio[op]());
+      batch.revision=scene.revision;
+    }
+  }finally{
+    if(batch===pendingHistory){pendingHistory=null;$('save').disabled=false;}
+  }
 });
 $('lock').onclick=()=>edit({locked:!target().locked});
 $('bg').onchange=e=>modify(t=>t.background=e.target.value);

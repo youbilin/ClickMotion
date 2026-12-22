@@ -1,6 +1,7 @@
 import {assetFor,includesFrame} from './sequence.js';
 import {grid,kinds,regionAt} from './regions.js';
-import {makeTracker} from './region-tracker.js';
+import {trackBounds,runTracking} from './tracking.js';
+import {automatic,causes,gapAt,markRange,syncMarks,visibleGaps} from './track-marks.js';
 import {cameraEditor} from './camera-ui.js';
 
 const $=id=>document.getElementById(id);
@@ -18,7 +19,7 @@ export function setupRegions({get,modify,seek,stop,button}){
   const lab=$('regionLab'),canvas=$('regionCanvas'),ctx=canvas.getContext('2d');
   const time=$('regionTime'),kind=$('regionKind'),help=$('regionHelp');
   let job,revert,playing;
-  const camera=cameraEditor(draw),play=$('cameraPlay');
+  const camera=cameraEditor(draw,()=>{editable();show();}),play=$('cameraPlay');
   let scene,clip,video,size,regions,index,drag,mode;
   const cursor=()=>clip.from+Number(time.value);
   const current=()=>regions[index];
@@ -38,7 +39,8 @@ export function setupRegions({get,modify,seek,stop,button}){
       const {x,y,w:bw,h:bh}=rect;
       const l=x*w/grid,t=y*h/grid,r=l+bw*w/grid,b=t+bh*h/grid;
       ctx.save();
-      const active=i===index,color=active?'#66e4ff':'#fcfaff';
+      const active=i===index,uncertain=regions[i]&&gapAt(regions[i],cursor())&&!(active&&drag?.box);
+      const color=uncertain?'#ffbe81':active?'#66e4ff':'#fcfaff';
       ctx.fillStyle=active?'#53dcff1f':'#ffffff08';
       ctx.fillRect(l,t,r-l,b-t);
       ctx.strokeStyle=color;ctx.lineWidth=scale;
@@ -52,7 +54,7 @@ export function setupRegions({get,modify,seek,stop,button}){
         }
         ctx.stroke();
       }
-      const tag=kinds[regions[i]?.kind??kind.value]+' '+(i+1);
+      const tag=kinds[regions[i]?.kind??kind.value]+' '+(i+1)+(uncertain?' · 待核对':'');
       ctx.font='600 '+(12*scale)+'px "Microsoft YaHei UI",sans-serif';
       const tw=ctx.measureText(tag).width+12*scale;
       const tx=Math.max(0,Math.min(l,w-tw)),ty=t>23*scale?t-22*scale:t;
@@ -68,6 +70,39 @@ export function setupRegions({get,modify,seek,stop,button}){
     if(box)mark(box,index);
   }
   const editable=()=>{revert=null;$('regionRevert').hidden=true;};
+  function review(r,frame){
+    $('trackInfo').hidden=!r;
+    $('regionGaps').replaceChildren();
+    if(!r)return;
+    const gaps=visibleGaps(r,clip);
+    const count=r.auto?.length??0;
+    $('trackManual').textContent='手动 '+(r.keys.length-count);
+    $('trackAuto').textContent='跟踪 '+count;
+    const place=f=>clip.at+f-clip.from;
+    const here=g=>frame>=g.from&&frame<g.from+g.count;
+    const active=gaps.find(here);
+    for(const g of gaps){
+      const b=button('',()=>scrub(g.from-clip.from));
+      b.title=causes[g.reason]+' · 第 '+place(g.from)+'–'+place(g.from+g.count-1)+' 帧';
+      b.setAttribute('aria-label',b.title);
+      b.setAttribute('aria-pressed',here(g));
+      b.dataset.reason=g.reason;
+      b.style.left=(100*(g.from-clip.from)/clip.count)+'%';
+      b.style.width=(100*g.count/clip.count)+'%';
+      $('regionGaps').append(b);
+    }
+    const locate=$('regionIssue'),accept=$('regionAccept');
+    locate.hidden=!gaps.length;
+    locate.textContent=active?causes[active.reason]+' · '+place(active.from)+'–'+place(active.from+active.count-1)+' 帧':
+      gaps.length+' 段待核对　›';
+    locate.onclick=()=>scrub((gaps.find(g=>g.from>frame)??gaps[0]).from-clip.from);
+    accept.hidden=!active;
+    accept.onclick=()=>{
+      try{markRange(r,active.from,active.from+active.count);}
+      catch(e){help.textContent=e.message;return;}
+      editable();show();
+    };
+  }
   function show(){
     if(!lab.open||job||playing)return;
     camera.sync({...clip,protect:protect()},mode);
@@ -83,19 +118,23 @@ export function setupRegions({get,modify,seek,stop,button}){
     $('regionList').replaceChildren(...regions.map((v,i)=>{
       const b=button(kinds[v.kind]+' '+(i+1),()=>{index=i;show();});
       const meta=document.createElement('small');
-      meta.textContent=v.keys.length+' 个关键帧';
+      const pending=visibleGaps(v,clip).length;
+      meta.textContent=pending?pending+' 段待核对':v.keys.length+' 个关键帧';
       b.append(meta);b.setAttribute('aria-pressed',i===index);
       return b;
     }));
     help.textContent=!size?'正在载入原片预览…':!r?'在左侧拖出一个框，标记需要保留的区域。':
-      box?'移动框或重新框选，自动记录当前帧。关键帧之间平滑连接。':'当前帧在标记范围外。可调整起止帧或覆盖整个镜头。';
+      gapAt(r,frame)?'框的位置未经确认。请在目标清晰时补框，再点「双向修复」。':
+      box?'拖动或重新框选后，可从当前关键帧向两侧修复。':'当前帧在标记范围外。可调整起止帧或覆盖整个镜头。';
+    review(r,frame);
     $('regionDots').replaceChildren();
     if(r){
       kind.value=r.kind;
       const nodes=r.keys.filter(k=>k.frame>=clip.from&&k.frame<clip.from+clip.count);
       for(const k of nodes){
         const b=button('',()=>scrub(k.frame-clip.from));
-        b.title='第 '+(clip.at+k.frame-clip.from)+' 帧';
+        b.dataset.auto=automatic(r,k.frame);
+        b.title='第 '+(clip.at+k.frame-clip.from)+' 帧 · '+(automatic(r,k.frame)?'跟踪':'手动');
         b.setAttribute('aria-label',b.title);
         b.setAttribute('aria-pressed',k.frame===frame);
         b.style.left=(100*(k.frame-clip.from)/Math.max(1,clip.count-1))+'%';
@@ -105,8 +144,10 @@ export function setupRegions({get,modify,seek,stop,button}){
         input(field).disabled=!box;
         input(field).value=box?Math.round(box[field])/100:'';
       }
-      $('regionTrack').disabled=!active||!ready()||r.keys.length>=32||frame>=lastFrame(r,frame);
-      $('regionTrack').textContent=active?'从此帧跟踪':'选中关键帧后可跟踪';
+      const {lo,hi}=trackBounds(r,clip,frame,true);
+      $('regionRepair').disabled=!active||!ready()||lo===hi;
+      $('regionTrack').disabled=!active||!ready()||r.keys.length>=30||frame>=trackBounds(r,clip,frame,false).hi;
+      $('regionTrack').textContent='向后跟踪';
       $('regionKey').disabled=!box||active&&r.keys.length===1;
       $('regionKey').textContent=active?'删除关键帧':'插入关键帧';
       const first=Math.max(clip.from,r.from),last=Math.min(clip.from+clip.count,r.from+r.count)-1;
@@ -165,7 +206,9 @@ export function setupRegions({get,modify,seek,stop,button}){
     }else{
       const r=current(),keys=r.keys.filter(k=>k.frame!==frame);
       if(keys.length>=32){show();help.textContent='每个区域最多 32 个关键帧。';return;}
-      r.keys=[...keys,key].sort((a,b)=>a.frame-b.frame);
+      const next={...r,keys:[...keys,key].sort((a,b)=>a.frame-b.frame)};
+      try{syncMarks(next,frame);regions[index]=next;}
+      catch(e){help.textContent=e.message;return;}
     }
     show();
   }
@@ -181,8 +224,8 @@ export function setupRegions({get,modify,seek,stop,button}){
       const p=regionAt(r,clamp(from,r.from,r.from+r.count-1));
       keys.push({frame:from,...rounded(p)});
     }
-    if(r.stop!==undefined&&(r.stop<from||r.stop>=end))delete r.stop;
     Object.assign(r,{from,count:end-from,keys:keys.sort((a,b)=>a.frame-b.frame)});
+    syncMarks(r);
     show();
   }
   $('regionStart').onclick=()=>range(cursor(),current().from+current().count);
@@ -192,12 +235,12 @@ export function setupRegions({get,modify,seek,stop,button}){
     editable();
     const r=current(),keys=r.keys.filter(k=>k.frame!==cursor());
     if(r.keys.length===keys.length)return put(track());
-    if(keys.length)r.keys=keys;
+    if(keys.length){r.keys=keys;syncMarks(r);}
     show();
   };
   $('regionDelete').onclick=()=>{editable();camera.remove(index+1);regions.splice(index,1);index=Math.max(0,Math.min(index,regions.length-1));show();};
   $('regionAdd').onclick=()=>{index=regions.length;kind.value='subject';show();};
-  kind.onchange=()=>{if(current()){current().kind=kind.value;show();}};
+  kind.onchange=()=>{if(current()){editable();current().kind=kind.value;show();}};
   for(const field of fields)input(field).onchange=()=>{
     const n=input(field).valueAsNumber;
     if(Number.isFinite(n)&&track())put({...track(),[field]:n*100});
@@ -237,45 +280,55 @@ export function setupRegions({get,modify,seek,stop,button}){
   time.oninput=()=>scrub(+time.value);
   $('regionPrev').onclick=()=>scrub(+time.value-1);
   $('regionNext').onclick=()=>scrub(+time.value+1);
-  // Forward only, up to 5 seconds, 6 samples/s. Never overwrite a later
-  // hand key. Results stay in this draft and can be discarded as a batch.
-  const lastFrame=(r,start)=>Math.min(start+150,clip.from+clip.count-1,r.from+r.count-1,
-    (r.keys.find(k=>k.frame>start)?.frame??Infinity)-1);
-  function finish(message,discard=false,lost=false){
+  // The generator owns a private copy. Seeking, cancelling and errors must
+  // never publish one half of a repair or overwrite an earlier undo point.
+  function finish(message,result){
     const batch=job;
     clearTimeout(batch.timer);
     job=null;
     for(const control of batch.controls)control.disabled=false;
-    if(!discard&&(batch.keys.length||lost)){
-      revert={index,region:structuredClone(current()),frame:batch.start};
-      const r=current();
-      r.keys=[...r.keys,...batch.keys].sort((a,b)=>a.frame-b.frame);
-      if(lost)r.stop=Math.min(r.stop??Infinity,batch.keys.at(-1)?.frame??batch.start);
-      else if(batch.start<=r.stop&&batch.keys.at(-1).frame>r.stop)delete r.stop;
+    delete $('regionTrack').dataset.busy;
+    if(result){
+      const {back,forward,errors,limited,region}=result;
+      if(back||forward||errors.length){
+        revert={index,region:current(),frame:batch.start};
+        regions[index]=region;
+      }
+      message=(batch.repair?'向前 '+back+'，向后 '+forward:'已跟踪 '+forward)+' 个采样点。'+
+        (limited?'已达自动采样上限。':'')+
+        (errors[0]??'请复核轨迹后再保存。');
     }
-    show();
-    if(discard&&lab.open)scrub(batch.start-clip.from);
-    else help.textContent='新增 '+batch.keys.length+' 帧。'+message;
+    if(!result&&lab.open&&cursor()!==batch.start)scrub(batch.start-clip.from);
+    else show();
+    help.textContent=message;
   }
-  function advance(){
+  function advance(image){
     const batch=job;
-    const frame=Math.min(batch.end,cursor()+5);
-    time.value=frame-clip.from;
-    help.textContent='正在跟踪第 '+(clip.at+frame-clip.from)+' 帧…';
-    batch.timer=setTimeout(()=>{if(batch===job)finish('预览超时，请手动校正。',false,true);},4000);
-    video.currentTime=(frame+.2)/30;
+    try{
+      const step=batch.scan.next(image);
+      if(step.done)return finish('',step.value);
+      const {frame,dir}=step.value;
+      time.value=frame-clip.from;
+      help.textContent=(dir<0?'向前':'向后')+'跟踪 · 第 '+(clip.at+frame-clip.from)+' 帧…';
+      batch.timer=setTimeout(()=>{
+        if(batch!==job)return;
+        // Do not start a new seek on a stalled decoder.
+        let step;
+        try{step=batch.scan.next(null);}catch(e){finish(e.message);return;}
+        if(step.done)finish('',step.value);
+        else finish('预览超时，已丢弃本次跟踪。');
+      },4000);
+      video.currentTime=(frame+.2)/30;
+    }catch(e){finish(e.message);}
   }
   function decoded(){
     if(!job)return show();
     clearTimeout(job.timer);
-    if(!ready())return finish('无法读取当前帧。',false,true);
-    try{job.keys.push(job.next(job.read(),cursor()));}
-    catch(e){finish(e.message,false,true);return;}
-    if(cursor()>=job.end||current().keys.length+job.keys.length>=32)return finish('请复核轨迹后再保存。');
-    advance();
+    try{advance(ready()?job.read():null);}
+    catch(e){finish(e.message);}
   }
-  $('regionTrack').onclick=()=>{
-    if(job)return finish('',true);
+  function begin(repair){
+    if(job)return finish('已丢弃本次跟踪。');
     if(!ready()||!track())return;
     const tile=document.createElement('canvas');
     const scale=Math.min(1,320/Math.max(video.videoWidth,video.videoHeight));
@@ -286,16 +339,18 @@ export function setupRegions({get,modify,seek,stop,button}){
       ctx.drawImage(video,0,0,tile.width,tile.height);
       return ctx.getImageData(0,0,tile.width,tile.height);
     };
-    try{
-      const next=makeTracker(read(),track());
-      const controls=[...lab.querySelectorAll('button:enabled,input:enabled,select:enabled')]
-        .filter(e=>!['regionTrack','regionCancel'].includes(e.id));
-      job={read,next,controls,keys:[],start:cursor(),end:lastFrame(current(),cursor())};
-      for(const control of controls)control.disabled=true;
-      $('regionTrack').textContent='停止并丢弃本次跟踪';
-      advance();
-    }catch(e){if(job)finish(e.message,true);else help.textContent=e.message;}
-  };
+    const scan=runTracking(current(),clip,cursor(),read(),repair);
+    const controls=[...lab.querySelectorAll('button:enabled,input:enabled,select:enabled')]
+      .filter(e=>!['regionTrack','regionCancel'].includes(e.id));
+    job={read,scan,controls,start:cursor(),repair};
+    for(const control of controls)control.disabled=true;
+    $('regionTrack').disabled=false;
+    $('regionTrack').dataset.busy='true';
+    $('regionTrack').textContent='停止并丢弃本次跟踪';
+    advance();
+  }
+  $('regionTrack').onclick=()=>begin(false);
+  $('regionRepair').onclick=()=>begin(true);
   $('regionRevert').onclick=()=>{
     regions[index]=revert.region;
     const frame=revert.frame;
@@ -324,7 +379,7 @@ export function setupRegions({get,modify,seek,stop,button}){
   $('regionPlan').onclick=()=>save(true);
   lab.onclose=()=>{
     if(lab.open)return;
-    if(job)finish('',true);
+    if(job)finish('');
     pause();camera.clear();editable();
     video.onended=video.onloadedmetadata=video.onseeked=video.onerror=null;
     video.removeAttribute('src');video.load();
@@ -354,7 +409,7 @@ export function setupRegions({get,modify,seek,stop,button}){
     video.onseeked=decoded;
     video.onerror=()=>{
       pause();
-      if(job)finish('预览中断。',true);
+      if(job)finish('预览中断。');
       size=null;show();help.textContent='无法解码预览，请检查素材。';
     };
     video.src=a.media;

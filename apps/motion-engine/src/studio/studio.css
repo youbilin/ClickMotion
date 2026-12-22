@@ -450,14 +450,31 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #regionLab .labTop{justify-content:start}
 #regionSource{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #regionCancel{margin-left:auto}
-.regionStage{min-width:0;display:grid;grid-template-rows:54px minmax(0,1fr) 75px;background:#141519}
+.regionStage{min-width:0;display:grid;grid-template-rows:54px minmax(0,1fr) auto;background:#141519}
 .regionStage section{margin:0 20px}
 #regionCanvas{box-shadow:0 0 0 1px #fff2}
 .regionScrub>div{flex:1;position:relative}
-.regionScrub{padding-inline:14px;align-items:center}
+.regionScrub{padding-inline:14px;align-items:center;height:64px}
+.regionDeck{min-width:0;padding-top:7px}
+#trackInfo{display:flex;align-items:center;gap:14px;height:29px;padding:0 16px}
+#trackInfo small{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#trackInfo small:before{content:'';width:8px;height:8px}
+#trackManual:before{background:#b7cce4;transform:rotate(45deg);border-radius:1px}
+#trackAuto:before{background:#6a8699;border-radius:50%}
+#trackInfo button{font-size:12px;padding:5px 8px}
+#regionIssue{margin-left:auto;color:#ffc48b;background:#392b22}
+#regionIssue:hover{background:#533926}
+#regionAccept{color:#c1eaf1;background:#273138}
+#regionAccept:hover{background:#304955}
+#regionGaps{position:absolute;left:8px;right:8px;top:100%;margin-top:4px}
+#regionGaps button{position:absolute;min-width:5px;height:7px;padding:0;background:#ce9156;border-radius:2px}
+#regionGaps button[aria-pressed=true],#regionGaps button:hover{background:#ffcb91}
+#regionGaps button[data-reason=cut]{background:#ff917b}
 .regionScrub button{padding:2px 9px;font-size:21px}
 #regionDots{position:absolute;top:-8px;left:8px;right:8px}
-#regionDots button{width:10px;height:10px;padding:0;transform:translateX(-50%) rotate(45deg);position:absolute;border-radius:2px;background:#758598}
+#regionDots button{width:10px;height:10px;padding:0;transform:translateX(-50%) rotate(45deg);position:absolute;border-radius:2px;background:#b7cce4}
+#regionDots button[data-auto=true]{width:8px;height:8px;margin-top:1px;border-radius:50%;background:#6a8699}
+#regionDots button[data-auto=true]:hover,#regionDots button[data-auto=true][aria-pressed=true]{background:#66e4ff;box-shadow:0 0 0 2px #172e38}
 #regionDots button[aria-pressed=true],#regionDots button:hover{background:#66e4ff}
 #regionTime{padding:0;margin:0;display:block;cursor:ew-resize;accent-color:#66e4ff}
 #regionFrame{width:75px;text-align:right}
@@ -486,7 +503,12 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
   .regionStage .tools{gap:0}
   .regionStage .tools button{padding:6px 9px}
 }
-#regionTrack,#regionRevert{width:100%;padding:6px 0;margin-top:6px;font-size:12px}
+.trackActions{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.trackActions:has(#regionTrack[data-busy]){display:block}
+.trackActions:has(#regionTrack[data-busy]) #regionRepair{display:none}
+#regionRepair{background:#393553;color:#d5ceff}
+#regionRepair:hover:enabled{background:#504870}
+#regionRepair,#regionTrack,#regionRevert{width:100%;padding:6px 0;margin-top:6px;font-size:12px}
 #regionTrack{background:#253e49;color:#a2ebff}
 #regionRevert{color:#efdb96}
 #regionSettings hr{margin:11px 0}
@@ -521,4 +543,11 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
   .cameraRow label{gap:4px}
   .cameraRow label:first-child{flex:1.25}
   #regionCrop{font-size:11px}
+}
+@media(max-height:700px){
+  .regionSide label{margin-block:4px}
+  #regionSettings hr{margin:7px 0}
+  #regionHelp{margin:7px 0}
+  #regionRange{margin:7px 0}
+  #trackInfo{padding:0 10px;gap:10px}
 }

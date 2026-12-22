@@ -3,7 +3,7 @@ import {dimensions,kinds,pinned,fitCrop,frameView,cameraSummary,cameraPath} from
 const $=id=>document.getElementById(id);
 const panel=()=>$('cameraPanel');
 
-export function cameraEditor(redraw){
+export function cameraEditor(redraw,changed){
   const target=$('cameraTarget'),zoom=$('cameraZoom'),smooth=$('cameraSmooth');
   const screen=$('cameraFrame'),compare=$('cameraCompare'),stats=$('cameraStats'),resume=$('cameraResume');
   const monitor=screen.getContext('2d');
@@ -66,7 +66,7 @@ export function cameraEditor(redraw){
   };
   resume.onclick=()=>{
     delete clip.protect.regions[camera[aspect].region-1].stop;
-    refresh();redraw();
+    changed();
   };
   compare.onclick=()=>{
     original=!original;compare.setAttribute('aria-pressed',original);

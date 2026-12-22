@@ -1,0 +1,95 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sendFile } from '../render/stage-host.mjs';
+import { updateJson } from '../project-store.mjs';
+import { openProject } from './scene.js';
+import { exportMovie } from './export.mjs';
+
+const assets = ['index.html','studio.css','studio.js','scene.js','studio-controller.mjs'];
+const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
+const outputFile = /^[a-f0-9-]{36}\.mp4$/;
+
+export async function startStudio(dir) {
+  fs.mkdirSync(dir,{recursive:true});
+  const root=fs.realpathSync(dir);
+  const prefix='/'+randomUUID()+'/';
+  let origin, rendering=false;
+  const file=name=>{
+    const target=path.join(root,name);
+    if(fs.lstatSync(target,{throwIfNoEntry:false})?.isSymbolicLink()) throw new Error('不支持链接');
+    return target;
+  };
+  const server=http.createServer(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+    if ('http://'+req.headers.host!==origin || !req.url.startsWith(prefix) ||
+        (req.headers.origin && req.headers.origin!==origin)) return res.writeHead(403).end();
+    const name=req.url.slice(prefix.length)||'index.html';
+    const json=data=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(data));
+    try {
+      if(req.method==='GET'){
+        if(assets.includes(name)) return sendFile(req,res,fileURLToPath(new URL(name,import.meta.url)),false);
+        if(projectFile.test(name)||outputFile.test(name)) return sendFile(req,res,file(name),false);
+        if(name==='list'){
+          const entries=[];
+          for(const f of fs.readdirSync(root).filter(f=>projectFile.test(f))){
+            try {
+              const {timeline:t}=JSON.parse(fs.readFileSync(file(f),'utf8'));
+              entries.push({file:f,name:t.name,modified:fs.statSync(file(f)).mtimeMs});
+            } catch { /* Leave damaged projects untouched. */ }
+          }
+          return json(entries.sort((a,b)=>b.modified-a.modified));
+        }
+      }
+      if(req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')
+        return res.writeHead(403).end();
+      const chunks=[];
+      let size=0;
+      for await(const chunk of req){
+        if((size+=chunk.length)>8*1024*1024) throw new Error('工程超过 8 MB');
+        chunks.push(chunk);
+      }
+      const {data,expected}=JSON.parse(Buffer.concat(chunks));
+      const doc=openProject(data).serialize();
+      const t=doc.timeline;
+      if(name==='save'){
+        const key=t.id+'.motion.json';
+        updateJson(file(key),current=>{
+          if((current?.revision??null)!==expected || t.revision<=(expected??0))
+            throw new Error('版本冲突，请重新打开作品');
+          return doc;
+        });
+        return json({key,revision:t.revision});
+      }
+      if(name==='export'){
+        if(rendering) throw new Error('正在导出，请稍后重试');
+        const key=randomUUID()+'.mp4';
+        rendering=true;
+        try { await exportMovie(t,file(key)); } finally { rendering=false; }
+        return json({key});
+      }
+      res.writeHead(404).end();
+    } catch(e) {
+      res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({error:e.message}));
+    }
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  origin='http://127.0.0.1:'+server.address().port;
+  return {url:origin+prefix, close:()=>new Promise(resolve=>server.close(resolve))};
+}
+
+if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
+  const root=path.resolve(process.argv[2]||'output/studio');
+  const {url}=await startStudio(root);
+  console.log('ClickMotion  ·  '+url+'\n工程与成片  '+root+'\nCtrl+C 关闭工作台');
+  if(process.platform==='win32'){
+    const {execFile}=await import('node:child_process');
+    execFile('explorer.exe',[url],{windowsHide:true},()=>{});
+  }
+}

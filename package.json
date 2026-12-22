@@ -12,6 +12,7 @@
     "node": ">=20.19.0"
   },
   "scripts": {
+    "studio": "node apps/motion-engine/src/studio/server.mjs",
     "check": "node scripts/check.mjs",
     "test": "node scripts/test.mjs --test-concurrency=1",
     "clean": "node scripts/clean.mjs",

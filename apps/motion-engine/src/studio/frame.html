@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><canvas width="1280" height="720"></canvas>
+<script type="module">
+import {paint} from './scene.js';
+const canvas=document.querySelector('canvas');
+const ctx=canvas.getContext('2d');
+window.renderFrame = async (scene,f) => {
+  paint(ctx,scene,f);
+  return canvas.toDataURL().split(',')[1];
+};
+</script>

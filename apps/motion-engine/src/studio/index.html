@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClickMotion · 创作台</title><link rel="stylesheet" href="studio.css"><link rel="icon" href="data:,">
+</head><body>
+<header>
+  <strong><svg width="29" height="29" viewBox="0 0 32 32" fill="none"><path d="M14 5a11 11 0 1 0 0 22M21 5a11 11 0 1 0 0 22" stroke="#b2a4ff" stroke-width="4"/><path d="m21 9 10 7-10 7Z" fill="currentColor"/></svg>ClickMotion</strong>
+  <button id="new">新建</button><button id="open">打开</button>
+  <input id="name" aria-label="作品名称" maxlength="80">
+  <small id="state"></small>
+  <button id="undo" title="撤销 Ctrl+Z">↶</button><button id="redo" title="重做 Ctrl+Y">↷</button>
+  <button id="save">保存</button><button id="export" class="primary">导出 MP4</button>
+</header>
+<main>
+  <aside><h3>添加图层</h3>
+    <div class="tools"><button id="text"><b>T</b> 文字</button><button id="circle"><b>◯</b> 圆形</button></div>
+    <hr><h3>图层顺序 <small id="count"></small></h3>
+    <div id="layers"></div>
+    <hr><button id="example">打开动效示例</button>
+  </aside>
+  <article>
+    <div class="bar"><span>画布</span><small>1280 × 720　/　30 fps</small></div>
+    <section><canvas width="1280" height="720"></canvas></section>
+    <div class="bar"><span id="clock"></span><div><button id="back" title="返回起点">|◀</button><button id="play" title="播放 / 暂停（空格）">▶</button><button id="next" title="下一帧">▶|</button></div><small>6.00 秒</small></div>
+  </article>
+  <aside>
+    <h3>画布设置</h3><label>背景色<input type="color" id="bg"></label>
+    <hr><h3 id="kind">对象属性</h3>
+    <p id="hint">添加文字或圆形，拖动画布上的对象来定位。</p>
+    <div id="inspector" hidden>
+      <input id="copy" aria-label="标题文字" maxlength="256">
+      <div class="pair"><label>X<input type="number" id="x"></label><label>Y<input type="number" id="y"></label></div>
+      <label><span id="unit"></span><input id="size" type="number" min="4" max="720"></label>
+      <label>颜色<input type="color" id="color"></label>
+      <hr><h3>位置动画</h3>
+      <button id="key"></button><div id="keys"></div>
+      <p>先标记起点，再移动时间指针。拖动对象会自动添加下一帧位置。</p>
+      <div class="tools"><button id="up">上移</button><button id="down">下移</button><button id="delete">删除</button></div>
+    </div>
+  </aside>
+</main>
+<footer>
+  <div class="bar"><span>时间线</span><label>当前帧<input id="frame" type="number" min="0" max="179"> / 179</label><small id="notice" role="status"></small><a id="result" hidden>下载成片 ↓</a></div>
+  <div id="tracks"><div id="ruler"><span>图层</span><div id="ticks"></div></div>
+    <input type="range" id="seek" aria-label="时间线" min="0" max="179" value="0">
+    <div id="rows"></div><div id="head"></div>
+  </div>
+</footer>
+<dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<script type="module" src="studio.js"></script></body></html>

@@ -4,14 +4,18 @@
  * and field-level conflict detection + selective merge for AI proposals.
  */
 
-export function createStudioController(initialTimeline) {
+export function createStudioController(initialTimeline, { saved, validate = () => {}, limit = 80 } = {}) {
   let state = {
     revision: Number(initialTimeline?.revision) || 1,
     timeline: structuredClone(initialTimeline),
   };
-  const fieldAudit = new Map(); // `${shotId}:${objectId}:${field}` -> revision
-  const undoStack = [];
-  const redoStack = [];
+  const unpack = item => ({ ...item, fieldAudit:new Map(item.fieldAudit) });
+  const pack = item => ({ ...item, fieldAudit:[...item.fieldAudit] });
+  validate(state.timeline);
+  const fieldAudit = new Map(saved?.fieldAudit); // `${shotId}:${objectId}:${field}` -> revision
+  const undoStack = (saved?.undo || []).map(unpack);
+  const redoStack = (saved?.redo || []).map(unpack);
+  for (const item of [...undoStack,...redoStack]) validate(item.timeline);
   const proposals = new Map();
   let proposalSeq = 1;
 
@@ -39,6 +43,18 @@ export function createStudioController(initialTimeline) {
     };
   }
 
+  function change(transform) {
+    const next = structuredClone(state.timeline);
+    transform(next);
+    next.revision = state.revision + 1;
+    validate(next);
+    undoStack.push(snapshot());
+    if (undoStack.length > limit) undoStack.shift();
+    redoStack.length = 0;
+    state = { revision:next.revision, timeline:next };
+    return state.revision;
+  }
+
   function editObject(shotId, objectId, patch) {
     if (!patch || typeof patch !== 'object') {
       return { ok: false, error: 'INVALID_PATCH' };
@@ -47,16 +63,11 @@ export function createStudioController(initialTimeline) {
     if (!obj) {
       return { ok: false, error: 'OBJECT_NOT_FOUND', shotId, objectId };
     }
-    undoStack.push(snapshot());
-    redoStack.length = 0;
-
-    state.revision += 1;
-    for (const [key, value] of Object.entries(patch)) {
-      obj[key] = value;
-      fieldAudit.set(`${shotId}:${objectId}:${key}`, state.revision);
-    }
-    state.timeline.revision = state.revision;
-    return { ok: true, revision: state.revision, object: structuredClone(obj) };
+    if (Object.keys(patch).some(k => ['id','kind','__proto__','constructor','prototype'].includes(k)))
+      return { ok:false, error:'INVALID_FIELD' };
+    change(next => Object.assign(findObject(next,shotId,objectId).obj, structuredClone(patch)));
+    for (const key of Object.keys(patch)) fieldAudit.set(`${shotId}:${objectId}:${key}`, state.revision);
+    return { ok:true, revision:state.revision, object:structuredClone(findObject(state.timeline,shotId,objectId).obj) };
   }
 
   function restore(snapshot) {
@@ -90,12 +101,14 @@ export function createStudioController(initialTimeline) {
     if (!obj) {
       return { ok: false, error: 'OBJECT_NOT_FOUND', shotId, objectId };
     }
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < 1 || baseRevision > state.revision)
+      return { ok:false, error:'INVALID_BASE_REVISION' };
     const conflicts = [];
     const nonConflictingPatch = {};
 
     for (const [key, value] of Object.entries(patch || {})) {
       const lastRev = fieldAudit.get(`${shotId}:${objectId}:${key}`) || 0;
-      if (obj.locked === true) {
+      if (['locked','id','kind','constructor','__proto__','prototype'].includes(key) || obj.locked === true) {
         conflicts.push({ field: key, reason: 'OBJECT_LOCKED', currentValue: obj[key], proposedValue: value });
       } else if (baseRevision < lastRev) {
         conflicts.push({
@@ -157,8 +170,8 @@ export function createStudioController(initialTimeline) {
     });
     if (!liveEval.ok) return liveEval;
 
-    const patchToApply = mode === 'force-all' ? record.fullPatch : liveEval.nonConflictingPatch;
-    const skippedConflicts = mode === 'force-all' ? [] : liveEval.conflicts.map((c) => c.field);
+    const patchToApply = liveEval.nonConflictingPatch;
+    const skippedConflicts = liveEval.conflicts.map((c) => c.field);
     if (Object.keys(patchToApply).length === 0) {
       return { ok: true, appliedFields: [], skippedConflicts, revision: state.revision };
     }
@@ -171,6 +184,8 @@ export function createStudioController(initialTimeline) {
   }
 
   return {
+    serialize: () => structuredClone({ ...pack(snapshot()), undo:undoStack.map(pack), redo:redoStack.map(pack) }),
+    change,
     getState: () => ({ revision: state.revision, timeline: structuredClone(state.timeline) }),
     editObject,
     undo,

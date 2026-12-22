@@ -4,6 +4,8 @@
  * and field-level conflict detection + selective merge for AI proposals.
  */
 
+import {assignLayer} from './components.js';
+
 export function createStudioController(initialTimeline, { saved, validate = () => {}, limit = 80 } = {}) {
   let state = {
     revision: Number(initialTimeline?.revision) || 1,
@@ -52,6 +54,11 @@ export function createStudioController(initialTimeline, { saved, validate = () =
     // Structural edits can also change object properties. Keep the same
     // per-field conflict checks when a component updates in a transaction.
     if(next.schema==='clickmotion.project/1'){
+      for(const i of next.series?.instances||[]){
+        const old=state.timeline.series?.instances.find(p=>p.id===i.id);
+        for(const [k,v] of Object.entries(i.params))
+          if(old?.params[k]!==v)fieldAudit.set('param:'+i.id+':'+k,next.revision);
+      }
       const prior=new Map(state.timeline.shots[0].objects.map(o=>[o.id,o]));
       for(const o of next.shots[0].objects){
         const old=prior.get(o.id);
@@ -76,7 +83,11 @@ export function createStudioController(initialTimeline, { saved, validate = () =
     }
     if (Object.keys(patch).some(k => ['id','kind','__proto__','constructor','prototype'].includes(k)))
       return { ok:false, error:'INVALID_FIELD' };
-    change(next => Object.assign(findObject(next,shotId,objectId).obj, structuredClone(patch)));
+    change(next => {
+      const target=findObject(next,shotId,objectId).obj;
+      if(next.schema==='clickmotion.project/1')assignLayer(next,target,patch);
+      else Object.assign(target,structuredClone(patch));
+    });
     for (const key of Object.keys(patch)) fieldAudit.set(`${shotId}:${objectId}:${key}`, state.revision);
     return { ok:true, revision:state.revision, object:structuredClone(findObject(state.timeline,shotId,objectId).obj) };
   }
@@ -195,6 +206,8 @@ export function createStudioController(initialTimeline, { saved, validate = () =
   }
 
   return {
+    validate,
+    fieldRevision: key => fieldAudit.get(key) || 0,
     historyStatus: () => ({canUndo:!!undoStack.length,canRedo:!!redoStack.length}),
     serialize: () => structuredClone({ ...pack(snapshot()), undo:undoStack.map(pack), redo:redoStack.map(pack) }),
     change,

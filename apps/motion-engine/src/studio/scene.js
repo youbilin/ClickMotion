@@ -1,5 +1,7 @@
 import { createStudioController } from './studio-controller.mjs';
 
+import {validateSeries, visible} from './components.js';
+
 export const frames = 180, fps = 30, width = 1280, height = 720;
 const id = () => crypto.randomUUID();
 export function layer(kind, props = {}) {
@@ -37,13 +39,22 @@ export function validateScene(t) {
   check(t.shots.length===1 && t.shots[0].id==='main' && Array.isArray(objects) &&
     objects.length<=100 && new Set(objects.map(o=>o.id)).size===objects.length,'图层');
   for(const o of objects) {
+    check(o.locked===undefined||typeof o.locked==='boolean','锁定状态');
     check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
     check(/^[\da-f-]{36}$/.test(o.id) && pos(o) && color(o.color) &&
       Number.isFinite(o.size) && o.size>=4 && o.size<=720,'位置或尺寸');
-    check(o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
+    if(o.entrance!=null)check(Number.isInteger(o.entrance)&&o.entrance>0&&o.entrance<frames,'入场时长');
+    if(o.kind==='vector'){
+      check(Array.isArray(o.paths) && o.paths.length<=120 && o.paths.every(p=>
+        typeof p.d==='string' && p.d.length<=8192 && /^[MmLlHVhvSsQqCcTtAaZz0-9eE., +-]+$/.test(p.d) &&
+        (!p.fill || color(p.fill)) && (!p.stroke || (Number.isFinite(p.stroke)&&p.stroke>0&&p.stroke<100)) &&
+        (p.opacity==null || (p.opacity>=0 && p.opacity<=1))), '矢量图形');
+    }
+    check(o.kind==='vector' || o.kind==='circle' || (o.kind==='text' && typeof o.text==='string' && o.text.length<=256),'类型或文字');
     check(Array.isArray(o.keys) && o.keys.every((k,i,a)=> pos(k) && Number.isInteger(k.frame) &&
       k.frame>=0 && k.frame<frames && (!i || a[i-1].frame<k.frame)), '关键帧');
   }
+  validateSeries(t);
 }
 
 export function openProject(data) {
@@ -64,7 +75,16 @@ export function move(o,frame,x,y,key=false) {
 }
 
 // The editor and the offline renderer both evaluate this stateless frame.
-export function paint(ctx, scene, frame, image) {
+const pathCache = new Map();
+function geometry(d){
+  if(!pathCache.has(d)){
+    if(pathCache.size>=800)pathCache.delete(pathCache.keys().next().value);
+    pathCache.set(d,new Path2D(d));
+  }
+  return pathCache.get(d);
+}
+
+export function paint(ctx, scene, frame, image, instanceId) {
   ctx.fillStyle=scene.background;
   ctx.fillRect(0,0,width,height);
   if(image) {
@@ -73,11 +93,26 @@ export function paint(ctx, scene, frame, image) {
     const w=iw*scale,h=ih*scale;
     ctx.drawImage(image,(width-w)/2,(height-h)/2,w,h);
   }
-  return scene.shots[0].objects.map(o=>{
-    const {x,y}=at(o,frame);
+  return visible(scene,instanceId).map(o=>{
+    let {x,y}=at(o,frame);
+    ctx.save();
+    if(o.entrance){
+      const t=1-Math.pow(1-Math.min(1,frame/o.entrance),3);
+      y+=42*(1-t);
+      ctx.globalAlpha=t;
+    }
     ctx.fillStyle=o.color;
     let w=o.size*2, h=w;
-    if(o.kind==='text'){
+    if(o.kind==='vector'){
+      ctx.translate(x,y);
+      const alpha=ctx.globalAlpha;
+      for(const p of o.paths){
+        ctx.globalAlpha=alpha*(p.opacity??1);
+        ctx.fillStyle=ctx.strokeStyle=p.fill||o.color;
+        if(p.stroke){ctx.lineWidth=p.stroke;ctx.stroke(geometry(p.d));}
+        else ctx.fill(geometry(p.d));
+      }
+    } else if(o.kind==='text'){
       ctx.textAlign='center';
       ctx.textBaseline='middle';
       ctx.font='bold '+o.size+'px "Segoe UI","Microsoft YaHei",sans-serif';
@@ -89,6 +124,7 @@ export function paint(ctx, scene, frame, image) {
       ctx.arc(x,y,o.size,0,Math.PI*2);
       ctx.fill();
     }
+    ctx.restore();
     return {id:o.id,x:x-w/2,y:y-h/2,w,h};
   });
 }

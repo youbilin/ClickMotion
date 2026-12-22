@@ -1,0 +1,23 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {openProject} from './scene.js';
+import {readObjects,reviewChanges} from './proposals.js';
+
+// The MCP host selects one saved project. Tool arguments cannot grant access.
+// No media lookup, new files, persistence, code execution or export here.
+export function studioTool(args,allowed){
+  if(!allowed || typeof args.assetPath!=='string'|| !allowed.endsWith('.motion.json') ||
+    path.resolve(args.assetPath)!==path.resolve(allowed))return {ok:false,error:'STUDIO_ACCESS_DENIED'};
+  try{
+    const stat=fs.lstatSync(allowed);
+    if(!stat.isFile() || stat.size>32*1024*1024)throw new Error();
+    const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
+    const studio=openProject(data);
+    if(args.action==='studio-read')return {ok:true,...readObjects(studio.getState().timeline,args)};
+    if(args.action!=='studio-propose')throw new Error();
+    const {diff,conflicts,revision}=reviewChanges(studio,args.proposal);
+    return {ok:true,revision,diff,conflicts,applied:false};
+  }catch(e){
+    return {ok:false,error:/^[A-Z_]+$/.test(e.message)?e.message:'INVALID_PROJECT_OR_PROPOSAL'};
+  }
+}

@@ -11,7 +11,7 @@ import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { exportMovie } from './export.mjs';
 
-const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs'];
+const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 

@@ -208,15 +208,17 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'edit_media',
-    description: 'Edit a delivered MP4. patch proposes one hold, focus or video-only replacement in output ms. Supply baseRevision and videoSha256 or a digest-bound review brief. Render before apply. protect sets locked ranges. undo/redo restore history, export writes the active edit.',
+    description: 'Read one host-approved Studio project via studio-read. Preview field changes via studio-propose without saving. Edit a delivered MP4. patch proposes one hold, focus or video-only replacement in output ms. Supply baseRevision and videoSha256 or a digest-bound review brief. Render before apply. protect sets locked ranges. undo/redo restore history, export writes the active edit.',
     inputSchema: {
       type: 'object',
       required: ['assetPath'],
       properties: {
         workspaceDir: { type: 'string' },
         assetPath: { type: 'string' },
-        action: { type: 'string', enum: ['state','select','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
+        action: { type: 'string', enum: ['studio-read','studio-propose','state','select','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
         videoSha256: { type:'string' },
+        instanceId:{type:'string'},objectId:{type:'string'},offset:{type:'integer',minimum:0},
+        proposal:{type:'object',description:'Echo projectId, baseRevision, component and version from studio-read. changes is an array of {instanceId or objectId, patch}.'},
         audioStream:{oneOf:[{type:'integer',minimum:0},{const:'mute'}],description:'Absolute audio stream index or mute. For select supply videoSha256 and baseRevision.'},
         outputFps:{type:'integer',minimum:1,maximum:120,description:'CFR for cuts only, default 30.'},
         brief: { type:'object', description:'Review JSON with videoSha256, clock output-ms, notes' },
@@ -285,6 +287,11 @@ export async function handleToolCall(name, args = {}, context = {}) {
     const err = new Error(legacyHint(name) || `Unknown ClickMotion MCP tool: ${name}`);
     err.code = -32601;
     throw err;
+  }
+  if(name==='edit_media' && ['studio-read','studio-propose'].includes(args.action)){
+    const {studioTool}=await import('../src/studio/studio-tools.mjs');
+    const result=studioTool(args,process.env.CLICKMOTION_STUDIO_PROJECT);
+    return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
   }
   const wsDir = path.resolve(args.workspaceDir || path.join(process.cwd(), '.clickmotion-workspace'));
   if (name !== 'inspect_media') fs.mkdirSync(wsDir, { recursive: true });

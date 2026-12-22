@@ -1,4 +1,6 @@
-# ClickMotion 本地工作台 · 第十轮
+# ClickMotion 本地工作台 · 第十一轮
+
+**主体取景与字幕避让**　在「新建多段剪辑」中导入 MP4，点时间线的画面块，选择「标记主体」。在未裁切的原片上框选主体、脸部或操作区域，可逐帧修正，也可从一个关键帧向后短程跟踪。点「保存并预览排版」，对照横竖两版的取景和字幕。见[第十一轮演示与复测](ROUND-11.md)。
 
 **智能排版**　点画布上方「智能排版」同时查看横竖两版。点问题区间可查看出错的帧。切换「智能建议」，确认后点「采用横竖两版」。试试《NORTH · 山间末班车》第 88 帧，选中片名或字幕后可以分别改宽度、行数和位置。见[第十轮操作、检测范围和复测](ROUND-10.md)。
 
@@ -35,6 +37,7 @@ Windows 双击 [ClickMotion.cmd](../ClickMotion.cmd)，或在仓库根目录执�
 
 ## 随附实验
 
+- 用 `node scripts/pelagia-example.mjs --render` 生成《PELAGIA · 水母来信》。第 90 帧查看字幕如何避开主体，撤销一次可查看原稿的 4 段问题。
 - 用 `node scripts/north-example.mjs --render` 生成《NORTH · 山间末班车》和横竖两条 MP4。回到工作台打开后撤销一次，再点击「智能排版」对照原稿与建议。
 - 用 `node scripts/studio-example.mjs --render` 生成一份有 19 个可编辑图层的《月相》工程和成片。回到工作台点「打开」，选择「月相 · 动态片头」。
 - 运行 `node --test --test-concurrency=1 tests/studio.test.mjs tests/phone.test.mjs tests/studio-media.test.mjs` 验证。测试默认在系统临时目录内生成合成素材，结束后清理。需要保留时，先创建目录并将环境变量 `STUDIO_RESULTS` 设为该目录的绝对路径。每次会生成新的子目录，可用 `npm run studio -- <子目录>` 打开。

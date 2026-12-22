@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+For MP4 sequences, select a shot and choose **标记主体**. Draw around a subject, try short local tracking and compare the two crops. Titles and subtitles can move at cuts to avoid marked regions. Run `node scripts/pelagia-example.mjs --render` to try a single caption across three shots. See the [Round 11 guide](docs/ROUND-11.md).
+
 Choose **智能排版** to inspect every frame of both landscape and portrait versions. Compare the suggested title and subtitle positions, apply both in one edit and fine-tune a single format. Try `node scripts/north-example.mjs --render` for an editable train film. The [Round 10 guide](docs/ROUND-10.md) covers line fitting, safe areas and compact layout queries.
 
 Shift-click adjacent text and circle layers, then choose **创建组件**. Use **编辑内部图形…** to position shapes, animate a property, expose inputs or publish a revision. Run `node scripts/sol-example.mjs --render` to try SOL and its local revision. See the [Round 9 guide](docs/ROUND-9.md) for curve editing and part queries.

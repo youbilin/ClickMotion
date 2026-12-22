@@ -108,6 +108,53 @@
   </div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="regionLab" aria-label="标记主体">
+  <div class="bar labTop">
+    <strong>标记主体</strong><small id="regionSource"></small>
+    <button id="regionCancel">取消</button>
+    <button id="regionSave">保存标记</button>
+    <button id="regionPlan" class="primary">保存并预览排版</button>
+  </div>
+  <div class="labBody">
+    <div class="regionStage">
+      <div class="bar">
+        <div class="tools labSwitch" id="regionModes">
+          <button data-mode="full">原片</button><button data-mode="landscape">横版</button><button data-mode="portrait">竖版</button>
+        </div>
+        <small id="regionCrop"></small>
+      </div>
+      <section><canvas id="regionCanvas" aria-label="在原片上拖出区域，拖动框内可改变位置"></canvas></section>
+      <div class="bar regionScrub">
+        <button id="regionPrev" aria-label="前一帧">‹</button>
+        <div><div id="regionDots"></div><input id="regionTime" type="range" min="0" aria-label="当前镜头内的帧"></div>
+        <button id="regionNext" aria-label="后一帧">›</button>
+        <span id="regionFrame"></span>
+      </div>
+    </div>
+    <aside class="regionSide">
+      <div class="bar"><h3>避让区域</h3><button id="regionAdd">＋ 添加</button></div>
+      <div id="regionList"></div>
+      <label>类型<select id="regionKind"><option value="subject">主体</option><option value="face">人脸</option><option value="action">操作区</option></select></label>
+      <p id="regionHelp" role="status"></p>
+      <div id="regionSettings">
+        <hr>
+        <h3>位置与大小 <small>原片百分比</small></h3>
+        <div class="regionFields">
+          <label>左<input id="regionX" type="number" min="0" max="99.99" step=".01"></label>
+          <label>上<input id="regionY" type="number" min="0" max="99.99" step=".01"></label>
+          <label>宽<input id="regionW" type="number" min=".01" max="100" step=".01"></label>
+          <label>高<input id="regionH" type="number" min=".01" max="100" step=".01"></label>
+        </div>
+        <div class="tools"><button id="regionKey">插入关键帧</button><button id="regionDelete">删除区域</button></div>
+        <hr>
+        <h3>生效范围 <small>成片帧，含首尾</small></h3>
+        <div id="regionRange"></div>
+        <div class="tools"><button id="regionStart">从这里开始</button><button id="regionEnd">到这里结束</button></div>
+        <button id="regionAll">覆盖整个镜头</button>
+      </div>
+    </aside>
+  </div>
+</dialog>
 <dialog id="layoutLab" aria-label="智能排版">
   <div class="bar labTop">
     <strong>智能排版</strong>

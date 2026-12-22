@@ -1,0 +1,250 @@
+import {dimensions,assetFor,framing,includesFrame} from './sequence.js';
+import {grid,kinds,regionAt,fitCrop,pinned} from './regions.js';
+import {asFormat} from './layout.js';
+
+const $=id=>document.getElementById(id);
+const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+const fields=['x','y','w','h'];
+const input=k=>$('region'+k.toUpperCase());
+const rounded=({x,y,w,h})=>{
+  x=clamp(Math.round(x),0,grid-1);y=clamp(Math.round(y),0,grid-1);
+  return {x,y,w:clamp(Math.round(w),1,grid-x),h:clamp(Math.round(h),1,grid-y)};
+};
+
+// A private, muted decoder keeps draft scrubbing off the timeline. All
+// coordinates are on the complete upright frame, including cropped pixels.
+export function setupRegions({get,modify,seek,stop,button}){
+  const lab=$('regionLab'),canvas=$('regionCanvas'),ctx=canvas.getContext('2d');
+  const time=$('regionTime'),kind=$('regionKind'),help=$('regionHelp');
+  let scene,clip,video,size,regions,index,drag,mode;
+  const cursor=()=>clip.from+Number(time.value);
+  const current=()=>regions[index];
+  const track=()=>current()&&regionAt(current(),cursor());
+  const ready=()=>video?.readyState>=2&&!video.seeking&&video.videoWidth>0;
+  const protect=()=>regions.length?{size,regions}:undefined;
+  function draw(){
+    if(!lab.open||!size)return;
+    const w=canvas.width,h=canvas.height;
+    if(!ready()){ctx.clearRect(0,0,w,h);return;}
+    ctx.drawImage(video,0,0,w,h);
+    const scale=w/(canvas.clientWidth||w);
+    if(mode!=='full'){
+      const doc=asFormat(scene,mode),[ow,oh]=dimensions(doc);
+      const crop=fitCrop(doc,{...clip,protect:protect()});
+      const {sw,sh,x,y}=framing(...size,ow,oh,crop);
+      const l=w*x/sw,r=w*(x+ow)/sw,top=h*y/sh,b=h*(y+oh)/sh;
+      ctx.fillStyle='#0a0c17b8';
+      ctx.fillRect(0,0,l,h);ctx.fillRect(r,0,w-r,h);
+      ctx.fillRect(l,0,r-l,top);ctx.fillRect(l,b,r-l,h-b);
+      ctx.strokeStyle='#ffffffdd';ctx.lineWidth=scale;
+      ctx.strokeRect(l,top,r-l,b-top);
+      $('regionCrop').textContent=pinned(clip,mode)?'已固定取景':'建议取景 · 暗部会裁掉';
+    }else $('regionCrop').textContent='显示完整原片';
+    function mark(rect,i){
+      const {x,y,w:bw,h:bh}=rect;
+      const l=x*w/grid,t=y*h/grid,r=l+bw*w/grid,b=t+bh*h/grid;
+      ctx.save();
+      const active=i===index,color=active?'#66e4ff':'#fcfaff';
+      ctx.fillStyle=active?'#53dcff1f':'#ffffff08';
+      ctx.fillRect(l,t,r-l,b-t);
+      ctx.strokeStyle=color;ctx.lineWidth=scale;
+      ctx.strokeRect(l,t,r-l,b-t);
+      if(active){
+        const reach=Math.min(14*scale,(r-l)/3,(b-t)/3);
+        ctx.lineWidth=3*scale;ctx.beginPath();
+        for(const px of [l,r])for(const py of [t,b]){
+          ctx.moveTo(px+(px===l?reach:-reach),py);
+          ctx.lineTo(px,py);ctx.lineTo(px,py+(py===t?reach:-reach));
+        }
+        ctx.stroke();
+      }
+      const tag=kinds[regions[i]?.kind??kind.value]+' '+(i+1);
+      ctx.font='600 '+(12*scale)+'px "Microsoft YaHei UI",sans-serif';
+      const tw=ctx.measureText(tag).width+12*scale;
+      const tx=Math.max(0,Math.min(l,w-tw)),ty=t>23*scale?t-22*scale:t;
+      ctx.fillStyle=color;ctx.fillRect(tx,ty,tw,21*scale);
+      ctx.fillStyle='#10222e';ctx.fillText(tag,tx+6*scale,ty+15*scale);
+      ctx.restore();
+    }
+    regions.forEach((r,i)=>{
+      const box=regionAt(r,cursor());
+      if(box&&i!==index)mark(box,i);
+    });
+    const box=drag?.box??track();
+    if(box)mark(box,index);
+  }
+  function show(){
+    if(!lab.open)return;
+    const r=current(),box=track(),frame=cursor(),active=r?.keys.some(k=>k.frame===frame);
+    $('regionFrame').textContent='第 '+(clip.at+frame-clip.from)+' 帧';
+    $('regionPrev').disabled=frame===clip.from;
+    $('regionNext').disabled=frame===clip.from+clip.count-1;
+    $('regionAdd').disabled=!r||regions.length>=8;
+    $('regionSettings').hidden=!r;
+    $('regionPlan').disabled=$('regionSave').disabled=!size;
+    $('regionList').replaceChildren(...regions.map((v,i)=>{
+      const b=button(kinds[v.kind]+' '+(i+1),()=>{index=i;show();});
+      const meta=document.createElement('small');
+      meta.textContent=v.keys.length+' 个关键帧';
+      b.append(meta);b.setAttribute('aria-pressed',i===index);
+      return b;
+    }));
+    help.textContent=!size?'正在载入原片预览…':!r?'在左侧拖出一个框，标记需要保留的区域。':
+      box?'移动框或重新框选，自动记录当前帧。关键帧之间平滑连接。':'当前帧在标记范围外。可调整起止帧或覆盖整个镜头。';
+    $('regionDots').replaceChildren();
+    if(r){
+      kind.value=r.kind;
+      const nodes=r.keys.filter(k=>k.frame>=clip.from&&k.frame<clip.from+clip.count);
+      for(const k of nodes){
+        const b=button('',()=>scrub(k.frame-clip.from));
+        b.title='第 '+(clip.at+k.frame-clip.from)+' 帧';
+        b.setAttribute('aria-label',b.title);
+        b.setAttribute('aria-pressed',k.frame===frame);
+        b.style.left=(100*(k.frame-clip.from)/Math.max(1,clip.count-1))+'%';
+        $('regionDots').append(b);
+      }
+      for(const field of fields){
+        input(field).disabled=!box;
+        input(field).value=box?Math.round(box[field])/100:'';
+      }
+      $('regionKey').disabled=!box||active&&r.keys.length===1;
+      $('regionKey').textContent=active?'删除关键帧':'插入关键帧';
+      const first=Math.max(clip.from,r.from),last=Math.min(clip.from+clip.count,r.from+r.count)-1;
+      const placed=f=>clip.at+f-clip.from;
+      $('regionRange').textContent=last<first?'已在剪口之外':placed(first)+' – '+placed(last)+' 帧';
+      $('regionStart').disabled=frame>=r.from+r.count;
+      $('regionEnd').disabled=frame<r.from;
+    }
+    draw();
+  }
+  function scrub(n){
+    drag=null;
+    time.value=clamp(n,0,clip.count-1);
+    if(size)video.currentTime=(cursor()+.2)/30;
+    show();
+  }
+  function put(box){
+    const frame=cursor(),key={frame,...rounded(box)};
+    if(!current()){
+      regions.push({kind:kind.value,from:clip.from,count:clip.count,keys:[key]});
+    }else{
+      const r=current(),keys=r.keys.filter(k=>k.frame!==frame);
+      if(keys.length>=32){show();help.textContent='每个区域最多 32 个关键帧。';return;}
+      r.keys=[...keys,key].sort((a,b)=>a.frame-b.frame);
+    }
+    show();
+  }
+  function range(from,end){
+    const r=current(),keys=r.keys.filter(k=>k.frame>=from&&k.frame<end);
+    for(const frame of new Set([from,end-1])){
+      const p=regionAt(r,frame);
+      if(p&&frame>r.keys[0].frame&&frame<r.keys.at(-1).frame&&!keys.some(k=>k.frame===frame))
+        keys.push({frame,...rounded(p)});
+    }
+    if(!keys.length){
+      const p=regionAt(r,clamp(from,r.from,r.from+r.count-1));
+      keys.push({frame:from,...rounded(p)});
+    }
+    Object.assign(r,{from,count:end-from,keys:keys.sort((a,b)=>a.frame-b.frame)});
+    show();
+  }
+  $('regionStart').onclick=()=>range(cursor(),current().from+current().count);
+  $('regionEnd').onclick=()=>range(current().from,cursor()+1);
+  $('regionAll').onclick=()=>range(clip.from,clip.from+clip.count);
+  $('regionKey').onclick=()=>{
+    const r=current(),keys=r.keys.filter(k=>k.frame!==cursor());
+    if(r.keys.length===keys.length)return put(track());
+    if(keys.length)r.keys=keys;
+    show();
+  };
+  $('regionDelete').onclick=()=>{regions.splice(index,1);index=Math.max(0,Math.min(index,regions.length-1));show();};
+  $('regionAdd').onclick=()=>{index=regions.length;kind.value='subject';show();};
+  kind.onchange=()=>{if(current()){current().kind=kind.value;show();}};
+  for(const field of fields)input(field).onchange=()=>{
+    const n=input(field).valueAsNumber;
+    if(Number.isFinite(n)&&track())put({...track(),[field]:n*100});
+    else show();
+  };
+  function point(e){
+    const b=canvas.getBoundingClientRect();
+    return [clamp((e.clientX-b.left)/b.width,0,1)*grid,clamp((e.clientY-b.top)/b.height,0,1)*grid];
+  }
+  canvas.onpointerdown=e=>{
+    if(!ready()||e.button||drag||current()&&!track())return;
+    const [x,y]=point(e),p=track();
+    const move=p&&x>=p.x&&x<=p.x+p.w&&y>=p.y&&y<=p.y+p.h;
+    drag={x,y,p,move};
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove=e=>{
+    if(!drag)return;
+    const [x,y]=point(e),{x:l,y:t,p,move}=drag;
+    drag.box=move?{...p,x:clamp(p.x+x-l,0,grid-p.w),y:clamp(p.y+y-t,0,grid-p.h)}:
+      {x:Math.min(l,x),y:Math.min(t,y),w:Math.abs(x-l),h:Math.abs(y-t)};
+    draw();
+  };
+  canvas.onpointerup=()=>{
+    const box=drag?.box,moved=drag?.move;
+    drag=null;
+    if(box&&(moved||box.w>=30&&box.h>=30))put(box);
+    else draw();
+  };
+  canvas.onpointercancel=()=>{drag=null;draw();};
+  function setMode(next){
+    mode=next;
+    for(const b of $('regionModes').children)b.setAttribute('aria-pressed',b.dataset.mode===mode);
+    draw();
+  }
+  for(const b of $('regionModes').children)b.onclick=()=>setMode(b.dataset.mode);
+  time.oninput=()=>scrub(+time.value);
+  $('regionPrev').onclick=()=>scrub(+time.value-1);
+  $('regionNext').onclick=()=>scrub(+time.value+1);
+  $('regionCancel').onclick=()=>lab.close();
+  function save(plan){
+    if(get().scene.revision!==scene.revision||get().scene.id!==scene.id){
+      help.textContent='作品已变化，请重新打开标记。';return;
+    }
+    const next=protect(),i=scene.sequence.clips.findIndex(c=>c.id===clip.id);
+    if(JSON.stringify(clip.protect)!==JSON.stringify(next)){
+      modify(t=>{
+        if(next)t.sequence.clips[i].protect=structuredClone(next);
+        else delete t.sequence.clips[i].protect;
+      });
+      if(get().scene.revision===scene.revision){help.textContent='无法保存，请检查标记和锁定状态。';return;}
+    }
+    lab.close();seek(clip.at+Number(time.value));
+    if(plan){$('layoutOpen').click();if($('layoutLab').open)$('layoutAfter').click();}
+  }
+  $('regionSave').onclick=()=>save(false);
+  $('regionPlan').onclick=()=>save(true);
+  lab.onclose=()=>{
+    if(lab.open)return;
+    video.onloadedmetadata=video.onseeked=video.onerror=null;
+    video.removeAttribute('src');video.load();
+    video=scene=clip=regions=drag=size=null;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+  };
+  return c=>{
+    stop();
+    const state=get();
+    clip=c;scene=state.scene;
+    const a=assetFor(scene.sequence,c);
+    regions=structuredClone(c.protect?.regions??[]);
+    index=0;kind.value='subject';size=null;drag=null;
+    time.max=c.count-1;time.value=includesFrame(c,state.frame)?state.frame-c.at:0;
+    $('regionSource').textContent=a.name;
+    $('regionCrop').textContent='';
+    lab.showModal();setMode('full');show();
+    video=document.createElement('video');video.muted=true;
+    video.onloadedmetadata=()=>{
+      size=c.protect?.size??a.size??[video.videoWidth,video.videoHeight];
+      canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      canvas.style.aspectRatio=canvas.width+'/'+canvas.height;
+      canvas.style.width='min(100cqw,'+100*canvas.width/canvas.height+'cqh)';
+      scrub(+time.value);
+    };
+    video.onseeked=show;
+    video.onerror=()=>{help.textContent='无法解码预览，请检查素材。';};
+    video.src=a.media;
+  };
+}

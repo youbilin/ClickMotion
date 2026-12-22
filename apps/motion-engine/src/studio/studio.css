@@ -440,3 +440,48 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 }
 #editPathRow{font-size:12px;justify-content:flex-start}
 #editPath{width:auto;margin:0}
+
+#cut #markSubject{width:100%;background:#233d47;color:#9be6f5;font-size:13px;margin-bottom:10px}
+#cut #markSubject:hover{background:#305160}
+.strip .protected:after{content:'';position:absolute;top:4px;right:6px;width:10px;height:8px;border:1.5px solid #66e4ff;border-radius:2px;box-shadow:0 0 0 2px #12151ab0}
+#regionLab{padding:0;width:min(1160px,96vw);height:min(750px,93dvh);overflow:hidden;font-variant-numeric:tabular-nums}
+#regionLab[open]{display:grid;grid-template-rows:60px minmax(0,1fr)}
+#regionLab::backdrop{background:#08090cba}
+#regionLab .labTop{justify-content:start}
+#regionSource{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#regionCancel{margin-left:auto}
+.regionStage{min-width:0;display:grid;grid-template-rows:54px minmax(0,1fr) 75px;background:#141519}
+.regionStage section{margin:0 20px}
+#regionCanvas{box-shadow:0 0 0 1px #fff2}
+.regionScrub>div{flex:1;position:relative}
+.regionScrub{padding-inline:14px;align-items:center}
+.regionScrub button{padding:2px 9px;font-size:21px}
+#regionDots{position:absolute;top:-8px;left:8px;right:8px}
+#regionDots button{width:10px;height:10px;padding:0;transform:translateX(-50%) rotate(45deg);position:absolute;border-radius:2px;background:#758598}
+#regionDots button[aria-pressed=true],#regionDots button:hover{background:#66e4ff}
+#regionTime{padding:0;margin:0;display:block;cursor:ew-resize;accent-color:#66e4ff}
+#regionFrame{width:75px;text-align:right}
+.regionSide{border-left:1px solid var(--line);padding:14px 16px}
+.regionSide .bar{padding:0;margin:0 0 9px}
+.regionSide h3{margin:0;display:flex;align-items:baseline;justify-content:space-between}
+.regionSide h3 small{font-weight:400}
+#regionAdd,#regionAll{color:#87dcf1;padding:7px}
+#regionList{display:grid;gap:3px;max-height:143px;overflow:auto;scrollbar-width:thin}
+#regionList button{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#regionList button[aria-pressed=true]{background:#263e4b;color:#a2ebff}
+#regionList button[aria-pressed=true] small{color:#b6dbe8}
+#regionHelp{margin:9px 0}
+.regionFields{display:grid;grid-template-columns:1fr 1fr;column-gap:10px;margin:6px 0 10px}
+.regionFields label{margin:3px 0;gap:5px}
+.regionFields input{width:100%}
+.regionSide .tools{font-size:12px}
+#regionDelete{color:#ffb29f}
+#regionRange{font-size:15px;margin:10px 0;color:#cdeff8}
+#regionAll{width:100%;margin-top:4px;font-size:12px}
+@media(max-width:970px){
+  #regionLab .labBody{grid-template-columns:minmax(0,1fr) 224px}
+  .regionSide{padding:10px}
+  .regionStage .bar{padding-inline:10px}
+  .regionStage .tools{gap:0}
+  .regionStage .tools button{padding:6px 9px}
+}

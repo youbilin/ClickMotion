@@ -1,4 +1,5 @@
 import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
+import {setupRegions} from './region-ui.js';
 import {pinned} from './regions.js';
 import {project} from './scene.js';
 
@@ -15,6 +16,7 @@ function field(id,name,value,change,disabled=false,max=900){
 }
 
 export function setupSequence({button,get,modify,edit,select,seek,load,player,api,run,stop,reviewCut}){
+  const mark=setupRegions({get,modify,seek,stop,button});
   const control=(fn)=>modify(t=>fn(t.sequence,t));
   const choose=(id,frame)=>{select(id);seek(frame);};
   function append({asset,from,count},stock=false){
@@ -129,7 +131,9 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     if(video){
       const revise=button('换镜与调整时长',()=>reviewCut({id:c.id}));
       revise.id='revise';
-      panel.append(revise);
+      const regions=button('标记主体'+(c.protect?' · '+c.protect.regions.length+' 个区域':''),()=>mark(c));
+      regions.id='markSubject';
+      panel.append(revise,regions);
     }
     panel.append(
       field('sourceIn','原片入点 · 帧',start,n=>{
@@ -265,6 +269,10 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         const label=(c.locked?'▣ ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
         b.dataset.label=label;
         b.title=label+'　'+c.at+'–'+(c.at+c.count-1)+' 帧';
+        if(video&&c.protect){
+          b.classList.add('protected');
+          b.title+='　已标记 '+c.protect.regions.length+' 个区域';
+        }
         if(video && c.count/len>.12)b.append(player.poster(a,c));
         if(!video){
           const wave=el('canvas');wave.width=Math.max(8,c.count*3);wave.height=40;

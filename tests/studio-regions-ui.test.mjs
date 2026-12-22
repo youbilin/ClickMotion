@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import {join} from 'node:path';
+import {startStudio} from '../apps/motion-engine/src/studio/server.mjs';
+import {launchBrowser} from '../apps/motion-engine/src/render/browser.mjs';
+import {fixture} from './cut-fixture.mjs';
+
+test('Mark and move a subject on the full source in Edge. Cancel, preview, adopt and undo independently.',async t=>{
+  const root=fs.mkdtempSync(join(os.tmpdir(),'protect-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const {assetPath}=await fixture(root);
+  const server=await startStudio(root);t.after(()=>server.close());
+  const browser=await launchBrowser();t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:840,height:650}});
+  const errors=[];p.on('pageerror',e=>errors.push(e.message));
+  t.after(()=>assert.deepEqual(errors,[]));
+  p.setDefaultTimeout(6000);
+  const click=id=>p.locator('#'+id).click();
+  const open=async()=>{
+    await click('markSubject');
+    await p.waitForFunction(()=>document.getElementById('regionCrop').textContent.includes('完整'));
+  };
+  const save=async()=>{
+    await click('save');
+    await p.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
+    return JSON.parse(fs.readFileSync(assetPath,'utf8')).timeline.sequence.clips[2];
+  };
+  const drag=async(a,b,x,y)=>{
+    const rect=await p.locator('#regionCanvas').boundingBox();
+    await p.mouse.move(rect.x+rect.width*a,rect.y+rect.height*b);
+    await p.mouse.down();await p.mouse.move(rect.x+rect.width*x,rect.y+rect.height*y,{steps:5});await p.mouse.up();
+  };
+  await p.goto(server.url);await click('open');await click('files button');
+  await open();await drag(.74,.36,.9,.58);await click('regionCancel');
+  assert.equal((await save()).protect,undefined);
+  await open();await p.selectOption('#regionKind','face');
+  await drag(.76,.36,.9,.58);
+  await click('regionModes button:last-child');
+  await p.locator('#regionTime').press('End');
+  await p.waitForFunction(()=>document.querySelector('#regionCanvas').getContext('2d').getImageData(265,80,1,1).data[3]===255);
+  await drag(.83,.46,.87,.54);
+  assert.equal(await p.locator('#regionDots button').count(),2);
+  await click('regionAdd');await p.selectOption('#regionKind','action');
+  await drag(.78,.64,.88,.76);await click('regionStart');
+  assert.match(await p.innerText('#regionRange'),/89 – 89/);
+  assert.ok(await p.evaluate(()=>['regionCanvas','regionSave','regionPlan','regionAll','regionFrame'].every(id=>{
+    const r=document.getElementById(id).getBoundingClientRect();
+    return r.left>0&&r.top>0&&r.right<innerWidth&&r.bottom<innerHeight;
+  })));
+  await click('regionPlan');await p.waitForSelector('#layoutAfter[aria-pressed=true]');
+  await click('layoutBefore');
+  await p.waitForFunction(()=>document.getElementById('layoutList').textContent.includes('被裁切'));
+  await click('layoutAfter');await click('layoutApply');
+  const c=await save();
+  assert.ok(c.crop.portrait[0]>85);
+  assert.equal(c.protect.regions[0].kind,'face');
+  assert.deepEqual(c.protect.regions[0].keys.map(k=>k.frame),[0,29]);
+  assert.equal(c.protect.regions[1].count,1);
+  await click('undo');
+  await p.waitForSelector('#redo:enabled');
+  await p.waitForFunction(()=>document.querySelector('#state').textContent==='未保存');
+  const restored=await save();
+  assert.deepEqual(restored.crop.portrait,[50,50]);
+  assert.deepEqual(restored.protect,c.protect);
+  await p.reload();await click('open');await click('files button');
+  await open();assert.equal(await p.locator('#regionDots button').count(),2);
+  await click('regionDelete');await click('regionSave');
+  assert.equal((await save()).protect.regions[0].kind,'action');
+  await click('undo');await p.waitForSelector('#markSubject:text("2 个区域")');
+  await click('undo');await p.waitForSelector('#markSubject:text-is("标记主体")');
+  assert.equal((await save()).protect,undefined);
+});

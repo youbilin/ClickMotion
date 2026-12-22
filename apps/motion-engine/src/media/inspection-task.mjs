@@ -18,6 +18,7 @@ export function createInspectionTask(grant = null) {
   let revoked = false;
   let used = 0;
   let limit = scope?.maxImageCalls ?? 0;
+  const evidenceCache = {};
   let queue = Promise.resolve();
   const id = scope && createHash('sha256').update(scope.taskId).digest('hex');
   const ledger = scope && path.join(scope.workspaceDir, '.clickmotion', 'inspections', id + '.json');
@@ -56,9 +57,10 @@ export function createInspectionTask(grant = null) {
     used = Math.max(used, claimed);
     const result = await inspectMedia({
       action: args.action, assetPath: scope.assetPath, timeMs: args.timeMs ?? 0,
+      evidenceCache,startMs:args.startMs,endMs:args.endMs,observationId:args.observationId,version:args.version,
       offset:args.offset, clickNumber:args.clickNumber,
       clientCapabilities: { vision: args.clientCapabilities?.vision === true },
-      authScope: { allowed: true, assetDigest: scope.assetDigest,
+      authScope: { allowed: true, assetDigest: scope.assetDigest,evidenceScope:[id,scope.recipient,scope.expiresAt],
         allowTiming: typeof scope.timingDigest === 'string' && /^[a-f0-9]{64}$/.test(scope.timingDigest),
         timingDigest: scope.timingDigest,
         allowImages: scope.allowImages === true && args.authScope?.allowImages === true },

@@ -173,15 +173,17 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'inspect_media',
-    description: 'Inspect local video offline. Inventory lists streams without images. Locate returns the presentation interval at timeMs. Use timing for retained click times and camera gaps in an authorized MP4 companion. Overview detects changes. Detail returns frames only with image access.',
+    description: 'Inspect local video offline. Inventory lists streams without images. Locate returns the presentation interval at timeMs. Use timing for retained click times and camera gaps in an authorized MP4 companion. Evidence pages up to six visual changes without images. Reuse version with offset or observationId. Overview detects changes. Detail returns frames only with image access.',
     inputSchema: {
       type: 'object',
       required: ['action'],
       properties: {
         workspaceDir: { type: 'string' },
-        action: { type: 'string', enum: ['capabilities', 'overview', 'detail', 'timing','inventory','locate'] },
+        action: { type: 'string', enum: ['capabilities', 'overview', 'detail', 'timing','inventory','locate','evidence'] },
         clickNumber: { type: 'integer', minimum:1, description:'One-based retained click, timing only.' },
-        offset: { type: 'integer', minimum:0, description:'Use nextOffset from the preceding timing page.' },
+        offset: { type: 'integer', minimum:0, description:'Use nextOffset from the preceding timing or evidence page.' },
+        version:{type:'string'}, observationId:{type:'string'},
+        startMs:{type:'integer',minimum:0}, endMs:{type:'integer',minimum:1},
         assetPath: { type: 'string' },
         timeMs: { type: 'number' },
         taskId: { type: 'string' },
@@ -533,7 +535,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
           if (f.framePath) imagePaths.push(f.framePath);
         }
       }
-      if (args.action === 'timing') return { content:[{type:'text',text:JSON.stringify(res)}], structuredContent:res };
+      if (['timing','evidence'].includes(args.action)) return { content:[{type:'text',text:JSON.stringify(res)}], structuredContent:res };
       return mcpResult(res, imagePaths);
     }
 

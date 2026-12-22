@@ -11,6 +11,8 @@ For a rendered Capture MP4 with an approved timing companion, start with `inspec
 
 Use one `workspaceDir` per production. Reuse existing verified inputs and resume at the earliest affected step. The CLI mirrors MCP via `node apps/motion-engine/src/cli.mjs <command> --input args.json` from the repository root. Use JSON for arrays, nested objects and booleans. Run `doctor` to check local media tools and Chromium.
 
+For finding visible changes use authorized `inspect_media` action `evidence`. Read up to six source-ms review windows. Narrow via `startMs,endMs` or send the returned `version` with `offset:nextOffset` or `observationId` to inspect one region. These samples prove neither clicks nor content. Request `detail` separately only with image permission. Never send the video path as evidence.
+
 For ordinary MP4, start with authorized `inspect_media` action `inventory`. Use `locate` at a specified time for PTS. Confirm the absolute `audioStream` ID or explicit `"mute"` for multiple tracks and bind `videoSha256` before editing.
 
 For existing MP4 files, use `inspect_media` to request evidence and `edit_media` to create and review non-destructive cuts. The six production tools below remain available. See [media access and examples](references/media.md).

@@ -25,7 +25,7 @@ async function main() {
   const flags = parseFlags(rest);
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
-    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | inspect-cvcap --file <package> | edit-media | tools [--compact]\nInventory: inspect-media --action inventory|locate --file <movie.mp4> [--time-ms N]\nTiming: inspect-media --action timing --file <movie.mp4> [--click 3 | --offset 6]\nLocal: edit-media --file <movie.mp4> --workspace <dir> --action state|select|patch|render|reject|apply|protect|undo|redo|export [--input <request.json> | --brief <review.json>] [--revision N --draft ID --out <new.mp4>]\nReview: review --timing --video <movie.mp4> [--out <review.html>]');
+    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | inspect-cvcap --file <package> | edit-media | tools [--compact]\nInventory: inspect-media --action inventory|locate --file <movie.mp4> [--time-ms N]\nEvidence: inspect-media --action evidence --file <movie.mp4> [--start-ms N --end-ms N] [--version V --offset N | --version V --id obs-01]\nTiming: inspect-media --action timing --file <movie.mp4> [--click 3 | --offset 6]\nLocal: edit-media --file <movie.mp4> --workspace <dir> --action state|select|patch|render|reject|apply|protect|undo|redo|export [--input <request.json> | --brief <review.json>] [--revision N --draft ID --out <new.mp4>]\nReview: review --timing --video <movie.mp4> [--out <review.html>]');
     return;
   }
 
@@ -99,13 +99,14 @@ async function main() {
         maxImageCalls: flags['max-images'] ? Number(flags['max-images']) : 4,
         usedImageCalls: 0,
       },
+      startMs:integerFlag('start-ms'),endMs:integerFlag('end-ms'),version:flags.version,observationId:flags.id,
       offset: integerFlag('offset'),
       clickNumber: integerFlag('click'),
       timeMs: flags['time-ms'] ? Number(flags['time-ms']) : 0,
       outDir: flags['out-dir'] ? path.resolve(flags['out-dir']) : null,
     });
-    if (action === 'timing' && !result.ok) process.exitCode = 1;
-    console.log(JSON.stringify(result, null, action === 'timing' ? 0 : 2));
+    if (['timing','evidence'].includes(action) && !result.ok) process.exitCode = 1;
+    console.log(JSON.stringify(result, null, ['timing','evidence'].includes(action) ? 0 : 2));
     return;
   }
 

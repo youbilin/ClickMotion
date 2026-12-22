@@ -281,6 +281,7 @@ export async function inspectMedia({
   budget = { maxImageCalls: 4, usedImageCalls: 0 },
   timeMs = 0,
   offset = 0,
+  startMs, endMs, observationId, version, evidenceCache,
   clickNumber,
   outDir = null,
   ffmpegBin = 'ffmpeg',
@@ -290,7 +291,7 @@ export async function inspectMedia({
     return {
       ok: true,
       processingLocation: 'local',
-      actions: ['capabilities', 'overview', 'detail', 'timing','inventory','locate'],
+      actions: ['capabilities', 'overview', 'detail', 'timing','inventory','locate','evidence'],
       clientVision: Boolean(clientCapabilities?.vision),
       authorized: Boolean(authScope?.allowed && !authScope?.revoked),
       allowImages: Boolean(authScope?.allowed && !authScope?.revoked && authScope?.allowImages),
@@ -316,6 +317,13 @@ export async function inspectMedia({
     return { ok: false, error: 'SOURCE_CHANGED', sentImages: 0 };
   }
 
+  if(action==='evidence'){
+    const {evidencePage}=await import('./evidence.mjs');
+    return evidencePage(meta,{offset,startMs,endMs,observationId,version,
+      scope:authScope.evidenceScope,cache:evidenceCache},
+      settings=>detectVisualChanges(assetPath,{...settings,width:meta.width,height:meta.height,ffmpegBin}),
+      ()=>sha256File(assetPath));
+  }
   if (action==='inventory'||action==='locate') {
     const video=meta.inventory.streams.find(s=>s.kind==='video');
     return {ok:true,sentImages:0,inventory:meta.inventory,videoEndMs:meta.videoEndMs,

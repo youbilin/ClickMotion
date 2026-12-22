@@ -2,6 +2,16 @@
 
 Use `inventory` with the inspection grant described below for streams, coded and display dimensions and the original digest. It sends zero images. Request `locate` with integer `timeMs` to query presentation time. A null frame indicates missing coverage. Use upright coordinates for focus.
 
+For local block differences request `evidence`. It scans at 5 Hz and returns at most six candidate windows per page. Filter overlapping source intervals with `startMs,endMs`. Reuse `version` and the same filter with `offset:nextOffset`, or send `version,observationId` to see one normalized region. A null next offset ends pagination. Cache lifetime is one live inspection task. The CLI rebuilds per call. No image budget is spent. The task grant and source digest are still required by MCP. Use `timing` separately for actual retained input events.
+
+~~~powershell
+$cli = 'apps/motion-engine/src/cli.mjs'
+$page = node $cli inspect-media --file phone.mp4 --action evidence | ConvertFrom-Json
+if ($page.candidates.Count) {
+  node $cli inspect-media --file phone.mp4 --action evidence --version $page.version --id $page.candidates[0].id
+}
+~~~
+
 For editing, supply `videoSha256` from the inventory and an absolute numeric `audioStream` (or `"mute"`) on `propose`, `cut` or `patch`. Multiple audio tracks require a choice. For an uncut export, commit a choice first using `select` with both fields and `baseRevision`. Review the returned stream decisions. `render` and `export` use saved selections. Undo/redo restores them. Cuts use `outputFps` (default 30). Local patches retain source timestamps. Use a new output path each time.
 
 ~~~powershell

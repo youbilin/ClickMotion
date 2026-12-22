@@ -16,6 +16,9 @@ export function studioTool(args,allowed){
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
     if(args.action==='studio-read'){
+      if(args.view==='layout')return import('./layout-brief.mjs')
+        .then(({readLayout})=>readLayout(studio.getState().timeline,args))
+        .catch(()=>({ok:false,error:'LAYOUT_INSPECTION_FAILED'}));
       const read=args.view==='clips'?readCuts:args.view==='parts'?readParts:readObjects;
       return {ok:true,...read(studio.getState().timeline,args)};
     }

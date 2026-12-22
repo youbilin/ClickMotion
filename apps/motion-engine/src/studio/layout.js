@@ -116,8 +116,23 @@ export function arrange(ctx,t,aspect,only){
       if(d)style.scale=Math.max(1,Math.min(100,10000*(safe.right-safe.left)/(d.width*o.size),
         10000*(safe.bottom-safe.top)/(d.height*o.size)));
       const layer={...o,layout:{[aspect]:style}};
-      const box=envelope(ctx,view,layer);
+      let box=envelope(ctx,view,layer);
       if(!box)continue;
+      // Reserve room for the entire move, not just its resting position.
+      // Reduce the local font/graphic scale, never the travelled distance.
+      if(o.keys.length||o.entrance){
+        const width=safe.right-safe.left,height=safe.bottom-safe.top;
+        for(let pass=0;pass<4;pass++){
+          const ink=placement(ctx,view,layer,span.at);
+          const w=d?d.width*ink.size/100:ink.type.w,h=d?d.height*ink.size/100:ink.type.h;
+          const availableW=width-(box.right-box.left-w),availableH=height-(box.bottom-box.top-h);
+          if(availableW<=0||availableH<=0||w<=availableW+.01&&h<=availableH+.01)break;
+          const scale=style.scale*Math.min(availableW/w,availableH/h);
+          if(scale<1||scale*o.size/100<4)break;
+          style.scale=scale;
+          box=envelope(ctx,view,layer);
+        }
+      }
       const {dx,dy}=position(box,safe,peers,sub(o));
       if(Math.max(Math.abs(dx),Math.abs(dy))>8192)continue;
       (o.layout??={})[aspect]={...style,dx,dy};

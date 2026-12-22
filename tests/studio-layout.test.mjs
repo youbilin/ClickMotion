@@ -93,3 +93,12 @@ test('Detect component compression and clipping using evaluated input, span, opa
   const after=inspectLayout(ctx,layoutProposal(ctx,t));
   assert.deepEqual(after.intervals.map(i=>i.code),['clip']);
 });
+
+test('Allow for travel in portrait without shrinking the original animation path',()=>{
+  const t=project(),o=layer('text',{text:'ORBIT',size:124,keys:[{x:530,y:360,frame:0},{x:750,y:360,frame:179}]});
+  layers(t).push(o);
+  const result=asFormat(layoutProposal(ctx,t),'portrait');
+  assert.ok(layers(result)[0].layout.portrait.scale<100);
+  assert.deepEqual(inspectLayout(ctx,result).intervals,[]);
+  assert.deepEqual(layers(result)[0].keys,o.keys);
+});

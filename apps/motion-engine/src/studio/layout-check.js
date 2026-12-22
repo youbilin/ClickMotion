@@ -58,7 +58,7 @@ function rectangles(ctx,t,o,f,add){
 export function checkFrame(ctx,t,f,objects=t.shots[0].objects,limit=256){
   const results=[];
   const add=(code,id,part,other,peer)=>{
-    if(results.length<limit)results.push({code,id,part,other,peer});
+    if(results.length<limit)results.push({code,id,...(part&&{part}),...(other&&{other}),...(peer&&{peer})});
   };
   const boxes=objects.filter(o=>(!o.span||includesFrame(o.span,f))&&(o.kind==='model'||hasText(t,o)))
     .flatMap(o=>rectangles(ctx,t,o,f,add));

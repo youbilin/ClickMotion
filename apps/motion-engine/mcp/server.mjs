@@ -218,7 +218,8 @@ export const TOOLS = Object.freeze([
         action: { type: 'string', enum: ['studio-read','studio-propose','state','select','propose','patch','protect','reject','render','apply','undo','redo','export','cut'] },
         videoSha256: { type:'string' },
         instanceId:{type:'string'},objectId:{type:'string'},offset:{type:'integer',minimum:0},
-        view:{enum:['objects','clips','parts'],description:'Read clips, layer fields or component parts for objectId. Patch public $ bindings only. uses counts bound properties across this instance.'},
+        view:{enum:['objects','clips','parts','layout'],description:'Read clips, layer fields or component parts for objectId. Patch public $ bindings only. layout scans both formats for text issues and returns six intervals (at,count) per page. Optional objectId or aspect.'},
+        aspect:{enum:['landscape','portrait']},
         clipId:{type:'string'},
         proposal:{type:'object',description:'Echo projectId and baseRevision. For one picture use cut {clipId,assetId,from,count} in 30 fps window frames. For fields echo component and version with changes [{instanceId or objectId, patch}].'},
         audioStream:{oneOf:[{type:'integer',minimum:0},{const:'mute'}],description:'Absolute audio stream index or mute. For select supply videoSha256 and baseRevision.'},
@@ -292,7 +293,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
   }
   if(name==='edit_media' && ['studio-read','studio-propose'].includes(args.action)){
     const {studioTool}=await import('../src/studio/studio-tools.mjs');
-    const result=studioTool(args,process.env.CLICKMOTION_STUDIO_PROJECT);
+    const result=await studioTool(args,process.env.CLICKMOTION_STUDIO_PROJECT);
     return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
   }
   const wsDir = path.resolve(args.workspaceDir || path.join(process.cwd(), '.clickmotion-workspace'));

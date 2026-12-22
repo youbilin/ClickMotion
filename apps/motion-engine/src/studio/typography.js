@@ -1,5 +1,6 @@
 // Canvas is the source of truth in Studio, review, inspection and export.
 const clusters=new Intl.Segmenter('zh',{granularity:'grapheme'});
+const words=new Intl.Segmenter('zh',{granularity:'word'});
 const joinLeft=/^[，。、！？：；…）】》」』”’％,.!?:;%)}\]]/u;
 const joinRight=/^[（【《「『“‘({\[]/u;
 const latin=/^[\p{Script=Latin}\p{N}_'’]/u;
@@ -17,7 +18,12 @@ function cache(ctx,key,fn){
 
 // Prefer words, keep opening and closing punctuation attached, then break
 // overlong runs only at grapheme boundaries (including ZWJ and combining marks).
-function wrap(chars,width,measure){
+function paragraph(text){
+  const boundaries=new Set(Array.from(words.segment(text),s=>s.index));
+  const units=Array.from(clusters.segment(text));
+  return {chars:units.map(u=>u.segment),breaks:units.map(u=>boundaries.has(u.index))};
+}
+function wrap({chars,breaks},width,measure){
   if(!chars.length)return [''];
   const rows=[];
   for(let start=0;start<chars.length;){
@@ -28,6 +34,11 @@ function wrap(chars,width,measure){
       while(cut>start+1&&(joinLeft.test(chars[cut])||joinRight.test(chars[cut-1])||
         latin.test(chars[cut])&&latin.test(chars[cut-1])))cut--;
       if(cut>start+1||!latin.test(chars[start]))end=cut;
+      // Move a short partial word to the next row when possible. Avoid
+      // wasting a line on an isolated leading word or trailing punctuation.
+      for(let k=end;k>start+1&&k>=end-2;k--){
+        if(breaks[k]&&!joinLeft.test(chars[k])&&!joinRight.test(chars[k-1])){end=k;break;}
+      }
     }
     rows.push(chars.slice(start,end).join('').trimEnd());
     start=end;
@@ -60,7 +71,7 @@ export function typeset(ctx,text,size,limits){
       const {width,height,lines}=limits;
       const paragraphs=text.split(/\r\n?|\n/);
       if(paragraphs.length===1&&base.w<=width&&base.h<=height)return base;
-      const segments=paragraphs.map(t=>Array.from(clusters.segment(t),g=>g.segment));
+      const segments=paragraphs.map(paragraph);
       function trial(px,balance=false){
         ctx.font=font(px);
         const metrics=new Map();

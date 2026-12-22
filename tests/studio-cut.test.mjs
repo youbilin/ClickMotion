@@ -30,9 +30,14 @@ test('Studio compares the right instance, rejects a collision, imports a proposa
     await wait('#afterCut:visible');
     assert.match(await p.innerText('#cutEffects'),/21 帧（0.70 s）/);
     assert.ok(await p.isDisabled('#applyCut'));
+    await p.locator('#cutEffects .warning').first().click();
+    assert.equal(await p.inputValue('#cutSeek'),'99');
     await click('useRoom');
     await wait('#applyCut:enabled');
     assert.equal(await p.inputValue('#newCount'),'39');
+    await p.locator('#cutEffects button').last().click();
+    assert.equal(await p.inputValue('#cutSeek'),'120');
+    assert.equal(await p.innerText('#beforeName'),'超出片尾');
     assert.ok(await p.locator('#cutReview').evaluate(d=>d.scrollHeight<=d.clientHeight));
     await click('rejectCut');
     assert.deepEqual(read(),data);

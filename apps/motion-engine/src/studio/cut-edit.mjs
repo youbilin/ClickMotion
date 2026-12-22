@@ -92,7 +92,9 @@ export function reviewCut(studio,request,apply=false){
       item.keys?.some(k=>k.frame+move<0||k.frame+move>=frames) || item.entrance>=frames){
       conflicts.push({reason:'OUT_OF_BOUNDS',id:item.id,at:span.at});
     }
-    if(changed&&!move&&span.at<Math.max(end,end+delta)&&stop>c.at){
+    // When the following pictures move, absolute cues keep their time but
+    // may now play over different frames all the way to the end.
+    if(changed&&!move&&!(whole&&delta)&&span.at<(delta?length:end)&&stop>c.at){
       overlap.push({kind,id:item.id,at:span.at,count:span.count,locked:!!item.locked});
     }
   }

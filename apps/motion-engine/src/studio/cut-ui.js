@@ -84,10 +84,12 @@ export function setupCutReview({api,stop,get,accept}){
       ...clips.map((v,i)=>[v.id,'镜头 '+(i+1)+' · '+assetFor(s,v).name]),
       ...s.sounds.map(v=>[v.id,'声音 · '+assetFor(s,v).name]),
       ...t.shots[0].objects.map(o=>[o.id,o.label||o.text||'图形'])]);
-    function row(id,detail,warn=false){
-      const line=document.createElement('div'),label=document.createElement('span');
+    function row(id,detail,at,warn=false){
+      const line=document.createElement('button'),label=document.createElement('span');
       label.textContent=names.get(id)||'成片';
-      label.title=label.textContent;
+      const frame=Math.max(+scrub.min,Math.min(+scrub.max,at));
+      line.title=label.textContent+' · 查看第 '+frame+' 帧';
+      line.onclick=()=>{scrub.value=frame;render();};
       if(warn)line.className='warning';
       line.append(label,detail);
       $('cutEffects').append(line);
@@ -96,7 +98,7 @@ export function setupCutReview({api,stop,get,accept}){
       status(r.conflicts.length+' 处冲突，当前提案无法采用',true);
       for(const item of r.conflicts){
         const short=item.reason==='TIME_LOCKED'?'，还差 '+item.shortBy+' 帧（'+time(item.shortBy)+'）':'';
-        row(item.id,'第 '+item.at+' 帧 · '+reasons[item.reason]+short,true);
+        row(item.id,'第 '+item.at+' 帧 · '+reasons[item.reason]+short,item.at,true);
       }
       if(r.suggestedCount>c.count){
         room.hidden=false;
@@ -108,12 +110,13 @@ export function setupCutReview({api,stop,get,accept}){
         (r.affected.picture.length?'画面变化 '+r.affected.picture.map(interval).join('、'):'原画取样相同'):'与原版相同，请选择素材或调整剪口');
     }
     for(const d of r.diff){
-      row(d.id,interval(d.before)+' → '+interval(d.after)+(d.assetId?' · '+selected().name:''));
+      row(d.id,interval(d.before)+' → '+interval(d.after)+(d.assetId?' · '+selected().name:''),d.after[0]);
     }
     for(const o of r.overlap){
       if(!r.conflicts.some(v=>v.id===o.id))
-        row(o.id,interval([o.at,o.at+o.count])+(o.locked?' · 已锁定':' · 时间不变'));
+        row(o.id,interval([o.at,o.at+o.count])+(o.locked?' · 已锁定':' · 时间不变'),Math.max(c.at,o.at));
     }
+    for(const span of r.affected?.audio||[])row(t.id,interval(span)+(r.delta>0?' · 片尾新增静音':' · 片尾缩短'),span[0]);
   }
 
   function live(){
@@ -134,9 +137,9 @@ export function setupCutReview({api,stop,get,accept}){
       live();
       preview=result.preview;
       $('cutPlaceholder').textContent=preview?'':'请先解决下方冲突';
+      const last=Math.max(duration(t),preview?duration(preview):0)-1;
+      scrub.max=result.report.delta?last:Math.min(last,c.at+c.count+14);
       report(result.report);
-      scrub.max=Math.min(Math.max(duration(t),preview?duration(preview):0)-1,
-        c.at+Math.max(c.count,preview?proposal.cut.count:0)+14);
       render();
       if(preview&&!result.report.conflicts.length&&result.report.diff.length){
         request=proposal;

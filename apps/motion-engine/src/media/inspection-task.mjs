@@ -27,6 +27,7 @@ export function createInspectionTask(grant = null) {
     const merge = stored => {
       if (stored) {
         if (stored.recipient !== scope.recipient || stored.assetDigest !== scope.assetDigest ||
+            stored.timingDigest !== scope.timingDigest ||
             stored.assetPath !== scope.assetPath || stored.expiresAt !== scope.expiresAt ||
             !Number.isSafeInteger(stored.used) || !Number.isSafeInteger(stored.limit)) revoked = true;
         revoked ||= stored.revoked === true;
@@ -35,7 +36,7 @@ export function createInspectionTask(grant = null) {
       }
       if (revoked || Date.now() >= scope.expiresAt || used + count > limit) count = 0;
       used += count;
-      return { recipient: scope.recipient, assetDigest: scope.assetDigest, assetPath: scope.assetPath,
+      return { recipient: scope.recipient, assetDigest: scope.assetDigest, timingDigest:scope.timingDigest, assetPath: scope.assetPath,
         expiresAt: scope.expiresAt, revoked, limit, used };
     };
     if (persist) updateJson(ledger, merge);
@@ -55,8 +56,11 @@ export function createInspectionTask(grant = null) {
     used = Math.max(used, claimed);
     const result = await inspectMedia({
       action: args.action, assetPath: scope.assetPath, timeMs: args.timeMs ?? 0,
+      offset:args.offset, clickNumber:args.clickNumber,
       clientCapabilities: { vision: args.clientCapabilities?.vision === true },
       authScope: { allowed: true, assetDigest: scope.assetDigest,
+        allowTiming: typeof scope.timingDigest === 'string' && /^[a-f0-9]{64}$/.test(scope.timingDigest),
+        timingDigest: scope.timingDigest,
         allowImages: scope.allowImages === true && args.authScope?.allowImages === true },
       budget: { maxImageCalls: limit, usedImageCalls: used },
       outDir: path.join(scope.workspaceDir, 'media-frames'),

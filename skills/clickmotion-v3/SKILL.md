@@ -1,9 +1,13 @@
 ---
 name: clickmotion-v3
-description: Author or revise ClickMotion V3 technical explainers with the six ClickMotion tools, from source evidence and capture plans to narrated, geometry-checked video. Use for ClickMotion storyboards, scene repair, voice alignment and exports.
+description: Author or revise ClickMotion video using six production tools and two media tools. Use for ClickCapture timing review, MP4 edits, storyboards, scene repair, voice alignment and exports.
 ---
 
 # ClickMotion V3
+
+Check `node apps/motion-engine/src/cli.mjs tools --compact` or MCP `tools/list` once per version. Follow the eight registered operations here. Older ClickVideo workflows with twelve tool names require different arguments and permissions.
+
+For a rendered Capture MP4 with an approved timing companion, start with `inspect_media` action `timing`. Use `clickNumber` (starting at 1) to locate a retained action and a small review window. Only an authorized visual check can establish the outcome. Skip raw cursor logs.
 
 Use one `workspaceDir` per production. Reuse existing verified inputs and resume at the earliest affected step. The CLI mirrors MCP via `node apps/motion-engine/src/cli.mjs <command> --input args.json` from the repository root. Use JSON for arrays, nested objects and booleans. Run `doctor` to check local media tools and Chromium.
 

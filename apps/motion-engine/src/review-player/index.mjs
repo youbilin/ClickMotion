@@ -23,6 +23,8 @@ export function generateReviewPlayer({
   title = 'ClickMotion Review',
   evidence = [],
   editDecisions = [],
+  timing = null,
+  videoDigest = '',
 } = {}) {
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
@@ -37,7 +39,7 @@ export function generateReviewPlayer({
   const decisionsMeta = Array.isArray(editDecisions) ? editDecisions : [];
 
   const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="${timing ? 'zh-CN' : 'en'}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -81,26 +83,59 @@ export function generateReviewPlayer({
     }
     .copy-btn:hover { background: #293040; }
     @media (max-width: 980px) { body { grid-template-columns: 1fr; } }
+    .delivery { grid-template-columns:minmax(0,1fr) minmax(290px,340px); align-items:start; min-height:auto; gap:24px;
+      max-width:1600px; margin:auto; padding:clamp(16px,3vw,42px); background:#111318; color:#f4f6fa; font-family:"Segoe UI Variable","Microsoft YaHei UI",sans-serif; }
+    .delivery header { display:flex; grid-column:1/-1; align-items:center; gap:14px; flex-wrap:wrap; }
+    .delivery header strong { font-size:19px; letter-spacing:-.6px; }
+    .delivery header span { color:#b5bdcc; font-size:14px; }
+    .delivery header small { margin-left:auto; color:#74daca; font-size:13px; }
+    .delivery .side-col { background:#1b1e25; border:1px solid #30343c; max-height:calc(100vh - 132px); padding:20px; gap:14px; border-radius:16px; }
+    .delivery .player-col, .delivery .side-col { min-width:0; }
+    .delivery .controls { background:#20232b; border:0; padding:12px; }
+    .delivery input { accent-color:#64dcca; min-width:40px; }
+    .delivery .controls button { background:#9ae8da; color:#0d2826; }
+    .delivery .hint { color:#aeb9c8; line-height:1.75; }
+    .delivery .note-meta { color:#9ae8da; font-size:12px; }
+    .delivery .notes-list { min-height:52px; flex:auto; overflow-wrap:anywhere; }
+    .delivery .notes-list:empty::after { content:"还没有批注"; font-size:13px; color:#aeb9c8; }
+    #points { flex:none; display:grid; gap:3px; }
+    #points button { font:inherit; font-size:13px; text-align:left; color:#edf4fa; background:#232731; display:flex; align-items:center; gap:9px;
+      border:1px solid transparent; border-radius:8px; padding:12px; cursor:pointer; }
+    #points button:before { content:""; width:7px; height:7px; transform:rotate(45deg); background:#71ddca; }
+    #points .gap:before { background:#f5b770; border-radius:50%; }
+    #points button:hover, #points button[aria-pressed=true] { border-color:#508f8b; background:#233938; }
+    #points time { margin-left:auto; color:#c8d3e0; font-variant-numeric:tabular-nums; }
+    #pages { display:flex; align-items:center; justify-content:space-between; font-size:12px; }
+    #pages[hidden] { display:none; }
+    #pages button { font:inherit; cursor:pointer; background:transparent; color:#9ae8da; border:0; }
+    #pages button:disabled { opacity:.4; }
+    @media (max-width:980px) { .delivery { grid-template-columns: minmax(0,1fr); gap:16px; } .delivery .side-col { max-height:none; } }
+    @media (max-width:520px) { .delivery .controls { gap:7px; padding:9px; } .delivery .controls button { padding:7px 10px; } .delivery .time {font-size:12px; min-width:0;} }
   </style>
 </head>
-<body>
+<body class="${timing ? 'delivery' : ''}">
+  ${timing ? `<header><strong>ClickMotion</strong><span>${escapeHtml(title)}</span><small>本地审片 · ${(timing.durationMs/1000).toFixed(2)} 秒</small></header>` : ''}
   <div class="player-col">
     <div class="stage-wrap">
       <video id="video" src="${escapeHtml(videoFile)}" preload="metadata" playsinline></video>
       <canvas id="overlay"></canvas>
     </div>
     <div class="controls">
-      <button id="playBtn">Play</button>
-      <input id="scrubber" type="range" min="0" max="1000" value="0" />
+      <button id="playBtn">${timing ? '播放' : 'Play'}</button>
+      <input id="scrubber" aria-label="${timing ? '播放位置' : 'Position'}" type="range" min="0" max="1000" value="0" />
       <span id="timeLabel" class="time">0.00s / 0.00s</span>
     </div>
   </div>
   <aside class="side-col">
-    <h2>Revision Notes (${escapeHtml(title)})</h2>
-    <p class="hint">Drag any box directly on the video frame to pin a timestamped visual note, then copy the structured brief for AI revision.</p>
+    ${timing ? `<h2>成片时间点</h2>
+      <p class="hint">${timing.clicksMs.length} 次点击 · ${timing.cameraGapsMs.length} 处摄像头空档${timing.hasRedactions ? ' · 有遮挡' : ''}<br>点选定位，再播放确认操作结果。</p>
+      <div id="points"></div><div id="pages" hidden><button id="prev">上一页</button><span></span><button id="next">下一页</button></div>
+      <h2>修改批注</h2><p class="hint">在画面上拖框写下修改要求。离开页面前请复制批注，保留时间和选区。</p>` :
+      `<h2>Revision Notes (${escapeHtml(title)})</h2>
+      <p class="hint">Drag any box directly on the video frame to pin a timestamped visual note, then copy the structured brief for AI revision.</p>`}
     <div id="notesList" class="notes-list"></div>
     ${evidenceMeta.length || decisionsMeta.length ? '<div id="evidencePanel" class="notes-list" aria-label="Evidence and Cut Decisions"></div>' : ''}
-    <button id="copyBtn" class="copy-btn">Copy Revision Brief</button>
+    <button id="copyBtn" class="copy-btn">${timing ? '复制修改批注' : 'Copy Revision Brief'}</button>
   </aside>
   <script>
     const SEGMENTS = ${JSON.stringify(segmentsMeta)};
@@ -115,6 +150,43 @@ export function generateReviewPlayer({
     const notesList = document.getElementById('notesList');
     const evidencePanel = document.getElementById('evidencePanel');
     const copyBtn = document.getElementById('copyBtn');
+    const timing = ${JSON.stringify(timing).replace(/</g,'\\u003c')};
+    const digest = ${JSON.stringify(videoDigest).replace(/</g,'\\u003c')};
+    if (timing) {
+      const rows = [
+        ...timing.clicksMs.map((at,i) => ({at,label:'点击 '+(i+1)})),
+        ...timing.cameraGapsMs.map(([at,b]) => ({at,label:'摄像头空档 · '+(b-at)+' ms',gap:true})),
+      ].sort((a,b) => a.at-b.at);
+      const points = document.getElementById('points');
+      const pages = document.getElementById('pages');
+      const size = 6;
+      let first = 0, selected;
+      function paint() {
+        points.textContent = rows.length ? '' : '没有可定位的点击或空档';
+        for (const row of rows.slice(first,first+size)) {
+          const btn = document.createElement('button');
+          btn.textContent = row.label;
+          btn.className = row.gap ? 'gap' : 'click';
+          btn.setAttribute('aria-pressed',String(row === selected));
+          const clock = document.createElement('time');
+          clock.textContent = (row.at/1000).toFixed(3).replace(/0$/, '')+' 秒';
+          btn.appendChild(clock);
+          btn.onclick = () => {
+            video.pause(); video.currentTime = row.at/1000;
+            selected = row;
+            for (const el of points.children) el.setAttribute('aria-pressed',String(btn === el));
+          };
+          points.appendChild(btn);
+        }
+        pages.hidden = rows.length <= size;
+        pages.querySelector('span').textContent = (first/size+1)+' / '+Math.ceil(rows.length/size);
+        document.getElementById('prev').disabled = first === 0;
+        document.getElementById('next').disabled = first+size >= rows.length;
+      }
+      document.getElementById('prev').onclick = () => { first -= size; paint(); };
+      document.getElementById('next').onclick = () => { first += size; paint(); };
+      paint();
+    }
 
     if (evidencePanel && (EVIDENCE.length || EDIT_DECISIONS.length)) {
       const items = [
@@ -184,8 +256,15 @@ export function generateReviewPlayer({
       drawBoxes();
     }
     playBtn.onclick = () => {
-      if (video.paused) { video.play(); playBtn.textContent = 'Pause'; }
-      else { video.pause(); playBtn.textContent = 'Play'; }
+      if (video.paused) { video.play(); playBtn.textContent = timing ? '暂停' : 'Pause'; }
+      else { video.pause(); playBtn.textContent = timing ? '播放' : 'Play'; }
+    };
+    video.onloadedmetadata = () => {
+      if (timing && video.videoWidth && video.videoHeight) {
+        video.parentElement.style.aspectRatio = video.videoWidth + '/' + video.videoHeight;
+        syncSize();
+      }
+      video.ontimeupdate();
     };
     video.ontimeupdate = () => {
       const d = video.duration || 0;
@@ -193,7 +272,8 @@ export function generateReviewPlayer({
       timeLabel.textContent = video.currentTime.toFixed(2) + 's / ' + d.toFixed(2) + 's';
       drawBoxes();
     };
-    video.onpause = () => { playBtn.textContent = 'Play'; };
+    if (video.readyState >= 1) video.onloadedmetadata();
+    video.onpause = () => { playBtn.textContent = timing ? '播放' : 'Play'; };
     scrubber.oninput = () => {
       if (video.duration) video.currentTime = (Number(scrubber.value) / 1000) * video.duration;
     };
@@ -221,20 +301,27 @@ export function generateReviewPlayer({
       dragStart = null;
       const box = draftBox && draftBox.nw > 0.01 && draftBox.nh > 0.01 ? draftBox : { nx: 0.25, ny: 0.25, nw: 0.5, nh: 0.3 };
       draftBox = null;
-      const note = window.prompt('Revision note at ' + video.currentTime.toFixed(2) + 's:');
+      const note = window.prompt(timing ? '在 '+video.currentTime.toFixed(2)+' 秒处想改什么？' :
+        'Revision note at ' + video.currentTime.toFixed(2) + 's:');
       if (note && note.trim()) {
         const tMs = Math.round(video.currentTime * 1000);
-        notes.push({ tMs, segmentId: segmentAt(tMs).id, bbox: box, note: note.trim() });
+        notes.push({ tMs, segmentId: timing ? 'movie' : segmentAt(tMs).id, bbox: box, note: note.trim() });
         renderNotes();
       } else {
         drawBoxes();
       }
     });
     copyBtn.onclick = async () => {
-      const brief = '# ClickMotion Revision Brief\\n\\n\`\`\`json\\n' + JSON.stringify(notes, null, 2) + '\\n\`\`\`\\n';
-      if (navigator.clipboard) await navigator.clipboard.writeText(brief);
-      copyBtn.textContent = 'Copied Brief';
-      setTimeout(() => { copyBtn.textContent = 'Copy Revision Brief'; }, 1400);
+      const label = copyBtn.textContent;
+      const brief = timing ? JSON.stringify({videoSha256:digest, clock:'output-ms',notes}) : '# ClickMotion Revision Brief\\n\\n\`\`\`json\\n' + JSON.stringify(notes, null, 2) + '\\n\`\`\`\\n';
+      try {
+        await navigator.clipboard.writeText(brief);
+        copyBtn.disabled = true;
+        copyBtn.textContent = timing ? '已复制' : 'Copied Brief';
+        setTimeout(() => { copyBtn.disabled = false; copyBtn.textContent = label; }, 1400);
+      } catch {
+        window.prompt(timing ? '请手动复制修改批注' : 'Copy the revision brief', brief);
+      }
     };
     window.addEventListener('resize', syncSize);
     window.__CLICKMOTION_REVIEW__ = { notes, addNote: (n) => { notes.push(n); renderNotes(); } };
@@ -243,6 +330,6 @@ export function generateReviewPlayer({
 </body>
 </html>
 `;
-  fs.writeFileSync(absOut, html, 'utf8');
+  fs.writeFileSync(absOut, html, {encoding:'utf8',flag:timing ? 'wx' : 'w'});
   return absOut;
 }

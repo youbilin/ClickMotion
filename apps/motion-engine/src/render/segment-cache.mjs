@@ -7,6 +7,7 @@ import { MOTION_ENGINE_ROOT } from './stage-host.mjs';
 import { isGpuRenderEnabled } from './browser.mjs';
 import { transitionDuration } from './carry-over.js';
 import { grainOpacity, usesGrain } from './film-grain.js';
+import { listMediaTracks, validateManifest } from '../../../../packages/cvcap/index.js';
 
 let physicalCores;
 export function physicalCpuCount() {
@@ -79,8 +80,12 @@ export async function planSegments(timeline, dir, params, signal) {
       const root = timeline.cvcapMounts?.[props.cvcapUrl.replace(/^\/cvcap\//, '')];
       if (!root) throw new Error('Unbound .cvcap mount: ' + props.cvcapUrl);
       const manifest = path.resolve(root, 'manifest.json');
-      const { tracks } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-      const files = [tracks.framesIndex, tracks.screenStream, tracks.screenMkv, tracks.cursor, tracks.events, tracks.edit || 'edit.json'];
+      const data = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      const check = validateManifest(data);
+      if (!check.ok) throw new Error(check.errors.join(', '));
+      const { tracks } = data;
+      const files = [tracks.framesIndex, tracks.screenStream, tracks.screenMkv, tracks.cursor, tracks.events,
+        tracks.edit || 'edit.json', ...listMediaTracks(data).filter(t => t.id !== 'screen').map(t => t.path)];
       const hashes = [await digest(manifest)];
       for (const rel of files.filter(Boolean)) {
         const file = path.resolve(root, rel);

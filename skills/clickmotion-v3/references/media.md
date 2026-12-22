@@ -16,6 +16,14 @@ Call `edit_media` with a local MP4 and an isolated project directory. Read `stat
 {"action":"propose","workspaceDir":"./demo","assetPath":"./source.mp4","baseRevision":0,"clips":[{"startMs":200,"endMs":1400}]}
 ~~~
 
+## Review a delivered Capture MP4
+
+The optional companion has the full movie name plus `.timing.json`. For MCP the host must approve both files and add `timingDigest` (the companion SHA-256 hex) to the process grant. This permission cannot be supplied in a tool call. Use a fresh task for a revised pair. The request uses the same task, workspace and `authScope.allowed` as overview. It needs no vision or image budget.
+
+To check an approved pair directly in the local CLI, run `node apps/motion-engine/src/cli.mjs inspect-media --action timing --file demo.mp4`. Each page has up to six timestamps per list in **output milliseconds**. Pass `--offset` with the previous `nextOffset` until null if needed. Pass `--click 3` for the third retained action. Request the equivalent MCP fields `offset` or `clickNumber`. Treat `needs-review` as unknown. For a mismatch, ask for the corresponding exported pair. Ordinary MP4s without an index still support overview and authorized detail. Do not request a raw package as fallback.
+
+For human review, run `node apps/motion-engine/src/cli.mjs review --timing --video demo.mp4` locally with the approved pair. The adjacent HTML contains the complete output markers. Keep it alongside the same movie. Use a new HTML name in the same directory with `--out` if a review already exists. Select a timestamp, check the result, then drag a box and copy the brief before closing. The brief identifies the movie by digest. Validate that digest again before applying any changes.
+
 ## Replacing a recorded shot
 
 Send `selectedShotIds` to `export_shotlist`. Give the returned task file to Capture. Leave the main shotlist in place. After a recording has been accepted in Capture, call `compose_scenes` with `action: "preview_take"`, `workspaceDir`, `shotId` and `takeShotlistPath`. Review its proposed timeline with `render_master` in preview mode. Reject by discarding the proposal. To apply, send the same parameters with `action: "apply_take"` and the exact `baseRevision` and `assetDigest` from preview. To restore the previous take, use `action: "revert_take"`, `shotId`, `workspaceDir` and the current `baseRevision`. The CLI accepts the same JSON via `compose --input`. Render from the saved timeline. A full composition reuses adopted versions when the original shot bindings and durations still match.

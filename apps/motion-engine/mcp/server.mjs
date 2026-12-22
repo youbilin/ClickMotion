@@ -1,23 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { updateJson } from '../src/project-store.mjs';
+import { legacyHint } from '../src/tool-hints.mjs';
 import { randomUUID } from 'node:crypto';
 import { buildShotlistDeepLink, validateShotlist } from '../../../packages/cvcap/index.js';
 import { buildArgumentSpine } from '../src/script/argument-spine.mjs';
 import { buildChoreographyScript } from '../src/script/choreography.mjs';
 import { mineRepositoryEvidence } from '../src/script/evidence-mining.mjs';
 import { exportShotlistFromScript } from '../src/script/shotlist-exporter.mjs';
-import { captureWeb } from '../src/web-capture/index.mjs';
-import { compileCodeSteps } from '../src/render/compile-code.mjs';
-import { layoutCanvases } from '../src/render/canvas-layout.mjs';
-import { auditGeometry } from '../src/render/geometry-audit.mjs';
-import { preserveTakeSelections, reviseTake } from '../src/script/revise-take.mjs';
-import { composeTimeline, renderMaster } from '../src/render/master-renderer.mjs';
-import { generateReviewPlayer } from '../src/review-player/index.mjs';
 import { SPEECH_FORMATS, TTS_PROVIDER_IDS } from '../src/voice/providers/index.mjs';
 import { VOICE_ALIGNERS, voiceAndCaptions } from '../src/voice/index.mjs';
 import { createInspectionTask } from '../src/media/inspection-task.mjs';
-import { createMediaEditSession } from '../src/media/edit-media.mjs';
 
 export const SERVER_INFO = Object.freeze({
   name: 'clickmotion',
@@ -179,13 +172,15 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'inspect_media',
-    description: 'Inspect local MP4/video files offline via streaming low-res change detection and on-demand frame extraction. Returns native MCP image blocks when vision & allowImages are authorized.',
+    description: 'Inspect local video offline. Use timing for retained click times and camera gaps in an authorized MP4 companion. Overview detects changes. Detail returns frames only with image access.',
     inputSchema: {
       type: 'object',
       required: ['action'],
       properties: {
         workspaceDir: { type: 'string' },
-        action: { type: 'string', enum: ['capabilities', 'overview', 'detail'] },
+        action: { type: 'string', enum: ['capabilities', 'overview', 'detail', 'timing'] },
+        clickNumber: { type: 'integer', minimum:1, description:'One-based retained click, timing only.' },
+        offset: { type: 'integer', minimum:0, description:'Use nextOffset from the preceding timing page.' },
         assetPath: { type: 'string' },
         timeMs: { type: 'number' },
         taskId: { type: 'string' },
@@ -270,6 +265,11 @@ function mcpResult(payload, imagePaths = []) {
 }
 
 export async function handleToolCall(name, args = {}, context = {}) {
+  if (!TOOLS.some(tool => tool.name === name)) {
+    const err = new Error(legacyHint(name) || `Unknown ClickMotion MCP tool: ${name}`);
+    err.code = -32601;
+    throw err;
+  }
   const wsDir = path.resolve(args.workspaceDir || path.join(process.cwd(), '.clickmotion-workspace'));
   if (name !== 'inspect_media') fs.mkdirSync(wsDir, { recursive: true });
 
@@ -354,6 +354,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
     }
 
     case 'capture_web': {
+      const { captureWeb } = await import('../src/web-capture/index.mjs');
       const outDir = path.resolve(args.outputDir || path.join(wsDir, 'web-captures'));
       const res = await captureWeb({
         url: args.url,
@@ -419,6 +420,11 @@ export async function handleToolCall(name, args = {}, context = {}) {
     }
 
     case 'compose_scenes': {
+      const { compileCodeSteps } = await import('../src/render/compile-code.mjs');
+      const { layoutCanvases } = await import('../src/render/canvas-layout.mjs');
+      const { auditGeometry } = await import('../src/render/geometry-audit.mjs');
+      const { preserveTakeSelections, reviseTake } = await import('../src/script/revise-take.mjs');
+      const { composeTimeline } = await import('../src/render/master-renderer.mjs');
       if (args.action && args.action !== 'compose') {
         return mcpResult(await reviseTake(wsDir, args));
       }
@@ -478,6 +484,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
     }
 
     case 'render_master': {
+      const { renderMaster } = await import('../src/render/master-renderer.mjs');
       const timeline = readJsonIfPath(args.timeline, args.timelinePath, path.join(wsDir, 'timeline.json'));
       if (!timeline) throw new Error('render_master could not locate timeline.json.');
       const res = await renderMaster({
@@ -512,10 +519,12 @@ export async function handleToolCall(name, args = {}, context = {}) {
           if (f.framePath) imagePaths.push(f.framePath);
         }
       }
+      if (args.action === 'timing') return { content:[{type:'text',text:JSON.stringify(res)}], structuredContent:res };
       return mcpResult(res, imagePaths);
     }
 
     case 'edit_media': {
+      const { createMediaEditSession } = await import('../src/media/edit-media.mjs');
       const assetPath = path.resolve(args.assetPath);
       const session = await createMediaEditSession({ assetPath, workspaceDir: wsDir });
       const action = args.action || (args.clips && args.outputPath ? 'cut' : 'state');
@@ -563,11 +572,7 @@ export async function handleToolCall(name, args = {}, context = {}) {
       throw new Error(`Unsupported edit_media action: ${action}`);
     }
 
-    default: {
-      const err = new Error(`Unknown ClickMotion MCP tool: ${name}`);
-      err.code = -32601;
-      throw err;
-    }
+    default: throw new Error('Missing implementation for ' + name);
   }
 }
 

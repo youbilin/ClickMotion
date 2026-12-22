@@ -1,5 +1,7 @@
 # ClickMotion
 
+The local [CVCap 2 experiment](packages/cvcap/docs/CVCAP_2_EXPERIMENT.md) reads v1 and v2 manifests. Use `node apps/motion-engine/src/cli.mjs inspect-cvcap --file example.cvcap` to validate the package, decode its first and last frame and print the track inventory. Web captures use v2. Inspecting a package does not add its audio to the master soundtrack.
+
 ClickMotion runs as an ES module CLI and an MCP server. It can compose and render without a desktop recorder. The standalone [CVCap SDK](https://github.com/youbilin/CVCap) pinned at packages/cvcap owns the shared format, browser worker and Rust codecs.
 
 Use Node 20.19+ and Rust with the wasm32-unknown-unknown target. Put FFmpeg and FFprobe on PATH. Install a compatible Chromium browser for rendering.

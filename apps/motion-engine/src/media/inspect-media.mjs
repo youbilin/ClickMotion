@@ -273,6 +273,8 @@ export async function inspectMedia({
   authScope = { allowed: false, allowImages: false, revoked: false },
   budget = { maxImageCalls: 4, usedImageCalls: 0 },
   timeMs = 0,
+  offset = 0,
+  clickNumber,
   outDir = null,
   ffmpegBin = 'ffmpeg',
   ffprobeBin = 'ffprobe',
@@ -281,7 +283,7 @@ export async function inspectMedia({
     return {
       ok: true,
       processingLocation: 'local',
-      actions: ['capabilities', 'overview', 'detail'],
+      actions: ['capabilities', 'overview', 'detail', 'timing'],
       clientVision: Boolean(clientCapabilities?.vision),
       authorized: Boolean(authScope?.allowed && !authScope?.revoked),
       allowImages: Boolean(authScope?.allowed && !authScope?.revoked && authScope?.allowImages),
@@ -298,6 +300,10 @@ export async function inspectMedia({
     };
   }
 
+  if (action === 'timing') {
+    const { inspectTiming } = await import('./delivery-timing.mjs');
+    return inspectTiming(assetPath, authScope, offset, clickNumber, sha256File);
+  }
   const meta = await probeMedia(assetPath, { ffprobeBin });
   if (authScope.assetDigest && meta.digest !== authScope.assetDigest) {
     return { ok: false, error: 'SOURCE_CHANGED', sentImages: 0 };

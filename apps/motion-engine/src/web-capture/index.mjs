@@ -213,6 +213,8 @@ export async function captureWeb({
       const pixelH = height * deviceScaleFactor;
       const pageTitle = await page.title();
       const writer = new CvcapWriter(cvcapDir, {
+        formatVersion: 2,
+        sourceSize: { width: pixelW, height: pixelH },
         id: shotId,
         shotId,
         source: {

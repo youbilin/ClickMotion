@@ -1,13 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleToolCall, TOOLS } from '../mcp/server.mjs';
-import { detectBrowserInfo } from './render/browser.mjs';
-import { detectMediaBinaries } from './render/media.mjs';
-import { probeHardwareEncoders } from './render/hw-encoder.mjs';
-import { generateReviewPlayer } from './review-player/index.mjs';
-import { inspectMedia } from './media/inspect-media.mjs';
-import { createMediaEditSession } from './media/edit-media.mjs';
+import { legacyHint } from './tool-hints.mjs';
 
 function parseFlags(args) {
   const flags = {};
@@ -31,11 +25,15 @@ async function main() {
   const flags = parseFlags(rest);
 
   if (!cmd || cmd === 'help' || cmd === '--help') {
-    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | edit-media | tools');
+    console.log('ClickMotion CLI (V4)\nCommands: doctor | research | shotlist | capture-web | voice | compose | render | review | inspect-media | inspect-cvcap --file <package> | edit-media | tools [--compact]\nTiming: inspect-media --action timing --file <movie.mp4> [--click 3 | --offset 6]\nReview: review --timing --video <movie.mp4> [--out <review.html>]');
     return;
   }
 
   if (cmd === 'doctor') {
+    const { TOOLS } = await import('../mcp/server.mjs');
+    const { detectBrowserInfo } = await import('./render/browser.mjs');
+    const { detectMediaBinaries } = await import('./render/media.mjs');
+    const { probeHardwareEncoders } = await import('./render/hw-encoder.mjs');
     const browser = detectBrowserInfo();
     const media = detectMediaBinaries();
     const encoders = probeHardwareEncoders();
@@ -50,19 +48,50 @@ async function main() {
   }
 
   if (cmd === 'tools') {
+    const { TOOLS } = await import('../mcp/server.mjs');
+    if (flags.compact) {
+      console.log(JSON.stringify({ tools: TOOLS.map(t => t.name), inspect: TOOLS.find(t => t.name === 'inspect_media').inputSchema.properties.action.enum }));
+      return;
+    }
     console.log(JSON.stringify(TOOLS.map((t) => ({ name: t.name, description: t.description })), null, 2));
     return;
   }
 
+  if (cmd === 'inspect-cvcap') {
+    const { listMediaTracks, openCvcap, validateCvcap } = await import('../../../packages/cvcap/index.js');
+    if (typeof flags.file !== 'string') throw new Error('Expected --file <package.cvcap>');
+    const check = await validateCvcap(flags.file);
+    if (!check.ok) throw new Error(check.errors.join(', '));
+    const reader = await openCvcap(flags.file);
+    try {
+      const { schema, video, sourceSize } = reader.manifest;
+      const tracks = listMediaTracks(reader.manifest);
+      const samples = [];
+      for (const ms of [0, Math.max(0, video.durationMs - 1)]) {
+        const frame = await reader.getFrameAt(ms);
+        samples.push({ ms, frameIndex: frame.frameIndex, bytes: frame.data.byteLength });
+      }
+      console.log(JSON.stringify({ ok: true, schema, video, sourceSize, tracks, samples }, null, 2));
+    } finally {
+      await reader.close();
+    }
+    return;
+  }
+
   if (cmd === 'inspect-media') {
+    const { inspectMedia } = await import('./media/inspect-media.mjs');
     const assetPath = path.resolve(flags.file || '');
     const action = flags.action || 'overview';
+    if (action === 'timing' && typeof flags.file !== 'string') throw new Error('Expected --file <movie.mp4>');
+    const integerFlag = key => flags[key] === undefined ? undefined :
+      typeof flags[key] === 'string' && /^\d+$/.test(flags[key]) ? Number(flags[key]) : NaN;
     const result = await inspectMedia({
       action,
       assetPath,
       clientCapabilities: { vision: Boolean(flags.vision) },
       authScope: {
         allowed: flags.denied ? false : true,
+        allowTiming: action === 'timing',
         allowImages: Boolean(flags['allow-images']),
         revoked: Boolean(flags.revoked),
       },
@@ -70,14 +99,18 @@ async function main() {
         maxImageCalls: flags['max-images'] ? Number(flags['max-images']) : 4,
         usedImageCalls: 0,
       },
+      offset: integerFlag('offset'),
+      clickNumber: integerFlag('click'),
       timeMs: flags['time-ms'] ? Number(flags['time-ms']) : 0,
       outDir: flags['out-dir'] ? path.resolve(flags['out-dir']) : null,
     });
-    console.log(JSON.stringify(result, null, 2));
+    if (action === 'timing' && !result.ok) process.exitCode = 1;
+    console.log(JSON.stringify(result, null, action === 'timing' ? 0 : 2));
     return;
   }
 
   if (cmd === 'edit-media') {
+    const { createMediaEditSession } = await import('./media/edit-media.mjs');
     const assetPath = path.resolve(flags.file || '');
     const outPath = path.resolve(flags.out || 'output-cut.mp4');
     const clipsRaw = flags.clips
@@ -106,6 +139,23 @@ async function main() {
   }
 
   if (cmd === 'review') {
+    const { generateReviewPlayer } = await import('./review-player/index.mjs');
+    if (flags.timing) {
+      if (typeof flags.video !== 'string') throw new Error('Expected review --timing --video <movie.mp4>');
+      const { loadTiming } = await import('./media/delivery-timing.mjs');
+      const { sha256File } = await import('./media/inspect-media.mjs');
+      const assetPath = path.resolve(flags.video);
+      const pair = await loadTiming(assetPath, {allowed: !flags.denied, allowTiming:true, revoked: !!flags.revoked}, sha256File);
+      if (!pair.ok) throw new Error(pair.error);
+      const outputPath = path.resolve(flags.out || assetPath + '.review.html');
+      if (path.dirname(outputPath) !== path.dirname(assetPath) || !/\.html$/i.test(outputPath)) {
+        throw new Error('Save the HTML review alongside the delivered movie.');
+      }
+      const written = generateReviewPlayer({ outputPath, title:flags.title || '成片复核',
+        videoFile:'./'+encodeURIComponent(path.basename(assetPath)), timing:pair.data, videoDigest:pair.digest });
+      console.log(written);
+      return;
+    }
     const timelinePath = path.resolve(flags.timeline || 'timeline.json');
     const timeline = JSON.parse(fs.readFileSync(timelinePath, 'utf8'));
     const outPath = path.resolve(flags.out || path.join(path.dirname(timelinePath), 'review.html'));
@@ -129,11 +179,12 @@ async function main() {
     compose: 'compose_scenes',
     render: 'render_master',
   };
-  const toolName = toolMap[cmd];
+  const toolName = Object.hasOwn(toolMap, cmd) && toolMap[cmd];
   if (!toolName) {
-    console.error(`Unknown command: ${cmd}`);
+    console.error(legacyHint(cmd) || `Unknown command: ${cmd}`);
     process.exit(1);
   }
+  const { handleToolCall } = await import('../mcp/server.mjs');
   const res = await handleToolCall(toolName, inputJson);
   console.log(res.content[0].text);
 }

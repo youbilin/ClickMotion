@@ -2,6 +2,8 @@ import { createStudioController } from './studio-controller.mjs';
 
 import {validateSeries, visible} from './components.js';
 
+import {validateSequence,duration,dimensions,pictures,includesFrame,framing,projectPoint} from './sequence.js';
+
 export const frames = 180, fps = 30, width = 1280, height = 720;
 const id = () => crypto.randomUUID();
 export function layer(kind, props = {}) {
@@ -27,6 +29,8 @@ export function validateScene(t) {
   check(t.schema==='clickmotion.project/1' && /^[\da-f-]{36}$/.test(t.id) &&
     Number.isSafeInteger(t.revision) && t.revision>0 && typeof t.name==='string' &&
     t.name.trim() && t.name.length<=80 && color(t.background),'作品');
+  validateSequence(t);
+  const frames=duration(t);
   if(t.clip!=null){
     const c=t.clip;
     check([c.source,c.media].every(k=>typeof k==='string'&&/^[0-9a-f-]{36}\.mp4$/.test(k)) &&
@@ -43,6 +47,8 @@ export function validateScene(t) {
     check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
     check(/^[\da-f-]{36}$/.test(o.id) && pos(o) && color(o.color) &&
       Number.isFinite(o.size) && o.size>=4 && o.size<=720,'位置或尺寸');
+    if(o.span!=null)check(t.sequence && [o.span.at,o.span.count].every(Number.isInteger) &&
+      o.span.at>=0 && o.span.count>=1 && o.span.at+o.span.count<=frames,'图层时间超出成片');
     if(o.entrance!=null)check(Number.isInteger(o.entrance)&&o.entrance>0&&o.entrance<frames,'入场时长');
     if(o.kind==='vector'){
       check(Array.isArray(o.paths) && o.paths.length<=120 && o.paths.every(p=>
@@ -84,20 +90,31 @@ function geometry(d){
   return pathCache.get(d);
 }
 
-export function paint(ctx, scene, frame, image, instanceId) {
-  ctx.fillStyle=scene.background;
-  ctx.fillRect(0,0,width,height);
+export function paint(ctx, scene, frame, image, instanceId, overlay=false) {
+  const [width,height]=dimensions(scene);
+  if(overlay)ctx.clearRect(0,0,width,height);
+  else{
+    ctx.fillStyle=scene.background;
+    ctx.fillRect(0,0,width,height);
+  }
   if(image) {
     const iw=image.videoWidth||image.width, ih=image.videoHeight||image.height;
-    const scale=Math.min(width/iw,height/ih);
-    const w=iw*scale,h=ih*scale;
-    ctx.drawImage(image,(width-w)/2,(height-h)/2,w,h);
+    if(scene.sequence){
+      const c=pictures(scene.sequence).find(c=>includesFrame(c,frame));
+      const {sw,sh,x,y}=framing(iw,ih,width,height,c.crop[scene.sequence.aspect]);
+      ctx.drawImage(image,-x,-y,sw,sh);
+    }else{
+      const scale=Math.min(width/iw,height/ih);
+      const w=iw*scale,h=ih*scale;
+      ctx.drawImage(image,(width-w)/2,(height-h)/2,w,h);
+    }
   }
-  return visible(scene,instanceId).map(o=>{
-    let {x,y}=at(o,frame);
+  return visible(scene,instanceId).filter(o=>!o.span||includesFrame(o.span,frame)).map(o=>{
+    const pos=at(o,frame);
+    let [x,y]=projectPoint(scene,pos.x,pos.y);
     ctx.save();
     if(o.entrance){
-      const t=1-Math.pow(1-Math.min(1,frame/o.entrance),3);
+      const t=1-Math.pow(1-Math.min(1,(frame-(o.span?.at??0))/o.entrance),3);
       y+=42*(1-t);
       ctx.globalAlpha=t;
     }

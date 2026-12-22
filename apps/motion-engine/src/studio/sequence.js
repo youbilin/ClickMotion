@@ -1,0 +1,87 @@
+// Frame intervals are always half-open, on the 30 fps project clock.
+// Picture is magnetic. Sounds and graphics keep their own timeline positions.
+export const limit=900;
+const uuid=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
+const natural=v=>Number.isSafeInteger(v)&&v>=0;
+const requireValue=(ok,msg)=>{if(!ok)throw new Error('剪辑 · '+msg);};
+export const duration=t=>t.sequence?t.sequence.clips.reduce((sum,c)=>sum+c.count,0):180;
+export const dimensions=t=>t.sequence?.aspect==='portrait'?[720,1280]:[1280,720];
+export const includesFrame=(c,f)=>f>=c.at && f<c.at+c.count;
+export const assetFor=(seq,c)=>seq.assets.find(a=>a.id===c.asset);
+export function pictures(seq){
+  let cursor=0;
+  return seq.clips.map(c=>{
+    const at=cursor;
+    cursor+=c.count;
+    return {...c,at};
+  });
+}
+export function sourcesAt(seq,f){
+  return [...pictures(seq),...seq.sounds].filter(c=>includesFrame(c,f)).map(c=>{
+    const asset=assetFor(seq,c),offset=c.from+f-c.at;
+    return {id:c.id,kind:c.crop?'video':'audio',asset,offset,sourceFrame:asset.ref.startFrame+offset};
+  });
+}
+
+export function appendAsset(t,asset,from,count,sound=true){
+  const seq=t.sequence??={aspect:'landscape',assets:[],clips:[],sounds:[]};
+  const at=duration(t);
+  if(!seq.assets.some(a=>a.id===asset.id))seq.assets.push(asset);
+  const c={asset:asset.id,from,count};
+  const id=crypto.randomUUID();
+  seq.clips.push({...c,id,crop:{landscape:[50,50],portrait:[50,50]}});
+  if(sound && asset.ref.audioStream!=='mute')seq.sounds.push({...c,id:crypto.randomUUID(),at,gain:80});
+  seq.focus=id;
+}
+
+export function validateSequence(t){
+  const s=t.sequence;
+  if(s==null)return;
+  requireValue(!t.series && !t.clip && ['landscape','portrait'].includes(s.aspect),'工程类型或画幅不兼容');
+  requireValue(Array.isArray(s.assets)&&s.assets.length<=12&&Array.isArray(s.clips)&&s.clips.length>=1 &&
+    s.clips.length<=12&&Array.isArray(s.sounds)&&s.sounds.length<=16,'最多 12 个素材、12 个镜头和 16 段声音');
+  const ids=new Set(t.shots[0].objects.map(o=>o.id));
+  function unique(id){
+    requireValue(uuid(id)&&!ids.has(id),'标识无效或重复');
+    ids.add(id);
+  }
+  for(const a of s.assets){
+    unique(a.id);
+    const r=a.ref;
+    requireValue(typeof a.name==='string' && a.name.trim() && a.name.length<=80 &&
+      [a.source,a.media].every(v=>typeof v==='string' && /^[0-9a-f-]{36}\.mp4$/.test(v)) &&
+      r?.schema==='clickvideo.media-proxy/1' && r.fps===30 &&
+      [r.assetDigest,r.proxyDigest].every(v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v)) &&
+      natural(r.startFrame) && natural(r.frameCount) && r.frameCount>0 && r.frameCount<=limit &&
+      natural(r.videoStream) && (natural(r.audioStream)||r.audioStream==='mute'),'素材信息无效');
+  }
+  const length=duration(t);
+  requireValue(length<=limit,'本轮最长 30 秒');
+  for(const c of [...s.clips,...s.sounds]){
+    unique(c.id);
+    const a=assetFor(s,c);
+    requireValue(a && natural(c.from) && natural(c.count) && c.count>0 &&
+      c.from+c.count<=a.ref.frameCount,'入点或时长超出素材范围');
+    if(s.clips.includes(c)){
+      for(const aspect of ['landscape','portrait']){
+        const pair=c.crop?.[aspect];
+        requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');
+      }
+    }else{
+      requireValue(!c.crop && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
+        natural(c.gain) && c.gain<=100,'请检查音轨、音量或声音出点，声音须在成片内');
+    }
+  }
+  requireValue(s.focus==null||ids.has(s.focus),'选中对象已不存在');
+}
+
+export function framing(iw,ih,w,h,[cx,cy]){
+  const scale=Math.max(w/iw,h/ih);
+  const sw=2*Math.ceil(iw*scale/2),sh=2*Math.ceil(ih*scale/2);
+  return {sw,sh,x:2*Math.round((sw-w)*cx/200),y:2*Math.round((sh-h)*cy/200)};
+}
+
+export function projectPoint(t,x,y,inverse=false){
+  const [w,h]=dimensions(t);
+  return inverse?[x*1280/w,y*720/h]:[x*w/1280,y*h/720];
+}

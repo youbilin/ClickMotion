@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { launchBrowser } from '../render/browser.mjs';
 import { startStageHost } from '../render/stage-host.mjs';
+import {renderSequence,verifySequence} from './sequence-media.mjs';
 import { verifyClip } from './footage.mjs';
 import { frames, fps, validateScene } from './scene.js';
 
@@ -32,7 +33,9 @@ export async function exportMovie(scene, output, instanceId) {
   const movie=path.join(tmp,'movie.mp4');
   let host, browser;
   try {
-    const {clip}=scene;
+    const {clip,sequence}=scene;
+    const dir=path.dirname(output);
+    const meta=sequence && await verifySequence(dir,sequence);
     const mix=[];
     if(clip){
       const media=await verifyClip(path.dirname(output),clip);
@@ -50,6 +53,11 @@ export async function exportMovie(scene, output, instanceId) {
     browser=await launchExportBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
+    if(sequence){
+      await renderSequence(dir,scene,tmp,movie,page,meta);
+      fs.linkSync(movie,output);
+      return output;
+    }
     for(let f=0;f<frames;f++){
       let picture=null;
       if(clip && f>=clip.atFrame && f<clip.atFrame+clip.nbFrames)

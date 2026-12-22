@@ -1,16 +1,19 @@
 <!doctype html><meta charset="utf-8"><canvas width="1280" height="720"></canvas>
 <script type="module">
+import {dimensions} from './sequence.js';
 import {paint} from './scene.js';
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
 window.renderFrame = async (scene,f,png) => {
+  const [w,h]=dimensions(scene);
+  if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
   let image;
   if(png){
     image=new Image();
     image.src='data:image/png;base64,'+png;
     await image.decode();
   }
-  paint(ctx,scene,f,image);
+  paint(ctx,scene,f,image,undefined,!!scene.sequence);
   return canvas.toDataURL().split(',')[1];
 };
 </script>

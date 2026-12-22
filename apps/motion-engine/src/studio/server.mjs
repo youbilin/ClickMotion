@@ -9,9 +9,10 @@ import { updateJson } from '../project-store.mjs';
 import { openProject } from './scene.js';
 import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
+import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 
-const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js'];
+const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js'];
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -58,14 +59,17 @@ export async function startStudio(dir) {
         if((size+=chunk.length)>8*1024*1024) throw new Error('工程超过 8 MB');
         chunks.push(chunk);
       }
-      const {data,expected,instanceId}=JSON.parse(Buffer.concat(chunks));
+      const {data,expected,instanceId,frame}=JSON.parse(Buffer.concat(chunks));
       if(name==='source' && outputFile.test(data?.source)){
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});
       }
+      if(name==='window')return json(await prepareWindow(root,data));
       if(name==='prepare')return json(await prepareClip(data,file));
       const doc=openProject(data).serialize();
       const t=doc.timeline;
+      if(name==='trace')return json(await traceFrame(root,t,frame));
+      if(t.sequence && name!=='export')await verifySequence(root,t.sequence);
       if(t.clip && name!=='export')await verifyClip(root,t.clip);
       if(name==='verify')return json({ok:true});
       if(name==='save'){

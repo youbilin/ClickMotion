@@ -1,0 +1,135 @@
+import fs from 'node:fs';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {promisify} from 'node:util';
+import {execFile} from 'node:child_process';
+import {diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
+import {probeMedia,sha256File} from '../media/inspect-media.mjs';
+import {locate,streamChoice} from '../media/inventory.mjs';
+import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
+
+const run=args=>promisify(execFile)('ffmpeg',['-nostdin','-n','-v','error',...args],{windowsHide:true});
+const file=(dir,key)=>{
+  if(typeof key!=='string'||!/^[0-9a-f-]{36}\.mp4$/.test(key))throw new Error('素材编号无效');
+  const name=join(dir,key);
+  if(fs.lstatSync(name,{throwIfNoEntry:false})?.isSymbolicLink())throw new Error('不支持链接');
+  return name;
+};
+const hash=name=>fs.existsSync(name)?sha256File(name):null;
+const messages={SOURCE_CHANGED:'原片已更换',SOURCE_MISSING:'原片缺失',PROXY_CHANGED:'预览副本已更换',PROXY_MISSING:'预览副本缺失'};
+function checkWindow(meta,start,count){
+  const video=meta.inventory.streams.find(s=>s.kind==='video');
+  const first=video.startPts!==null && video.timeBase && meta.inventory.originUs!==null?
+    mediaTimeMs(meta.inventory,video.streamIndex,video.startPts):null;
+  if(first===null || !Number.isSafeInteger(start)|| start<0 || first*30>start*1000 ||
+    !Number.isSafeInteger(count)||count<1||count>limit||(start+count)*1000>meta.videoEndMs*30)
+    throw new Error('请在原片有效画面内选择不超过 30 秒的窗口');
+}
+
+// Normalize once on the container grid. In particular, do not reset audio
+// and video PTS independently before resolving a late stream or a VFR cut.
+const videoCut=(start,count)=>`fps=fps=30:start_time=0:round=up,trim=start_frame=${start}:end_frame=${start+count},setpts=PTS-STARTPTS`;
+const audioCut=(start,count)=>'aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,'+
+  `atrim=start_sample=${start*1600}:end_sample=${(start+count)*1600},asetpts=PTS-STARTPTS`;
+const encode=['-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart'];
+export async function prepareWindow(dir,{source,assetDigest,name,startFrame,frameCount,audioStream}){
+  const original=file(dir,source);
+  const meta=await probeMedia(original);
+  if(meta.digest!==assetDigest)throw new Error('原片已更换');
+  if(audioStream===undefined)throw new Error('请选择声音或静音');
+  const {videoStream}=streamChoice(meta,audioStream);
+  checkWindow(meta,startFrame,frameCount);
+  const media=randomUUID()+'.mp4',target=file(dir,media);
+  try{
+    const audio=audioStream==='mute'?[]:['-map','0:'+audioStream,'-af',audioCut(startFrame,frameCount),'-c:a','aac'];
+    await run(['-i',original,'-map','0:'+videoStream,'-vf',videoCut(startFrame,frameCount)+
+      ",scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+      ...audio,...encode,'-preset','veryfast','-crf','18','-g','15',target]);
+    const proxy=await probeMedia(target);
+    if(proxy.nbFrames!==frameCount || proxy.hasAudio!==(audioStream!=='mute') || await hash(original)!==assetDigest)
+      throw new Error('预览帧数、音轨或原片版本不一致');
+    const ref=validateMediaProxy({schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:proxy.digest,
+      videoStream,audioStream,startFrame,frameCount,fps:30},meta.inventory);
+    return {id:randomUUID(),source,media,name:String(name||'素材').trim().slice(0,80),ref};
+  }catch(e){fs.rmSync(target,{force:true});throw e;}
+}
+
+export async function verifySequence(dir,seq){
+  const hashes=new Map(),metadata=new Map();
+  for(const a of seq.assets){
+    const original=file(dir,a.source),proxy=file(dir,a.media);
+    if(!metadata.has(original))metadata.set(original,fs.existsSync(original)?await probeMedia(original).catch(()=>null):null);
+    const meta=metadata.get(original);
+    if(!hashes.has(proxy))hashes.set(proxy,await hash(proxy));
+    const issues=diagnoseMediaProxy(a.ref,{assetDigest:meta?.digest??await hash(original),proxyDigest:hashes.get(proxy)});
+    if(issues.length)throw new Error(a.name+' · '+issues.map(code=>messages[code]).join('，'));
+    if(!meta)throw new Error(a.name+' · 原片无法读取');
+    validateMediaProxy(a.ref,meta.inventory);
+    streamChoice(meta,a.ref.audioStream);
+    checkWindow(meta,a.ref.startFrame,a.ref.frameCount);
+  }
+  return a=>metadata.get(file(dir,a.source));
+}
+
+export async function traceFrame(dir,t,frame){
+  if(!t.sequence || !Number.isInteger(frame)||frame<0||frame>=duration(t))throw new Error('成片帧号无效');
+  const meta=await verifySequence(dir,t.sequence);
+  return sourcesAt(t.sequence,frame).map(({asset,offset,id,kind})=>{
+    const {ref,name}=asset;
+    const {start,timeScale}=proxySourceRange(ref,offset);
+    const sourceMs=start/timeScale;
+    const base={id,kind,name,sourceMs,version:ref.assetDigest.slice(0,12)};
+    if(kind==='audio')return {...base,stream:ref.audioStream,gain:t.sequence.sounds.find(s=>s.id===id).gain};
+    const hit=locate(meta(asset),start,'ffprobe',timeScale);
+    if(!hit)throw new Error('此处没有可确认的原画');
+    return {...base,stream:ref.videoStream,pts:hit.pts,startMs:hit.startMs,endMs:hit.endMs};
+  });
+}
+
+// Encode from originals. Only the transparent vector/text pass crosses
+// Chromium. Repeated static overlays share a single PNG on disk.
+export async function renderSequence(dir,t,tmp,movie,page,meta){
+  const seq=t.sequence,[w,h]=dimensions(t);
+  const cache=new Map();
+  for(let f=0;f<duration(t);f++){
+    const key=t.shots[0].objects.filter(o=>!o.span||includesFrame(o.span,f))
+      .map(o=>o.id+(o.keys.length||f-(o.span?.at??0)<o.entrance?'/'+f:'')).join(',');
+    const png=join(tmp,f+'.png');
+    if(cache.has(key)){fs.linkSync(cache.get(key),png);continue;}
+    const data=await page.evaluate(([s,i])=>window.renderFrame(s,i),[t,f]);
+    fs.writeFileSync(png,Buffer.from(data,'base64'));
+    cache.set(key,png);
+  }
+  const args=[],filters=[],visual=[],sound=[];
+  // Separate input branches keep repeated ranges independent.
+  let i=0;
+  for(const c of seq.clips){
+    const a=assetFor(seq,c),m=meta(a),r=a.ref;
+    const {sw,sh,x,y}=framing(m.width,m.height,w,h,c.crop[seq.aspect]);
+    // Strip the input matrix once and rotate pixels explicitly. Some muxers
+    // otherwise copy the first input's rotation onto the composed canvas.
+    const rotation=m.inventory.streams.find(s=>s.kind==='video').rotationDeg;
+    const turn=['','transpose=cclock,','hflip,vflip,','transpose=clock,'][rotation/90];
+    args.push(...(rotation?['-display_rotation:'+r.videoStream,'0']:[]),'-i',m.filePath);
+    filters.push(`[${i}:${r.videoStream}]${turn}${videoCut(r.startFrame+c.from,c.count)},`+
+      `scale=${sw}:${sh},crop=${w}:${h}:${x}:${y},setsar=1,format=yuv420p[v${i}]`);
+    visual.push(`[v${i++}]`);
+  }
+  for(const c of seq.sounds.filter(c=>c.gain)){
+    const a=assetFor(seq,c),r=a.ref;
+    args.push('-i',meta(a).filePath);
+    filters.push(`[${i}:${r.audioStream}]`+audioCut(r.startFrame+c.from,c.count)+
+      `,volume=${c.gain/100},adelay=${c.at*1600}S:all=1[a${i}]`);
+    sound.push(`[a${i++}]`);
+  }
+  filters.push(visual.join('')+`concat=n=${visual.length}:v=1:a=0[base]`,
+    `[base][${i}:v]overlay=shortest=1[out]`);
+  if(sound.length)filters.push(sound.join('')+`amix=inputs=${sound.length}:normalize=0,apad,atrim=end_sample=${duration(t)*1600}[mix]`);
+  await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),'-filter_complex',filters.join(';'),
+    '-map','[out]',...(sound.length?['-map','[mix]','-c:a','aac','-b:a','192k']:[]),
+    ...encode,'-crf','16','-preset','veryfast',movie]);
+  const check=await probeMedia(movie);
+  if(check.nbFrames!==duration(t)||check.width!==w||check.height!==h||check.hasAudio!==!!sound.length)
+    throw new Error('导出画面帧数、画幅或音轨不符 · '+[check.nbFrames,check.width,check.height,check.hasAudio].join(' / '));
+  await verifySequence(dir,seq);
+}

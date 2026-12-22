@@ -37,15 +37,16 @@ export function inventory(info,assetDigest,durationMs){
 
 // Seek to the preceding keyframe, inspect a bounded packet window and sort by
 // presentation time. No decoding. A partial window cannot imply a frame number.
-export function locate(meta,timeMs,bin='ffprobe'){
+export function locate(meta,timeMs,bin='ffprobe',timeScale=1){
   if(!Number.isSafeInteger(timeMs)||timeMs<0)throw new Error('INVALID_TIME');
+  const ms=timeMs/timeScale;
   const index=meta.inventory;
   const video=index.streams.find(s=>s.kind==='video');
   const {streamIndex,startPts,durationPts}=video;
   if(!startPts||!durationPts||!video.timeBase||index.originUs===null)throw new Error('UNKNOWN_CLOCK');
   const last=String(BigInt(startPts)+BigInt(durationPts));
-  if(timeMs>=mediaTimeMs(index,streamIndex,last)||timeMs<mediaTimeMs(index,streamIndex,startPts))return null;
-  const sec=(Number(index.originUs)/1e6+timeMs/1000);
+  if(ms>=mediaTimeMs(index,streamIndex,last)||ms<mediaTimeMs(index,streamIndex,startPts))return null;
+  const sec=(Number(index.originUs)/1e6+ms/1000);
   const raw=execFileSync(bin,['-v','error','-select_streams',String(streamIndex),
     '-read_intervals',Math.max(0,sec-1)+'%'+(sec+2),'-show_packets','-show_entries','packet=pts','-of','csv=p=0',meta.filePath],
     {encoding:'utf8',windowsHide:true});
@@ -53,7 +54,7 @@ export function locate(meta,timeMs,bin='ffprobe'){
     .sort((a,b)=>Number(BigInt(a)-BigInt(b)));
   if(!pts.length)throw new Error('NO_PRESENTATION_TIMESTAMPS');
   const end=sec+2>=Number(index.originUs)/1e6+mediaTimeMs(index,streamIndex,last)/1000?last:pts.pop();
-  const match=locateMediaFrame(index,streamIndex,pts,timeMs,end);
+  const match=locateMediaFrame(index,streamIndex,pts,timeMs,end,timeScale);
   if(!match)return null;
   const {offset,...frame}=match;
   return {...frame,streamIndex,...(pts[0]===startPts&&{frameIndex:offset})};

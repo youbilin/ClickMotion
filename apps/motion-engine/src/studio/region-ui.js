@@ -1,5 +1,6 @@
 import {dimensions,assetFor,framing,includesFrame} from './sequence.js';
 import {grid,kinds,regionAt,fitCrop,pinned} from './regions.js';
+import {makeTracker} from './region-tracker.js';
 import {asFormat} from './layout.js';
 
 const $=id=>document.getElementById(id);
@@ -16,6 +17,7 @@ const rounded=({x,y,w,h})=>{
 export function setupRegions({get,modify,seek,stop,button}){
   const lab=$('regionLab'),canvas=$('regionCanvas'),ctx=canvas.getContext('2d');
   const time=$('regionTime'),kind=$('regionKind'),help=$('regionHelp');
+  let job,revert;
   let scene,clip,video,size,regions,index,drag,mode;
   const cursor=()=>clip.from+Number(time.value);
   const current=()=>regions[index];
@@ -73,14 +75,16 @@ export function setupRegions({get,modify,seek,stop,button}){
     const box=drag?.box??track();
     if(box)mark(box,index);
   }
+  const editable=()=>{revert=null;$('regionRevert').hidden=true;};
   function show(){
-    if(!lab.open)return;
+    if(!lab.open||job)return;
     const r=current(),box=track(),frame=cursor(),active=r?.keys.some(k=>k.frame===frame);
     $('regionFrame').textContent='第 '+(clip.at+frame-clip.from)+' 帧';
     $('regionPrev').disabled=frame===clip.from;
     $('regionNext').disabled=frame===clip.from+clip.count-1;
     $('regionAdd').disabled=!r||regions.length>=8;
     $('regionSettings').hidden=!r;
+    $('regionRevert').hidden=!revert||revert.index!==index;
     $('regionPlan').disabled=$('regionSave').disabled=!size;
     $('regionList').replaceChildren(...regions.map((v,i)=>{
       const b=button(kinds[v.kind]+' '+(i+1),()=>{index=i;show();});
@@ -107,6 +111,8 @@ export function setupRegions({get,modify,seek,stop,button}){
         input(field).disabled=!box;
         input(field).value=box?Math.round(box[field])/100:'';
       }
+      $('regionTrack').disabled=!active||!ready()||r.keys.length>=32||frame>=lastFrame(r,frame);
+      $('regionTrack').textContent=active?'从此帧跟踪':'选中关键帧后可跟踪';
       $('regionKey').disabled=!box||active&&r.keys.length===1;
       $('regionKey').textContent=active?'删除关键帧':'插入关键帧';
       const first=Math.max(clip.from,r.from),last=Math.min(clip.from+clip.count,r.from+r.count)-1;
@@ -124,6 +130,7 @@ export function setupRegions({get,modify,seek,stop,button}){
     show();
   }
   function put(box){
+    editable();
     const frame=cursor(),key={frame,...rounded(box)};
     if(!current()){
       regions.push({kind:kind.value,from:clip.from,count:clip.count,keys:[key]});
@@ -135,6 +142,7 @@ export function setupRegions({get,modify,seek,stop,button}){
     show();
   }
   function range(from,end){
+    editable();
     const r=current(),keys=r.keys.filter(k=>k.frame>=from&&k.frame<end);
     for(const frame of new Set([from,end-1])){
       const p=regionAt(r,frame);
@@ -152,12 +160,13 @@ export function setupRegions({get,modify,seek,stop,button}){
   $('regionEnd').onclick=()=>range(current().from,cursor()+1);
   $('regionAll').onclick=()=>range(clip.from,clip.from+clip.count);
   $('regionKey').onclick=()=>{
+    editable();
     const r=current(),keys=r.keys.filter(k=>k.frame!==cursor());
     if(r.keys.length===keys.length)return put(track());
     if(keys.length)r.keys=keys;
     show();
   };
-  $('regionDelete').onclick=()=>{regions.splice(index,1);index=Math.max(0,Math.min(index,regions.length-1));show();};
+  $('regionDelete').onclick=()=>{editable();regions.splice(index,1);index=Math.max(0,Math.min(index,regions.length-1));show();};
   $('regionAdd').onclick=()=>{index=regions.length;kind.value='subject';show();};
   kind.onchange=()=>{if(current()){current().kind=kind.value;show();}};
   for(const field of fields)input(field).onchange=()=>{
@@ -170,7 +179,7 @@ export function setupRegions({get,modify,seek,stop,button}){
     return [clamp((e.clientX-b.left)/b.width,0,1)*grid,clamp((e.clientY-b.top)/b.height,0,1)*grid];
   }
   canvas.onpointerdown=e=>{
-    if(!ready()||e.button||drag||current()&&!track())return;
+    if(job||!ready()||e.button||drag||current()&&!track())return;
     const [x,y]=point(e),p=track();
     const move=p&&x>=p.x&&x<=p.x+p.w&&y>=p.y&&y<=p.y+p.h;
     drag={x,y,p,move};
@@ -199,6 +208,67 @@ export function setupRegions({get,modify,seek,stop,button}){
   time.oninput=()=>scrub(+time.value);
   $('regionPrev').onclick=()=>scrub(+time.value-1);
   $('regionNext').onclick=()=>scrub(+time.value+1);
+  // Forward only, up to 5 seconds, 6 samples/s. Never overwrite a later
+  // hand key. Results stay in this draft and can be discarded as a batch.
+  const lastFrame=(r,start)=>Math.min(start+150,clip.from+clip.count-1,r.from+r.count-1,
+    (r.keys.find(k=>k.frame>start)?.frame??Infinity)-1);
+  function finish(message,discard=false){
+    const batch=job;
+    clearTimeout(batch.timer);
+    job=null;
+    for(const control of batch.controls)control.disabled=false;
+    if(!discard&&batch.keys.length){
+      revert={index,keys:current().keys,frame:batch.start};
+      current().keys=[...current().keys,...batch.keys].sort((a,b)=>a.frame-b.frame);
+    }
+    show();
+    if(discard&&lab.open)scrub(batch.start-clip.from);
+    else help.textContent='新增 '+batch.keys.length+' 帧。'+message;
+  }
+  function advance(){
+    const batch=job;
+    const frame=Math.min(batch.end,cursor()+5);
+    time.value=frame-clip.from;
+    help.textContent='正在跟踪第 '+(clip.at+frame-clip.from)+' 帧…';
+    batch.timer=setTimeout(()=>{if(batch===job)finish('预览超时，请手动校正。');},4000);
+    video.currentTime=(frame+.2)/30;
+  }
+  function decoded(){
+    if(!job)return show();
+    clearTimeout(job.timer);
+    if(!ready())return finish('无法读取当前帧。');
+    try{job.keys.push(job.next(job.read(),cursor()));}
+    catch(e){finish(e.message);return;}
+    if(cursor()>=job.end||current().keys.length+job.keys.length>=32)return finish('请复核轨迹后再保存。');
+    advance();
+  }
+  $('regionTrack').onclick=()=>{
+    if(job)return finish('',true);
+    if(!ready()||!track())return;
+    const tile=document.createElement('canvas');
+    const scale=Math.min(1,320/Math.max(video.videoWidth,video.videoHeight));
+    tile.width=Math.max(1,Math.round(video.videoWidth*scale));
+    tile.height=Math.max(1,Math.round(video.videoHeight*scale));
+    const ctx=tile.getContext('2d');
+    const read=()=>{
+      ctx.drawImage(video,0,0,tile.width,tile.height);
+      return ctx.getImageData(0,0,tile.width,tile.height);
+    };
+    try{
+      const next=makeTracker(read(),track());
+      const controls=[...lab.querySelectorAll('button:enabled,input:enabled,select:enabled')]
+        .filter(e=>!['regionTrack','regionCancel'].includes(e.id));
+      job={read,next,controls,keys:[],start:cursor(),end:lastFrame(current(),cursor())};
+      for(const control of controls)control.disabled=true;
+      $('regionTrack').textContent='停止并丢弃本次跟踪';
+      advance();
+    }catch(e){if(job)finish(e.message,true);else help.textContent=e.message;}
+  };
+  $('regionRevert').onclick=()=>{
+    current().keys=revert.keys;
+    const frame=revert.frame;
+    editable();scrub(frame-clip.from);
+  };
   $('regionCancel').onclick=()=>lab.close();
   function save(plan){
     if(get().scene.revision!==scene.revision||get().scene.id!==scene.id){
@@ -219,6 +289,8 @@ export function setupRegions({get,modify,seek,stop,button}){
   $('regionPlan').onclick=()=>save(true);
   lab.onclose=()=>{
     if(lab.open)return;
+    if(job)finish('',true);
+    editable();
     video.onloadedmetadata=video.onseeked=video.onerror=null;
     video.removeAttribute('src');video.load();
     video=scene=clip=regions=drag=size=null;
@@ -243,8 +315,11 @@ export function setupRegions({get,modify,seek,stop,button}){
       canvas.style.width='min(100cqw,'+100*canvas.width/canvas.height+'cqh)';
       scrub(+time.value);
     };
-    video.onseeked=show;
-    video.onerror=()=>{help.textContent='无法解码预览，请检查素材。';};
+    video.onseeked=decoded;
+    video.onerror=()=>{
+      if(job)finish('预览中断。',true);
+      size=null;show();help.textContent='无法解码预览，请检查素材。';
+    };
     video.src=a.media;
   };
 }

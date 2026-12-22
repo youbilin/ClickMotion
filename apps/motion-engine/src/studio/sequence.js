@@ -1,4 +1,5 @@
-import {validSize,validateRegions,pinned} from './regions.js';
+import {validSize,validateRegions,pinned,dimensions} from './regions.js';
+export {framing,dimensions,aspectOf} from './regions.js';
 
 // Frame intervals are always half-open, on the 30 fps project clock.
 // Picture is magnetic. Sounds and graphics keep their own timeline positions.
@@ -15,8 +16,6 @@ export function at(o,f) {
   return {x:a.x+(z.x-a.x)*u,y:a.y+(z.y-a.y)*u};
 }
 
-export const aspectOf=t=>t.sequence?.aspect??t.aspect??'landscape';
-export const dimensions=t=>aspectOf(t)==='portrait'?[720,1280]:[1280,720];
 export const includesFrame=(c,f)=>f>=c.at && f<c.at+c.count;
 export const assetFor=(seq,c)=>seq.assets.find(a=>a.id===c.asset);
 export function pictures(seq){
@@ -133,12 +132,6 @@ export function validateSequence(t){
     }
   }
   requireValue(s.focus==null||ids.has(s.focus),'选中对象已不存在');
-}
-
-export function framing(iw,ih,w,h,[cx,cy]){
-  const scale=Math.max(w/iw,h/ih);
-  const sw=2*Math.ceil(iw*scale/2),sh=2*Math.ceil(ih*scale/2);
-  return {sw,sh,x:2*Math.round((sw-w)*cx/200),y:2*Math.round((sh-h)*cy/200)};
 }
 
 export function projectPoint(t,x,y,inverse=false){

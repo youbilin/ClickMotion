@@ -37,6 +37,8 @@ test('Mark and move a subject on the full source in Edge. Cancel, preview, adopt
   assert.equal((await save()).protect,undefined);
   await open();await p.selectOption('#regionKind','face');
   await drag(.76,.36,.9,.58);
+  await click('regionTrack');
+  assert.match(await p.innerText('#regionHelp'),/均匀/);
   await click('regionModes button:last-child');
   await p.locator('#regionTime').press('End');
   await p.waitForFunction(()=>document.querySelector('#regionCanvas').getContext('2d').getImageData(265,80,1,1).data[3]===255);
@@ -71,4 +73,39 @@ test('Mark and move a subject on the full source in Edge. Cancel, preview, adopt
   await click('undo');await p.waitForSelector('#markSubject:text("2 个区域")');
   await click('undo');await p.waitForSelector('#markSubject:text-is("标记主体")');
   assert.equal((await save()).protect,undefined);
+});
+
+test('Track a textured patch in a decoded MP4, reject the draft and retry without overwriting another mark',async t=>{
+  const {ff}=await import('./phone-fixture.mjs');
+  const {project,openProject}=await import('../apps/motion-engine/src/studio/scene.js');
+  const {appendAsset}=await import('../apps/motion-engine/src/studio/sequence.js');
+  const {prepareWindow}=await import('../apps/motion-engine/src/studio/sequence-media.mjs');
+  const {sha256File}=await import('../apps/motion-engine/src/media/inspect-media.mjs');
+  const dir=fs.mkdtempSync(join(os.tmpdir(),'track-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const source=crypto.randomUUID()+'.mp4',file=join(dir,source),scene=project();
+  const bytes=Buffer.alloc(320*180*3*30,32);
+  for(let f=0;f<30;f++)for(let y=0;y<36;y++)for(let x=0;x<48;x++){
+    const v=40+(x*7+Math.floor(y/7)*38)%200;
+    bytes.fill(v,((f*180+y+54)*320+80+x+2*f)*3,((f*180+y+54)*320+81+x+2*f)*3);
+  }
+  ff(['-f','rawvideo','-pixel_format','rgb24','-video_size','320x180','-framerate','30','-i','-','-c:v','libx264','-pix_fmt','yuv420p',file],bytes);
+  const asset=await prepareWindow(dir,{source,assetDigest:await sha256File(file),name:'target',startFrame:0,frameCount:30,audioStream:'mute'});
+  appendAsset(scene,asset,0,30);
+  const mark=frame=>({frame,x:2500+Math.round(2*frame/320*10000),y:3000,w:1500,h:2000});
+  scene.sequence.clips[0].protect={size:asset.size,regions:[{kind:'action',from:0,count:30,keys:[mark(0),mark(26)]}]};
+  const path=join(dir,scene.id+'.motion.json');
+  fs.writeFileSync(path,JSON.stringify(openProject(scene).serialize()));
+  const host=await startStudio(dir);t.after(()=>host.close());
+  const browser=await launchBrowser();t.after(()=>browser.close());
+  const p=await browser.newPage();
+  p.setDefaultTimeout(7000);
+  await p.goto(host.url);
+  for(const id of ['open','files button','markSubject','regionTrack','regionRevert','regionTrack'])await p.click('#'+id);
+  await p.waitForSelector('#regionRevert:visible');
+  assert.equal(await p.locator('#regionDots button').count(),7,await p.innerText('#regionHelp'));
+  await p.click('#regionSave');await p.click('#save');
+  await p.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
+  const keys=JSON.parse(fs.readFileSync(path,'utf8')).timeline.sequence.clips[0].protect.regions[0].keys;
+  assert.deepEqual(keys,[0,5,10,15,20,25,26].map(mark));
 });

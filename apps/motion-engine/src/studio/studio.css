@@ -485,3 +485,8 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
   .regionStage .tools{gap:0}
   .regionStage .tools button{padding:6px 9px}
 }
+#regionTrack,#regionRevert{width:100%;padding:6px 0;margin-top:6px;font-size:12px}
+#regionTrack{background:#253e49;color:#a2ebff}
+#regionRevert{color:#efdb96}
+#regionSettings hr{margin:11px 0}
+.regionSide .tools button{padding-block:7px}

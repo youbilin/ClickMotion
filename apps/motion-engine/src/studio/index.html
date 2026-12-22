@@ -146,6 +146,8 @@
           <label>高<input id="regionH" type="number" min=".01" max="100" step=".01"></label>
         </div>
         <div class="tools"><button id="regionKey">插入关键帧</button><button id="regionDelete">删除区域</button></div>
+        <button id="regionTrack" title="从选中关键帧往后搜索相似图案，最多 5 秒，遇到已有关键帧即停">从此帧跟踪</button>
+        <button id="regionRevert" hidden>撤回跟踪</button>
         <hr>
         <h3>生效范围 <small>成片帧，含首尾</small></h3>
         <div id="regionRange"></div>

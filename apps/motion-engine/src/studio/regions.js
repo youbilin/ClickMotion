@@ -1,4 +1,10 @@
-import {framing,dimensions,aspectOf} from './sequence.js';
+export const aspectOf=t=>t.sequence?.aspect??t.aspect??'landscape';
+export const dimensions=t=>aspectOf(t)==='portrait'?[720,1280]:[1280,720];
+export function framing(iw,ih,w,h,[cx,cy]){
+  const scale=Math.max(w/iw,h/ih);
+  const sw=2*Math.ceil(iw*scale/2),sh=2*Math.ceil(ih*scale/2);
+  return {sw,sh,x:2*Math.round((sw-w)*cx/200),y:2*Math.round((sh-h)*cy/200)};
+}
 
 // Coordinates in 1/100 of a percent of the upright, uncropped picture.
 // Times are in the proxy's frame domain, shared with clip.from.

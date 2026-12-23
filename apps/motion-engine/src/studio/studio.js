@@ -6,6 +6,7 @@ import {asFormat,formats,safeArea,placement,styleOf,arrange,offsetAt} from './la
 import {setupSequence} from './sequence-ui.js';
 import {setupCutReview} from './cut-ui.js';
 import {setupRough} from './rough-ui.js';
+import {setupDialogue} from './dialogue-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
@@ -502,6 +503,12 @@ const reviewAssembly=setupRough({api,button,player,stop,get:()=>scene,commit:(tr
   if(apply)frame=0;
   refresh();
   notice((apply?'已采用粗剪，可撤销':'草稿已保留，时间线没变')+'。请保存作品。');
+}});
+setupDialogue({api,button,stop,get:()=>scene,commit:(transform,apply)=>{
+  studio.change(transform);
+  if(apply)frame=0;
+  refresh();
+  notice((apply?'已采用对白剪辑，可撤销':'已保留两版草稿')+'。请保存作品。');
 }});
 const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,
   get:()=>({studio,scene,id:instanceId,frame,image:picture()}),

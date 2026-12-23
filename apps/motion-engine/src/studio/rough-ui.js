@@ -114,8 +114,9 @@ export function setupRough({api,button,player,stop,get,commit}){
     try{
       const preview=previewEdit(scene,draft);
       const removed=scene.sequence.clips.filter(c=>!preview.sequence.clips.some(p=>p.id===c.id)).length;
-      note.textContent=seconds(duration(scene))+' → '+seconds(frames)+' · '+preview.sequence.sounds.length+
-        ' 段原声'+(removed?' · 移除 '+removed+' 镜':'');
+      const beds=preview.sequence.sounds.filter(a=>a.independent).length;
+      note.textContent=seconds(duration(scene))+' → '+seconds(frames)+' · '+(preview.sequence.sounds.length-beds)+
+        ' 段原声'+(beds?' · '+beds+' 段独立声音':'')+(removed?' · 移除 '+removed+' 镜':'');
       note.classList.remove('problem');
       $('roughApply').disabled=false;
     }catch(e){

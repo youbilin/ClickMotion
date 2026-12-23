@@ -18,6 +18,7 @@
     <div id="library" hidden></div>
     <button id="stock" hidden>＋ 仅导入素材</button>
     <button id="roughOpen" hidden><svg width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M2 3h5v9H2zM10 3h6v9h-6zM2 15h14"/></svg>选段与粗剪</button>
+    <button id="dialogueOpen" hidden><svg width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M2 8v3m3-6v9m4-12v14m4-11v9m3-6v3"/></svg>对白剪辑</button>
     <button id="cities"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5h12v12H2zM5 2h12v12M2 14l4-4 4 4 2-2 2 2"/><circle cx="10" cy="9" r="1"/></svg>十城片头</button>
     <div id="series" hidden><h3>片头版本 <small id="versions"></small></h3><div id="variants"></div></div>
     <hr><h3 id="addLabel">添加图层</h3>
@@ -361,6 +362,51 @@
       <small id="roughNote" role="status"></small>
       <button id="roughKeep" title="只保留候选、标记与顺序，不改时间线">只留草稿</button>
       <button id="roughApply" class="primary">采用粗剪</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="dialogue" aria-labelledby="dtTitle">
+  <div class="bar dtHead">
+    <strong id="dtTitle">对白剪辑</strong><select id="dtAsset" aria-label="原片"></select>
+    <button id="dtImport">导入 SRT / VTT</button><input id="dtFile" type="file" accept=".srt,.vtt" hidden>
+    <button id="dtClear" hidden>移除字幕</button><button id="dtClose">关闭</button>
+  </div>
+  <div id="dtStatus" role="status"></div>
+  <div id="dtBody" hidden>
+    <div class="dtDesk">
+      <div class="dtViewer">
+        <video id="dtVideo" playsinline></video>
+        <div class="bar"><button id="dtPlay">▶ 播放此段</button><button id="dtBefore">听入点</button><button id="dtAfter">听出点</button><output id="dtClock"></output></div>
+        <div class="dtMap"><div id="dtWave"></div><div id="dtRange"></div><input id="dtSeek" type="range" min="0" aria-label="定位原片"></div>
+        <div class="bar dtNumbers">
+          <label>入帧<input id="dtFrom" type="number" min="0"></label>
+          <label>出帧<input id="dtEnd" type="number" min="1" title="不包含该帧"></label>
+          <button id="dtWhole">保留整句</button>
+        </div>
+      </div>
+      <div class="dtTranscript">
+        <div class="bar"><b id="dtCount"></b><small>＋ 加入　勾选允许 AI 查询</small></div>
+        <div id="dtLines"></div>
+      </div>
+    </div>
+    <div class="dtEdit">
+      <div class="bar">
+        <div class="dtTabs"><button id="dtShort">短版 · 10 秒</button><button id="dtLong">长版 · 20 秒</button></div>
+        <b id="dtLength"></b><button id="dtReset">重新建议</button>
+        <button id="dtEarlier" title="此段前移" aria-label="此段前移">←</button><button id="dtLater" title="此段后移" aria-label="此段后移">→</button>
+        <button id="dtAdd" title="从当前原片指针加段">＋ 加段</button><button id="dtRemove">移除</button>
+        <button id="dtListen">▶ 连听</button>
+      </div>
+      <div id="dtPicks"></div>
+      <div class="bar"><small id="dtNote" role="status"></small>
+        <label id="dtBedLabel"><input id="dtBed" type="checkbox">允许裁短独立音轨尾部</label>
+      </div>
+    </div>
+    <div class="bar dtBottom">
+      <small id="dtHint"></small>
+      <button id="dtKeep">留两版草稿</button>
+      <button id="dtCopy" title="直接在本机保存当前版本，副本默认关闭 AI 查询">另存此版</button>
+      <button id="dtApply" class="primary">采用此版</button>
     </div>
   </div>
 </dialog>

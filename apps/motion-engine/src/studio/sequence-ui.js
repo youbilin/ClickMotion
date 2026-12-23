@@ -176,6 +176,10 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         button(pinned(c,k)?'解除取景固定':c.camera?.[k]?'暂停运镜，使用固定取景':'固定当前取景',()=>update(item=>{(item.cropPinned??={})[k]=!pinned(item,k);})),
         el('p','只调整当前画幅的裁切位置。移动镜头时，原声和字幕留在原处。'));
     }else{
+      const independent=button(c.independent?'独立音轨 · 改为匹配画面':'标为独立音轨',()=>update(item=>item.independent=!item.independent));
+      independent.id='independent';
+      independent.title='粗剪时独立音轨固定在成片时间，匹配原声跟随画面。';
+      panel.append(independent);
       panel.append(field('gain','音量 %',c.gain,n=>update(item=>item.gain=n),false,100),
         el('p','横向拖动波形或修改成片起帧，调整声音进场时间。音量设为 0 可静音。'),
         button('移除声音',()=>control(seq=>{
@@ -195,7 +199,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
     $('aspect').hidden=!!t.series;
     for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===aspectOf(t));
-    for(const id of ['library','trace','sourceTime','stock','roughOpen'])$(id).hidden=!s;
+    for(const id of ['library','trace','sourceTime','stock','roughOpen','dialogueOpen'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
     $('timing').hidden=!o||(!s&&o.kind!=='component');
     if(!s&&o?.kind==='component'){
@@ -224,7 +228,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       more.title='再用一次画面与原声';more.disabled=len>=900;
       const sound=button('♫',()=>control(seq=>{
         const at=get().frame,id=crypto.randomUUID();
-        seq.sounds.push({id,at,asset:a.id,from:0,count:Math.min(a.ref.frameCount,len-at),gain:60});
+        seq.sounds.push({id,at,asset:a.id,from:0,count:Math.min(a.ref.frameCount,len-at),gain:60,independent:true});
         seq.focus=id;
       }));
       sound.title='从指针处添加独立原声';sound.disabled=a.ref.audioStream==='mute';
@@ -272,7 +276,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         b.className=video?'picture':'sound';
         b.dataset.id=c.id;b.setAttribute('aria-pressed',c.id===selected);
         b.style.left=c.at/len*100+'%';b.style.width=c.count/len*100+'%';
-        const label=(c.locked?'▣ ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
+        const label=(c.locked?'▣ ':'')+(c.independent?'独立 · ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
         b.dataset.label=label;
         b.title=label+'　'+c.at+'–'+(c.at+c.count-1)+' 帧';
         if(video&&c.protect){

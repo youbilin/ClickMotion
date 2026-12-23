@@ -517,6 +517,60 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 /* R14 · compare source windows above a contiguous, ordered edit. */
 #roughOpen{display:flex;width:100%;align-items:center;justify-content:center;gap:7px;background:#343047;color:#d4ceff;margin-top:6px}
 #roughOpen:hover,#roughPick:hover{background:#46415d}
+#dialogueOpen{display:flex;justify-content:center;align-items:center;width:100%;gap:7px;background:#273e40;color:#ace9df;margin-top:6px}
+#dialogueOpen:hover{background:#315253}
+#dialogue{padding:0;width:min(1090px,96vw);max-width:96vw;max-height:96dvh;--mint:#96e1cf;font-variant-numeric:tabular-nums}
+#dialogue::backdrop{background:#07090ece}
+#dialogue .bar{padding:0 14px;gap:6px}
+#dialogue b{font-size:13px}
+#dialogue button{padding:7px 10px}
+#dialogue :is(input[type=checkbox],input[type=number]){accent-color:var(--mint)}
+#dialogue input[type=checkbox]{width:auto;cursor:pointer}
+#dialogue button[aria-pressed=true]{color:var(--mint);background:#28433f}
+#dialogue .dtHead{height:54px}
+#dtAsset{max-width:35%;min-width:112px;text-overflow:ellipsis;margin-right:auto}
+#dtImport,#dtWhole,#dtListen,#dtPlay{color:var(--mint)}
+#dtStatus{padding:6px 16px;background:#282b32;min-height:28px;font-size:12px;color:#c4c7d4}
+#dialogue .problem{color:#ffc598}
+.dtDesk{height:clamp(298px,calc(96dvh - 308px),553px);display:grid;grid-template-columns:minmax(0,1fr) 34%;grid-template-rows:minmax(0,1fr)}
+.dtViewer{display:grid;grid-template-rows:minmax(0,1fr) 40px 32px 46px;min-width:0;background:#14161a}
+#dtVideo{height:100%;max-height:none;object-fit:contain;background:#0d0f12}
+#dtClock{font:12px Consolas,monospace;color:#c9cdd9;margin-left:auto}
+.dtMap{position:relative;margin:0 20px;background:#23272e;border-radius:4px}
+.dtMap>*{position:absolute;height:100%}
+#dtSeek{appearance:none;background:transparent;inset:0;margin:0;padding:0;cursor:ew-resize;width:100%}
+#dtSeek::-webkit-slider-thumb{appearance:none;background:#fff;width:3px;height:34px;border-radius:2px;box-shadow:0 0 3px black}
+#dtWave{display:flex;align-items:center;gap:1px;width:100%}
+#dtWave span{flex:1;background:#88949e;border-radius:2px}
+#dtRange{border-inline:2px solid var(--mint);background:#6fe0c944}
+.dtNumbers label{font-size:12px;color:#b8becd;white-space:nowrap}
+.dtNumbers input{width:77px;padding-block:5px;background:#282b32;color:white}
+.dtTranscript{border-left:1px solid var(--line);display:grid;grid-template-rows:43px minmax(0,1fr)}
+#dtLines{overflow:auto;scrollbar-width:thin;border-top:1px solid var(--line)}
+#dtLines p{margin:19px;line-height:2}
+#dtLines>div{display:grid;grid-template-columns:minmax(0,1fr) 34px 24px;align-items:center;padding:2px 10px;border-bottom:1px solid #ffffff0e}
+#dtLines>div.active{background:#253936;color:#bcf4e5}
+#dtLines>div.split{background:#44342d;color:#ffc598}
+#dtLines button:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+#dtLines small{display:block;font-size:11px;color:#aab1c1}
+.dtEdit{border-block:1px solid var(--line);padding:9px 0 4px}
+.dtTabs{display:flex;background:#141619;border-radius:8px;padding:3px}
+#dtLength{margin-right:auto;padding-left:6px}
+#dtPicks{display:flex;gap:6px;margin:7px 14px 0;overflow:auto;scrollbar-width:thin;padding-bottom:4px}
+#dtPicks button{background:#30323b;text-align:left;flex:1;min-width:max-content;border:1px solid transparent}
+#dtPicks button[aria-pressed=true]{border-color:#79b6a8}
+#dtPicks small{display:block;margin-top:3px}
+.dtEdit .bar:last-child{min-height:30px}
+#dtBedLabel{font-size:12px;white-space:nowrap}
+.dtBottom{min-height:52px}
+#dtHint{margin-right:auto;line-height:1.5}
+#dtCopy{background:#38394a}
+@media(max-width:940px){
+  #dialogue .bar{padding:0 10px;gap:4px}
+  #dialogue button{padding-inline:7px}
+  .dtDesk{grid-template-columns:minmax(0,1fr) 292px}
+  #dtLength{font-size:12px}
+}
 #rough{width:min(1050px,96vw);padding:0;max-width:96vw;max-height:95dvh;font-variant-numeric:tabular-nums}
 #rough::backdrop{background:#080910b8}
 #rough .bar{padding:0 16px;gap:9px}

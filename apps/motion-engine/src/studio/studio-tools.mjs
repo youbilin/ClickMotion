@@ -4,6 +4,8 @@ import {openProject} from './scene.js';
 import {readObjects,reviewChanges} from './proposals.js';
 import {readParts} from './part-brief.mjs';
 import {readCuts,reviewCut} from './cut-edit.mjs';
+import {readSelects} from './selects.js';
+import {previewAssembly} from './rough-cut.js';
 
 // The MCP host selects one saved project. Tool arguments cannot grant access.
 // No media lookup, new files, persistence, code execution or export here.
@@ -16,6 +18,7 @@ export function studioTool(args,allowed){
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
     if(args.action==='studio-read'){
+      if(args.view==='selects')return {ok:true,...readSelects(studio.getState().timeline,args)};
       if(args.view==='layout')return import('./layout-brief.mjs')
         .then(({readLayout})=>readLayout(studio.getState().timeline,args))
         .catch(()=>({ok:false,error:'LAYOUT_INSPECTION_FAILED'}));
@@ -23,6 +26,7 @@ export function studioTool(args,allowed){
       return {ok:true,...read(studio.getState().timeline,args)};
     }
     if(args.action!=='studio-propose')throw new Error();
+    if(args.proposal?.assembly!==undefined)return previewAssembly(studio.getState().timeline,args.proposal);
     if(args.proposal?.cut)return {ok:true,mediaVerified:false,...reviewCut(studio,args.proposal).report};
     const {diff,conflicts,revision}=reviewChanges(studio,args.proposal);
     return {ok:true,revision,diff,conflicts,applied:false};

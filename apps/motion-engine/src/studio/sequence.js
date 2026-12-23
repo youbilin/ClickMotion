@@ -1,4 +1,5 @@
 import {validSize,validateRegions,pinned,dimensions} from './regions.js';
+import {validateSelects} from './selects.js';
 export {framing,dimensions,aspectOf} from './regions.js';
 
 // Frame intervals are always half-open, on the 30 fps project clock.
@@ -110,6 +111,7 @@ export function validateSequence(t){
       natural(r.startFrame) && natural(r.frameCount) && r.frameCount>0 && r.frameCount<=limit &&
       natural(r.videoStream) && (natural(r.audioStream)||r.audioStream==='mute'),'素材信息无效');
   }
+  validateSelects(s);
   const length=duration(t);
   requireValue(length<=limit,'本轮最长 30 秒');
   for(const o of t.shots[0].objects){

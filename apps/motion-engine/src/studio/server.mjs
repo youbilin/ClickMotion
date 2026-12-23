@@ -12,6 +12,7 @@ import { importMovie,prepareClip,verifyClip } from './footage.mjs';
 import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 import { reviewCut } from './cut-edit.mjs';
+import {scanSelects} from './select-media.mjs';
 
 import {importGlb,verifyModels,glbName} from './model-file.mjs';
 
@@ -21,6 +22,7 @@ const map=fs.readFileSync(new URL('index.html',import.meta.url),'utf8').match(/<
 const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 assets.push('tracking.js','track-marks.js','camera-ui.js','camera.js','regions.js','region-ui.js','region-tracker.js','typography.js','layout.js','layout-check.js','layout-ui.js','motion-author.js','author-ui.js','motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
+assets.push('selects.js','rough-cut.js');
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -83,6 +85,7 @@ export async function startStudio(dir) {
       const doc=studio.serialize();
       const t=doc.timeline;
       verifyModels(root,t);
+      if(name==='selects')return json(await scanSelects(root,t.sequence));
       if(name==='review-cut'||name==='accept-cut'){
         const apply=name==='accept-cut',key=t.id+'.motion.json',target=file(key);
         const prior=fs.existsSync(target)?fs.readFileSync(target,'utf8'):null;

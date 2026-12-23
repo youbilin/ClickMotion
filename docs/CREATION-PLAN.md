@@ -1,6 +1,8 @@
 # ClickMotion · 独立视频创作平台
 
-[项目入口](../README.md) · [局部编辑实测版](LOCAL-PATCHES.md) · [现有媒体工作流](../skills/clickmotion-v3/references/media.md)
+[交互架构手册](architecture.html) · [项目入口](../README.md) · [局部编辑实测版](LOCAL-PATCHES.md) · [现有媒体工作流](../skills/clickmotion-v3/references/media.md)
+
+双击本地 `docs/architecture.html` 即可阅读。在 GitHub 浏览时先下载该文件。手册里的模拟操作不会改变工程。示例使用 R16 LUNA 的剪口和成片时间，画面为示意图。
 
 **第十六轮进展**　[可编辑成片字幕](ROUND-16.md) 随镜头重排，支持按引用改字、横竖版独立位置和 SRT 导出。LUNA 两版共 1200 帧的字幕显隐检查通过。两条授权字幕的查询为 217 字节，改字提案由用户在工作台采用。
 

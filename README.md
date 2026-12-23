@@ -1,5 +1,7 @@
 # ClickMotion
 
+Open the [interactive architecture guide in Chinese](docs/architecture.html) in a browser. Download the HTML file first if reading on GitHub. It works offline, traces a cut through the R16 LUNA sample, and lets you try caption permissions and explore the [next experiments](docs/CREATION-PLAN.md).
+
 ClickMotion is a standalone video creation tool with its own scene composition, animation, editing, audio mixing and rendering pipeline. It runs locally without a recorder or another video creation framework.
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.

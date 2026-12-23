@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>ClickMotion 与 CVCap · 交互架构手册</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ink:#17213a;--muted:#55637b;--line:#dce2ed;--violet:#5645d5;--teal:#087966;--paper:#f6f8fc;--mono:Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.7 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+button,input{font:inherit;accent-color:var(--violet)}
+button,a{touch-action:manipulation}
+button{cursor:pointer;color:inherit;background:none;border:0;padding:0}
+button:disabled{opacity:.5;cursor:default}
+a{color:var(--violet);text-underline-offset:4px}
+:focus-visible{outline:3px solid #345df9;outline-offset:4px}
+[hidden]{display:none!important}
+h1,h2,h3,p,figure,ul,pre{margin:0}
+h1,h2,h3{line-height:1.32;text-wrap:balance}
+h1{font-size:clamp(30px,3.15vw,46px);letter-spacing:-.035em}
+h2{font-size:clamp(26px,2.35vw,34px);letter-spacing:-.03em}
+h3{font-size:20px}
+p{color:var(--muted);text-wrap:pretty}
+small{font-size:13px}
+code,pre,.time{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{overflow-wrap:anywhere}
+svg{display:block}
+.ico{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.container{width:min(1192px,91%);margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header .container,.logo,nav,.utilities,.btn,.intro,.switch,.chapter,.spread,.mini{display:flex;align-items:center}
+header .container,.intro,.chapter,.spread{justify-content:space-between}
+header .container{height:72px}
+.logo{font-size:21px;color:var(--ink);font-weight:750;letter-spacing:-.6px;text-decoration:none;gap:9px}
+.logo small{border-left:1px solid #ccd1de;padding-left:15px;margin-left:6px;font-size:15px;color:var(--muted);font-weight:500;letter-spacing:0}
+nav{gap:clamp(18px,2.8vw,44px);height:100%}
+nav a{position:relative;display:grid;align-items:center;height:100%;font-size:15px;color:var(--muted);text-decoration:none;font-weight:600}
+nav a[aria-current],nav a:hover{color:var(--violet)}
+nav a[aria-current]::after{content:"";position:absolute;inset:auto 0 -1px;height:3px;background:var(--violet);border-radius:4px}
+.utilities{gap:18px;color:var(--muted)}
+.utilities span{font-size:13px;padding:2px 10px;border-radius:6px;background:#eeedff;color:#5141b0;font-weight:600}
+.utilities button{padding:6px;border-radius:6px}
+.utilities button:hover,.btn:hover:not(:disabled){background:#f1f0ff;color:var(--violet)}
+section{scroll-margin-top:80px;padding:55px 0 20px}
+#overview{padding-top:44px}
+.intro,.chapter{align-items:flex-end;margin-bottom:24px;gap:18px}
+.intro p,.chapter p{margin-top:10px}
+.switch{padding:4px;background:#e7ebf4;border-radius:11px;flex:none;gap:2px}
+.switch button{display:flex;align-items:center;gap:7px;justify-content:center;padding:8px 16px;color:#505f77;font-size:14px;font-weight:600;border-radius:8px}
+.switch button[aria-pressed=true]{background:white;color:var(--violet);box-shadow:0 1px 4px #121c4120}
+.switch button:hover{color:var(--violet)}
+.panel{border-radius:20px;border:1px solid var(--line);background:#fff;overflow:hidden;box-shadow:0 6px 22px #25336d04}
+.map{display:grid;grid-template-columns:56% 1fr}
+.blueprint{display:grid;place-items:center;position:relative;background:radial-gradient(#cad1e8 .9px,transparent 1px) 0 0/17px 17px,#f2f5fd;border-right:1px solid var(--line)}
+.blueprint>svg{width:100%;max-height:540px;user-select:none}
+.sheet{cursor:pointer;transition:translate .24s}
+.sheet.active,.sheet:hover{translate:0 -5px}
+.sheet .edge{stroke-width:2;stroke:#fff;fill:none}
+.sheet.active .edge{stroke:var(--accent);stroke-width:3}
+.sheet text{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+.call line,.call path{fill:none;stroke:currentColor;stroke-width:1.4}
+.call{color:#64708c}
+.call text{fill:currentColor;font-size:16px;font-weight:600}
+.active .call,.sheet:hover .call{color:var(--accent)}
+.active .call circle{stroke-width:7;stroke:#ffffffaa;paint-order:stroke}
+.inspector{padding:28px 34px;align-self:center;min-width:0}
+.inspector>.spread{margin-bottom:12px}
+.inspector h2{font-size:21px}
+.inspector small,.hint{font-size:13px;font-weight:400;color:var(--muted)}
+.layer{border-top:1px solid #e5e9f2;--accent:var(--violet)}
+.layer:last-child{--accent:var(--teal)}
+.layer button{display:flex;align-items:center;width:100%;gap:11px;text-align:left;font-weight:600;padding:16px 0;font-size:16px}
+.layer .ico:first-child{color:var(--accent);width:21px;height:21px}
+.layer button:hover,.layer button[aria-expanded=true]{color:var(--accent)}
+.layer button[aria-expanded=true] .turn{transform:rotate(180deg)}
+.turn{margin-left:auto;color:#707c94}
+.layer .detail{padding:0 0 18px 32px}
+.layer p{font-size:15px;line-height:1.74}
+.src{display:flex;flex-wrap:wrap;gap:5px 13px;margin-top:10px}
+.src a{font:14px/1.6 var(--mono);text-decoration:none;color:var(--accent,var(--violet));overflow-wrap:anywhere}
+.src a::after{content:" ↗";font-family:"Segoe UI Symbol",sans-serif;font-size:13px}
+.src a:hover{text-decoration:underline}
+.mapNote{grid-column:1/-1;display:flex;align-items:flex-start;gap:12px;padding:17px 26px;border-top:1px solid var(--line);font-size:14px;background:white}
+.mapNote svg{color:var(--violet);margin-top:3px}
+details summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px}
+summary::-webkit-details-marker{display:none}
+details[open] summary .turn{transform:rotate(180deg)}
+details summary:hover{color:var(--violet)}
+.more{padding:16px 2px 0}
+.more[open]{padding-bottom:10px}
+.more summary{width:fit-content}
+.more summary .turn{width:16px}
+.notes{margin-top:14px;background:white;border:1px solid var(--line);border-radius:12px;padding:5px 22px}
+.notes>div{display:grid;grid-template-columns:175px 1fr;gap:16px;padding:16px 0;font-size:15px}
+.notes>div+div{border-top:1px solid var(--line)}
+.btn{border:1px solid #d4dbea;padding:8px 14px;font-size:14px;line-height:1.45;gap:7px;border-radius:9px;font-weight:600;background:#fff;justify-content:center}
+.btn.primary{background:var(--violet);color:white;border-color:transparent}
+.btn.primary:hover:not(:disabled){background:#4231b9;color:white}
+.btn svg{width:17px;height:17px}
+.mini{flex-wrap:wrap;gap:10px}
+.viewer{display:grid;grid-template-columns:46% 1fr}
+.still{background:#121e39;display:grid;place-items:center;position:relative;overflow:hidden}
+.still svg{width:100%;height:auto;max-height:352px}
+.still small{position:absolute;top:14px;left:16px;color:white;background:#16223ec4;padding:3px 9px;border-radius:5px;letter-spacing:.2px}
+#cue{position:absolute;inset:auto 10px 9%;text-align:center;color:#fff;font-weight:600;font-size:clamp(15px,1.4vw,21px);text-shadow:0 2px 4px #0d162d,0 1px 10px #0d162d}
+.clocks{padding:26px 34px;align-self:center}
+.clocks .spread{margin-bottom:14px}
+.clocks .time{color:var(--violet)}
+.readings{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px;border-block:1px solid var(--line);padding:12px 0}
+.readings span{font-size:13px;color:var(--muted)}
+.readings strong{display:block;font:600 clamp(17px,1.75vw,23px)/1.5 var(--mono);color:var(--ink)}
+#math{font-size:15px}
+#mapping{margin-top:6px;color:var(--teal);font-size:14px}
+.trackbox{padding:20px 32px 22px;background:#fff;border-top:1px solid var(--line)}
+.trackbox>.spread{gap:15px;flex-wrap:wrap}
+.steps{display:flex;align-items:center;gap:10px}
+.steps .btn{padding:7px}
+.steps b{font:600 15px var(--mono)}
+.ruler,.lane{display:flex;justify-content:space-between;gap:4px}
+.ruler{font:13px var(--mono);margin:16px 0 6px;color:var(--muted)}
+.rail{position:relative}
+.lane button{flex:1;min-width:0;background:var(--shade);padding:10px 5px;border-radius:6px;font-size:14px;color:white;font-weight:600}
+.lane button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #fff,0 0 0 2px var(--violet)}
+.lane button:hover{filter:brightness(1.1)}
+#ccLane{display:flex;position:relative;margin-top:7px;height:22px}
+#ccLane button{position:absolute;background:#dcddfd;border:1px solid transparent;font-size:12px;color:#343290;line-height:1;border-radius:4px;height:100%}
+#ccLane button[aria-pressed=true],#ccLane button:hover{background:var(--violet);color:white}
+.bed{background:#d2f2ed;color:#126459;font-size:13px;text-align:center;border-radius:5px;margin-top:5px;line-height:2}
+#needle{position:absolute;top:-5px;bottom:-5px;left:0;width:2px;transform:translateX(-1px);background:#ff6b45;pointer-events:none;box-shadow:0 0 0 1px #fffb}
+#needle::before{content:"";position:absolute;left:-4px;top:-3px;border-radius:2px;width:10px;height:10px;background:#ff6b45;transform:rotate(45deg)}
+#scrub{display:block;width:calc(100% + 16px);margin:12px -8px 8px;cursor:ew-resize;padding:0;height:20px;accent-color:var(--violet)}
+.lab{display:grid;grid-template-columns:44% 1fr}
+.permissions,.packet{min-width:0;padding:28px 32px}
+#choices{display:grid;gap:1px;margin:14px 0}
+#choices label{display:flex;align-items:center;gap:12px;font-size:15px;padding:6px 0;cursor:pointer}
+#choices label:hover{color:var(--violet);background:var(--paper)}
+#choices code{color:var(--muted);font-size:13px}
+input[type=checkbox]{width:17px;height:17px;flex:none;margin:0}
+.packet{background:#18233c;color:white;display:flex;flex-direction:column}
+.packet code{font-size:14px;color:#b8c8ee}
+.packet output{font-weight:600;color:#79e6ce}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6;color:#e0ebff;margin:18px 0}
+#payload{flex:1;margin-bottom:10px}
+.packet p{color:#c3cdec;font-size:14px}
+.packet .btn{background:#243553;color:#fff;border-color:#556586}
+.packet .btn:hover:not(:disabled){background:#334675;color:white}
+.packet .mini{margin-top:12px}
+#review{border-top:1px solid #425271;padding-top:12px;margin-top:12px;line-height:1.7;white-space:pre-line;color:#a5f0de}
+#review.error{color:#ffc7b6}
+.footnote{font-size:14px;margin-top:14px}
+.goals{display:grid;grid-template-columns:42% 1fr}
+.question{padding:28px 32px;background:#eef1fc}
+.question h3{margin-bottom:18px}
+.question label{display:flex;gap:10px;align-items:flex-start;padding:9px 0;font-size:15px;cursor:pointer}
+.question input{margin-top:4px}
+.question small{display:block;margin-top:14px;color:var(--muted)}
+#result{padding:32px;align-self:center}
+#result strong{color:var(--violet);font-size:14px}
+#result h3{font-size:24px;margin:6px 0 12px}
+#result p+p{margin-top:12px;font-size:15px;color:var(--teal)}
+.road{margin-top:22px}
+.road details{padding:15px 0;border-bottom:1px solid var(--line)}
+.road summary{font-size:16px}
+.road summary span{font-size:13px;color:var(--violet);min-width:94px;font-weight:600}
+.road details p{padding:10px 36px 0 104px;font-size:15px}
+footer{border-top:1px solid var(--line);margin-top:50px}
+footer .container{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:14px;padding:26px 0 40px;color:var(--muted)}
+footer a{color:var(--muted)}
+@media(max-width:1040px){
+  .container{width:93%}.map{grid-template-columns:52% 1fr}.inspector,.permissions,.packet,.clocks,.trackbox,.question,#result{padding:22px}
+  .intro{align-items:flex-start;flex-direction:column}.blueprint>svg{min-height:350px}.intro p{font-size:15px}
+  .viewer{grid-template-columns:42% 1fr}.logo small{display:none}
+}
+@media(max-width:800px){
+  header .container{height:auto;flex-wrap:wrap;padding-top:10px}.logo{font-size:19px}.logo small{display:block;font-size:14px}
+  nav{order:3;width:100%;height:45px;justify-content:space-between;gap:8px}nav a{font-size:14px}
+  section{scroll-margin-top:92px;padding-top:36px}#overview{padding-top:26px}
+  .map,.viewer,.lab,.goals{grid-template-columns:1fr}.blueprint{border:0;border-bottom:1px solid var(--line)}
+  .blueprint>svg{max-height:420px;min-height:0}.panel{border-radius:14px}
+  .inspector{padding:18px 22px}.layer button{padding:12px 0}.mapNote{padding:15px 21px}
+  .chapter{align-items:flex-start;flex-direction:column}.notes>div{grid-template-columns:1fr;gap:6px}
+  .road summary span{min-width:82px}.road details p{padding:10px 8px 0}
+  .readings strong{font-size:21px}.packet pre{font-size:13px}
+}
+@media(max-width:530px){
+  .container{width:92%}.logo small{display:none}.utilities{gap:8px}.utilities span{font-size:12px}
+  .intro,.chapter{margin-bottom:17px;gap:12px}.switch{width:100%}.switch button{padding:8px 4px;flex:auto;font-size:13px;gap:4px}
+  .switch .ico{width:16px}.chapter p,.intro p{font-size:15px}
+  .inspector,.permissions,.packet,.clocks,.trackbox,.question,#result{padding:17px}
+  h1{font-size:29px}.inspector h2{font-size:19px}
+  .layer .detail{padding-left:0}.mapNote{padding:14px 17px}.mapNote svg{display:none}
+  .blueprint .call text{font-size:19px}
+  .lane button{font-size:13px}.readings{gap:5px}.readings strong{font-size:16px}.readings span{font-size:12px}
+  .trackbox .btn{font-size:13px}.lab .btn{font-size:13px;padding:8px}.packet code{font-size:12px}.packet output{font-size:14px}
+  .road summary{font-size:15px}.road summary span{min-width:70px}.road summary .turn{width:16px}
+}
+@media(prefers-reduced-motion:reduce){.sheet{transition:none}}
+@media print{
+  @page{margin:13mm}
+  body{font-size:13px;background:white;print-color-adjust:exact}
+  header{position:static}header .container{height:44px;padding:0}
+  nav,.utilities,.switch,.btn,#scrub,footer,.more,.hint,.turn,.steps button,.road summary .ico{display:none}
+  .container{width:100%}section{break-before:page;padding:0}#overview{break-before:auto;padding-top:20px}
+  .map,.lab,.goals,.viewer{display:block}.blueprint>svg{max-height:320px}.inspector,.clocks,.permissions,.packet,.trackbox,.question,#result{padding:12px}
+  .inspector>.spread,.src{display:none}.layer button{padding:6px 0}.layer .detail[hidden]{display:block!important}.layer .detail{padding:0 0 6px}
+  .layer p,.road details p,.footnote,.mapNote,.question label{font-size:13px}.road details{padding:8px 0}
+  #choices{grid-template-columns:1fr 1fr}.question label{padding:2px 0}.road details p{padding:4px 0}
+  pre{font-size:12px}.still svg{max-height:265px}.chapter{margin-bottom:12px}.chapter p{font-size:14px}
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+<defs>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16m10 0V4M3 9h4m10 0h4M3 15h4m10 0h4M7 12h10"/></symbol>
+  <symbol id="new" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 12h10M12 7v10"/></symbol>
+  <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><circle cx="12" cy="11" r="3"/></symbol>
+  <symbol id="stack" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5"/></symbol>
+  <symbol id="drive" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3.5"/><path d="M4 6v12a8 3.5 0 0 0 16 0V6M4 12a8 3.5 0 0 0 16 0"/></symbol>
+  <symbol id="cut" viewBox="0 0 24 24"><path d="M3 4h18M10 3v18M3 9h4v4H3zm10 0h8v4h-8zM3 17h4m6 0h8"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 16V3m-6 6 6-6 6 6M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></symbol>
+  <symbol id="print" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zm11-2h1"/></symbol>
+  <symbol id="swap" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m5 14H4l4 4"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path d="M5 5v14m14-1L9 12l10-6z"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="M19 5v14M5 18l10-6L5 6z"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5m10 0 5-5-5-5M14 4l-4 16"/></symbol>
+  <linearGradient id="sky" x2="0" y2="1">
+    <stop stop-color="#161746"/><stop offset=".39" stop-color="#705caa"/><stop offset=".64" stop-color="#fa9693"/><stop offset=".76" stop-color="#ffc486"/><stop offset="1" stop-color="#694a91"/>
+  </linearGradient>
+  <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#e99a94"/><stop offset=".45" stop-color="#735b9a"/><stop offset="1" stop-color="#202351"/></linearGradient>
+  <linearGradient id="glass" x2=".2" y2="1"><stop stop-color="#ddd5ff"/><stop offset=".5" stop-color="#dad6ff"/><stop offset="1" stop-color="#aaa2ff"/></linearGradient>
+  <linearGradient id="sea" x2="1" y2=".3"><stop stop-color="#248c99"/><stop offset="1" stop-color="#55c9bc"/></linearGradient>
+  <linearGradient id="pearl" x2="1" y2="1"><stop stop-color="#fbfbff"/><stop offset="1" stop-color="#cad4f8"/></linearGradient>
+  <radialGradient id="orb" cx=".33" cy=".24" r=".75"><stop stop-color="white"/><stop offset=".4" stop-color="#aa94ff"/><stop offset="1" stop-color="#5147d6"/></radialGradient>
+  <linearGradient id="pulse" x2="1" y2="0"><stop stop-color="#c2fff1"/><stop offset="1" stop-color="#ecffff"/></linearGradient>
+  <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" fill="none" stroke="#8885ef" stroke-width="1.5"/></pattern>
+  <pattern id="ticks" width="9" height="8" patternUnits="userSpaceOnUse"><path d="M1 0v7" stroke="#868db9" stroke-width="2"/></pattern>
+  <clipPath id="frame"><rect width="400" height="225" rx="14"/></clipPath>
+  <path id="pine" d="M0 0l-3 8h1l-4 7h2l-5 9h7v4h4v-4h7l-5-9h2L2 8h1Z"/>
+  <g id="scenery">
+    <rect width="400" height="225" fill="url(#sky)"/>
+    <g fill="#fff8ef" id="stars"></g>
+    <circle cx="280" cy="93" r="67" fill="#ffdab2" opacity=".1"/>
+    <circle cx="280" cy="93" r="54" fill="#ffdab2" opacity=".15"/>
+    <circle cx="280" cy="93" r="40" fill="#fff2cd"/>
+    <path fill="#aa7396" d="M0 142 37 94 72 127 93 104 140 142 171 133 202 122 218 125 246 103 290 138 346 87 400 106V165H0Z"/>
+    <path fill="#735788" d="M0 116 46 127 94 94 102 100 121 112 130 112 162 136 182 144 228 136 265 115 285 125 312 116 358 110 400 71V164H0Z"/>
+    <path fill="#503f77" d="m0 86 59 28 27 5 27 14 38 9 43 15 29-8 14-1 37-14 15 1 25-20 17 6 14-5 36-28 19-2v80H0Z"/>
+    <rect y="156" width="400" height="69" fill="url(#lake)"/>
+    <path d="M205 157h136m-124 4h90m-60 4h34m-23 5h45m-55 6h38m-18 5h33m-18 7h-22m12 9h19" stroke="#fff0c9" fill="none" opacity=".8" stroke-width="1.5"/>
+    <path d="m0 107 76 33 36 6 32 13 65 12-103 4 74 12-134 14L0 199zm400 8-88 42-35 4 89 7 34-3z" fill="#302d63"/>
+    <g id="trees" fill="#1a1d47"></g>
+    <path d="M0 163 84 187 152 210 220 225H0ZM400 154 358 178 323 195 223 225H400Z" fill="#181c47"/>
+  </g>
+  <g id="motionArt">
+    <rect width="400" height="225" fill="#24214d"/>
+    <circle cx="235" cy="110" r="77" fill="#aca4ff"/><circle cx="251" cy="110" r="54" fill="#24214d"/>
+    <text x="200" y="128" font-family="Segoe UI,sans-serif" font-weight="600" font-size="69" text-anchor="middle" fill="white">Orbit</text>
+  </g>
+  <g id="captureArt">
+    <rect width="400" height="225" fill="#232d52"/><rect x="27" y="20" width="346" height="186" rx="10" fill="#f3f6ff"/>
+    <rect x="44" y="39" width="65" height="144" rx="4" fill="#c5c9eb"/>
+    <path d="M130 58h186m-186 19h130m-130 19h90" stroke="#969bcd" stroke-width="8"/>
+    <rect x="130" y="130" width="110" height="30" rx="7" fill="#5149de"/>
+    <circle cx="205" cy="143" r="24" stroke="#ff9675" fill="none" stroke-width="4"/>
+    <path d="m204 142 2 44 11-13 12 14 8-8-12-13 18-4Z" fill="#1b2449" stroke="white" stroke-width="2"/>
+  </g>
+</defs>
+</svg>
+<header>
+  <div class="container">
+    <a class="logo" href="#overview" aria-label="ClickMotion 架构手册首页">
+      <svg width="34" height="34" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M14 5a11 11 0 1 0 0 22M21 5a11 11 0 1 0 0 22" stroke="#6753ec" stroke-width="4"/><path d="m21 9 10 7-10 7Z" fill="#21284c"/></svg>
+      ClickMotion <small>架构手册</small>
+    </a>
+    <nav aria-label="章节"><a href="#overview" aria-current="location">架构总览</a><a href="#timeline">时间映射</a><a href="#ai">AI 协作</a><a href="#roadmap">开发路线</a></nav>
+    <div class="utilities"><span>R16 测试版</span><button id="printPage" aria-label="打印或保存为 PDF" title="打印或保存为 PDF"><svg class="ico"><use href="#print"/></svg></button></div>
+  </div>
+</header>
+<main class="container">
+  <section id="overview" aria-labelledby="headline">
+    <div class="intro">
+      <div><h1 id="headline">从原始素材到成片</h1><p>CVCap 描述素材里有什么、来自哪一刻。ClickMotion 决定怎么剪、怎么动、怎么交付。</p></div>
+      <div class="switch" role="group" aria-label="切换创作起点">
+        <button data-kind="mp4" aria-pressed="true"><svg class="ico"><use href="#film"/></svg>普通 MP4</button>
+        <button data-kind="blank" aria-pressed="false"><svg class="ico"><use href="#new"/></svg>空白动画</button>
+        <button data-kind="capture" aria-pressed="false"><svg class="ico"><use href="#screen"/></svg>录屏包</button>
+      </div>
+    </div>
+    <noscript>请启用浏览器的 JavaScript 来切换架构图和运行本地示例。页面无需联网。</noscript>
+    <div class="panel map">
+      <figure class="blueprint">
+        <svg viewBox="0 0 630 512" role="img" aria-labelledby="mapTitle mapDesc">
+          <title id="mapTitle">一部作品的四层结构</title>
+          <desc id="mapDesc">自下而上依次为素材、剪辑、图层与输出。可使用旁边的四个按钮展开说明。画面为示意图。</desc>
+          <defs>
+            <filter id="shadow" x="-.3" y="-.5" width="1.6" height="2"><feGaussianBlur stdDeviation="12"/></filter>
+          </defs>
+          <g fill="none" stroke="#a5afcc" stroke-dasharray="4 5">
+            <path d="M178 32v282M490 120v282M355 197v282M43 109v282"/>
+          </g>
+          <g transform="matrix(.78 .22 -.6 .34 178 329)"><rect width="400" height="225" rx="18" fill="#233680" opacity=".2" filter="url(#shadow)"/></g>
+          <g class="sheet" data-level="3" style="--accent:#087966">
+            <g transform="matrix(.78 .22 -.6 .34 178 309)">
+              <rect y="10" x="8" width="400" height="225" rx="14" fill="#1b677c"/>
+              <rect width="400" height="225" rx="14" fill="url(#sea)" class="base"/>
+              <g id="dataArt">
+                <g fill="#d1fff2" opacity=".48"><rect x="19" y="26" width="191" height="17" rx="5"/><rect x="19" y="55" width="117" height="12" rx="4"/></g>
+                <path d="M24 91H374M24 162H374" stroke="#e2fffc" opacity=".45" stroke-width="2"/>
+                <g id="wave" fill="url(#pulse)"></g>
+                <g fill="none" stroke="#e6fff9" stroke-width="2.5"><rect x="24" y="178" width="154" height="21" rx="5"/><rect x="185" y="178" width="91" height="21" rx="5"/><rect x="283" y="178" width="91" height="21" rx="5"/></g>
+              </g>
+              <rect class="edge" width="400" height="225" rx="14"/>
+            </g>
+            <g class="call"><path d="M477 400h15l18-20h16"/><circle cx="477" cy="400" r="4.5" fill="currentColor"/><text x="536" y="386">素材索引</text></g>
+          </g>
+          <g class="sheet" data-level="2" style="--accent:#5243cf">
+            <g transform="matrix(.78 .22 -.6 .34 178 216)">
+              <rect y="10" x="8" width="400" height="225" rx="14" fill="#9babe4"/>
+              <rect width="400" height="225" rx="14" fill="url(#pearl)"/>
+              <rect x="19" y="57" width="362" height="8" fill="url(#ticks)"/>
+              <g id="strips"></g>
+              <path d="M19 172H381" stroke="#b2bde0" stroke-width="2"/>
+              <rect x="19" y="181" width="362" height="20" rx="6" fill="#57c6bc"/>
+              <path d="M133 60v150" stroke="#352879" stroke-width="3"/><path d="M124 51h18l-9 17Z" fill="#352879"/>
+              <rect class="edge" width="400" height="225" rx="14"/>
+            </g>
+            <g class="call"><path d="M477 307h15l18-20h16"/><circle cx="477" cy="307" r="4.5" fill="currentColor"/><text x="536" y="293">时间线</text></g>
+          </g>
+          <g class="sheet" data-level="1" style="--accent:#5243cf">
+            <g transform="matrix(.78 .22 -.6 .34 178 123)">
+              <rect y="10" x="8" width="400" height="225" rx="14" fill="#8583d9"/>
+              <rect width="400" height="225" rx="14" fill="url(#glass)"/>
+              <rect width="400" height="225" rx="14" fill="url(#grid)" opacity=".8"/>
+              <path d="M35 174C128 174 155 44 242 120S324 173 370 116" stroke="#544ac9" fill="none" stroke-width="3.5" stroke-dasharray="8 5"/>
+              <g stroke="#5945d8" stroke-width="2.5" fill="white">
+                <path d="M72 82H190V192H72Z" fill="#ddd8ff" fill-opacity=".7"/>
+                <rect x="66" y="76" width="12" height="12"/><rect x="184" y="76" width="12" height="12"/><rect x="184" y="186" width="12" height="12"/><rect x="66" y="186" width="12" height="12"/>
+                <path d="M101 105h60v15h-22v53h-16v-53h-22Z" stroke="none" fill="#5840c4"/>
+                <circle cx="312" cy="142" r="42" fill="url(#orb)" stroke="white"/>
+              </g>
+              <rect class="edge" width="400" height="225" rx="14"/>
+            </g>
+            <g class="call"><path d="M477 214h15l18-20h16"/><circle cx="477" cy="214" r="4.5" fill="currentColor"/><text x="536" y="200">场景图层</text></g>
+          </g>
+          <g class="sheet" data-level="0" style="--accent:#5243cf">
+            <g transform="matrix(.78 .22 -.6 .34 178 30)">
+              <rect y="10" x="8" width="400" height="225" rx="14" fill="#36326c"/>
+              <g clip-path="url(#frame)"><use href="#scenery" id="cover"/></g>
+              <g id="poster" fill="white"><text x="42" y="79" font-size="52" font-weight="600" letter-spacing="6">LUNA</text><text x="46" y="108" font-size="14" letter-spacing="6">月出山间</text></g>
+              <rect class="edge" width="400" height="225" rx="14"/>
+            </g>
+            <g class="call"><path d="M477 121h15l18-20h16"/><circle cx="477" cy="121" r="4.5" fill="currentColor"/><text x="536" y="107">成片输出</text></g>
+          </g>
+        </svg>
+      </figure>
+      <div class="inspector">
+        <div class="spread"><h2 id="modeTitle">一段 MP4 的去向</h2><small>点选分层查看</small></div>
+        <div id="layers"></div>
+      </div>
+      <div class="mapNote"><svg class="ico"><use href="#info"/></svg><p id="caseNote"></p></div>
+    </div>
+    <details class="more">
+      <summary><svg class="ico"><use href="#code"/></svg>工程文件、运行时与现有边界<svg class="ico turn"><use href="#down"/></svg></summary>
+      <div class="notes">
+        <div><b>哪份文件要留？</b><p>本地 <code>.motion.json</code> 保存工程和修订历史。<code>timeline</code> 内的 <code>clickmotion.project/1</code> 记录图层、关键帧和可选的多段剪辑。原片、代理及绑定信息、模型等另存。当前导出也会验证代理，迁移时请一起保留本地工程目录。导出的 MP4 不能还原所有图层。</p></div>
+        <div><b>谁负责什么？</b><p>Studio 画布与本地服务负责交互和保存。ClickMotion 自己定义对象、时间线、重剪规则和导出流程。Node.js 运行本地服务，Chromium 绘图，FFmpeg 处理音视频。含 GLB 的工程才按需加载 3D 绘制模块。运行不依赖 Remotion 或其他视频创作平台。</p></div>
+        <div><b>两条创作路径</b><p>可编辑组件能从代码进入 Studio，保留公开参数和每个实例的手改。已有脚本仍走 <code>composeTimeline</code> 和独立舞台渲染。任意脚本自动回到画布逐层编辑仍是待解决的问题。</p></div>
+        <div><b>修改怎么落盘？</b><p>以改一句字幕为例。CLI 或 MCP 的 <code>studio-read</code> 查询选中工程，<code>studio-propose</code> 只预演差异。用户在工作台采用时，控制器校验修改，生成可撤销的工程状态。保存后重新打开仍能定位这次引用。导出时 <code>exportMovie</code> 按工程版本合成，原片不变。</p></div>
+        <div><b>怎样定位到代码？</b><div><p><code>shots[0].objects</code> 保存画面对象。多段工程还用 <code>sequence.assets</code> 记录素材窗口，<code>clips</code> 保存镜头顺序，<code>sounds</code> 保存独立时间与音量。<code>dialogue</code> 存源字幕，<code>captions.edits</code> 只记需要覆盖的句子。点下面的文件可查看对应代码。</p><div id="sourceList" class="src"></div></div></div>
+        <div><b>CVCap 的两种用法</b><p>原生录屏包有清单、屏幕数据和可选分轨。独立 SDK 还提供普通媒体清单、窗口与证据查询。Node 和浏览器共享换算规则，原生录屏另有 Rust 编解码和浏览器 WASM。录屏清单版本、SDK 版本与作品格式各自演进。</p></div>
+        <div><b>测试版上限</b><p>单场景 6 秒，30 fps。多段剪辑最多 30 秒、12 份素材、12 个镜头和 16 段声音。单个工程至多 100 个图层。成片字幕目前来自一个对白素材窗口，最多 120 条源字幕，需导入定时 SRT 或 WebVTT。</p></div>
+      </div>
+    </details>
+  </section>
+  <section id="timeline" aria-labelledby="timeTitle">
+    <div class="chapter">
+      <div><h2 id="timeTitle">成片播放到 6 秒，对应原片哪一刻？</h2>
+        <p>《月出山间》从 28 秒原片选了四个 5 秒镜头。拖动播放头，或调换前两镜看声音和字幕怎么走。</p>
+      </div>
+      <button id="swapCuts" class="btn" aria-pressed="false"><svg class="ico"><use href="#swap"/></svg><span>交换前两镜</span></button>
+    </div>
+    <div class="panel">
+      <div class="viewer">
+        <div class="still">
+          <svg viewBox="0 0 400 225" aria-label="月出山间镜头示意" role="img"><use id="land" href="#scenery"/></svg>
+          <small>镜头示意 · 无音频</small><div id="cue"></div>
+        </div>
+        <div class="clocks">
+          <div class="spread"><h3 id="shotName"></h3><span class="time" id="frameNo"></span></div>
+          <div class="readings">
+            <span>成片时间<strong id="outTime"></strong></span>
+            <span>原画与旁白<strong id="voiceTime"></strong></span>
+            <span>独立配乐<strong id="bedTime"></strong></span>
+          </div>
+          <p id="math"></p><p id="mapping"></p>
+        </div>
+      </div>
+      <div class="trackbox">
+        <div class="spread">
+          <div class="steps">
+            <button class="btn" id="back" aria-label="上一帧"><svg class="ico"><use href="#prev"/></svg></button>
+            <b id="clock"></b>
+            <button class="btn" id="forward" aria-label="下一帧"><svg class="ico"><use href="#next"/></svg></button>
+          </div>
+          <span class="hint">点击色块跳到对应镜头或字幕，方向键可微调滑杆</span>
+        </div>
+        <div class="ruler" aria-hidden="true"><span>0 s</span><span>5 s</span><span>10 s</span><span>15 s</span><span>20 s</span></div>
+        <div class="rail">
+          <div id="filmLane" class="lane" role="group" aria-label="画面和匹配旁白"></div>
+          <div id="ccLane" role="group" aria-label="成片字幕"></div>
+          <div class="bed">独立配乐 · 从 0 秒连续播放</div>
+          <div id="needle"></div>
+        </div>
+        <input type="range" min="0" max="599" value="180" id="scrub" aria-label="成片位置，单位为帧">
+        <p class="hint">示意图使用 R16 合成工程的真实剪口与字幕时间，帧号从 0 开始。这里模拟已勾选「移镜时带上匹配原声」的左右移镜操作。</p>
+      </div>
+    </div>
+    <details class="more">
+      <summary><svg class="ico"><use href="#code"/></svg>查看换算规则与验证结果<svg class="ico turn"><use href="#down"/></svg></summary>
+      <div class="notes">
+        <div><b>原片与代理</b><p>ClickMotion 为所选窗口生成预览副本，也叫代理。CVCap 把原片摘要、代理摘要、流号与窗口绑定起来。原片采样时刻 =（窗口起帧 + 镜头入点 + 当前帧 − 镜头在成片的起帧）÷ 30。本片窗口从 0 开始。变帧率原片要按实际显示时间戳定位，不能用平均帧率推算原始帧号。</p></div>
+        <div><b>一条字幕多次使用</b><p>CVCap 的 <code>projectProxyCue</code> 先取源字幕与本次剪口的交集，再平移到成片。连续剪口可合并，重复使用的两处能独立改字。SRT 在最后一步取整到毫秒，画面按帧中心显示。时间轴上的紫色块表示显示帧，块内数字为成片顺序。</p></div>
+        <div><b>声音的归属</b><p>本例两个素材引用指向同一 MP4。视频流 0 配旁白流 1，另一份引用选配乐流 2。左右移镜时按素材、入点、长度和时间匹配原声，独立配乐留在原位。换镜与改时长仍须另行复核声音。多条重叠匹配或锁定冲突会阻止移动。</p></div>
+        <div><b>已经测到的结果</b><p>原顺序横竖版各 600 帧，其中各 336 帧有字幕，显隐错帧均为 0。这个检查测了合成片的字幕出现时机。真人口型、对白语义与不同手机来源仍需单独测试。</p></div>
+      </div>
+    </details>
+  </section>
+  <section id="ai" aria-labelledby="aiTitle">
+    <div class="chapter">
+      <div><h2 id="aiTitle">只改两句，AI 需要读多少？</h2>
+        <p>勾选允许读取的成片字幕，查看原顺序工程的模拟查询结果。操作只在本页生效。</p>
+      </div>
+    </div>
+    <div class="panel lab">
+      <div class="permissions">
+        <div class="spread"><h3>本地字幕轨</h3><span id="allowed" class="hint"></span></div>
+        <div id="choices"></div>
+        <div class="mini">
+          <button class="btn" id="restore">还原两句示例</button>
+          <button class="btn" id="clear">全部关闭</button>
+        </div>
+      </div>
+      <div class="packet">
+        <div class="spread"><code>studio-read / captions</code><output id="size" aria-live="polite"></output></div>
+        <pre id="payload"></pre>
+        <div class="mini" id="pages" hidden><button class="btn" id="switchPage">下一页</button><small id="pageInfo"></small></div>
+        <p>按 CLI 返回的紧凑 JSON 计算 UTF-8 字节数，含 ok 字段，不含换行或对话记录。实际 token 和费用取决于模型与上下文。</p>
+        <div class="mini">
+          <button class="btn" id="propose">预览修改第 1、2 句</button>
+          <button class="btn" id="outdated">试一次过期提案</button>
+        </div>
+        <p id="review" role="status">可取消第一句的授权，再预览同一份提案。</p>
+      </div>
+    </div>
+    <p class="footnote">工作台先由宿主指定获准工程。<code>studio-propose</code> 校验工程、修订和句子权限，只返回差异。任何一句越权会拒绝整批。用户在工作台采用后，相关句子的授权关闭。这里没有调用模型、联网发送素材或改写工程。</p>
+    <details class="more">
+      <summary><svg class="ico"><use href="#code"/></svg>CVCap 的证据和工程字幕有什么区别？<svg class="ico turn"><use href="#down"/></svg></summary>
+      <div class="notes">
+        <div><b>素材证据</b><p>CVCap 的 <code>queryEvidence</code> 按来源、原片区间、可见范围和页码查询。字幕正文需要显式指定 <code>transcript</code> 和 <code>includeCueText</code>。画面发生变化不能证明有人点击，声音活动也不能证明有人讲话。宿主负责决定可见范围。索引用原件摘要和分析器指纹识别旧结果，过期后重新分析。</p></div>
+        <div><b>工程字幕</b><p>上方用的是 ClickMotion 的 <code>readCaptions</code>。只返回获准的成片句子、成片毫秒区间、工程编号、修订与翻页标记，每页至多 6 条。原片对白和成片字幕分别授权。剪口变化会清除成片授权。上一章的交换仅用于演示时间映射。</p></div>
+      </div>
+    </details>
+  </section>
+  <section id="roadmap" aria-labelledby="planTitle">
+    <div class="chapter"><div>
+      <h2 id="planTitle">下一步由什么决定？</h2>
+      <p>先把一支 20 秒的双人对白短片改好、重开、再交付。以后每轮优先解决实际妨碍创作的问题。</p>
+    </div></div>
+    <div class="panel goals">
+      <div class="question">
+        <h3>模拟一轮验收</h3>
+        <label><input type="checkbox" id="broken">发现错轨、越权、丢失手改或重开失败</label>
+        <label><input type="checkbox" id="timed">单句校时、分合句与重剪保护已通过</label>
+        <label><input type="checkbox" id="slow">跳转或内存超预算，或长原片定位失败</label>
+        <label><input type="checkbox" id="loud">音画已经对齐，仍有配乐盖住对白</label>
+        <label><input type="checkbox" id="ready">跨入口修改已通过，具备 AI 对照样本</label>
+        <small>只推演顺序，未勾选不代表测试通过。不会更改项目计划。</small>
+      </div>
+      <div id="result" aria-live="polite">
+        <strong id="priority"></strong><h3 id="focus"></h3>
+        <p id="why"></p><p id="exit"></p>
+      </div>
+    </div>
+    <div class="road">
+      <details open><summary><span>R17</span>校准对白，保留每次手工修改<svg class="ico turn"><use href="#down"/></svg></summary>
+        <p>用两人重叠对白、独立配乐与环境声，试听单句、调时间、分合句，再重剪和重开。对照横竖两版、SRT 与解码音频。用 R16 作基线，记录二次修订用时。合成结果与真人验证分别记录。</p></details>
+      <details><summary><span>按需提前</span>先定位性能瓶颈，再考虑长片<svg class="ico turn"><use href="#down"/></svg></summary>
+        <p>同机跳转 P95 或峰值内存较基线恶化超过 20%，或长素材定位失败时，先测 10 分钟原片的首、中、尾窗口，仍只输出 20 秒。另测 60 秒时间线再决定是否扩容。P95 表示 95% 的样本不超过这个耗时。</p></details>
+      <details><summary><span>按需提前</span>自动压低指定配乐<svg class="ico turn"><use href="#down"/></svg></summary>
+        <p>先确定原声选对且时间正确。试听仍有遮盖时，试可撤销的淡入淡出和配乐压低。用无人声、静音、纯音乐和交叠对白检查误压，复核混合后的峰值、衰减和偏移。</p></details>
+      <details><summary><span>平台主线</span>让代码、画布与 AI 接力修改同一对象<svg class="ico turn"><use href="#down"/></svg></summary>
+        <p>先统一标题组件的参数、实例标识和冲突规则。代码生成两处标题，手工移动其中一处，AI 只改另一处。重开后保留位置和关键帧。再用自有 GLB 验证，普通项目继续按需加载。</p></details>
+      <details><summary><span>效果对照</span>用通过审片的任务衡量 AI 成本<svg class="ico turn"><use href="#down"/></svg></summary>
+        <p>录屏、口播和无对白各 10 题，每题在同一模型下重复 3 次。比较完整概览、按需文字、文字加授权图片。目标是正确率不降，输入 token 中位数下降 50%。同时计入失败费用、复核与返工时间。这些都是待验证目标。</p></details>
+    </div>
+    <p class="footnote">保持本地实验版。ClickCapture 暂停优化，CVCap 优先复用已有协议。安装包、云协作和新的录屏主版本暂不排期。</p>
+  </section>
+</main>
+<footer>
+  <div class="container">
+    <span>实现基线　ClickMotion <code>e373223</code>　CVCap <code>d5b175d</code></span>
+    <div class="mini">
+      <a href="https://github.com/youbilin/ClickMotion/blob/docs/architecture-roadmap/docs/CREATION-PLAN.md">完整创作计划</a>
+      <a href="https://github.com/youbilin/CVCap/blob/docs/architecture-roadmap/docs/MEDIA-PLAN.md">协议计划</a>
+      <a href="#overview">返回总览 ↑</a>
+    </div>
+  </div>
+</footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const all=selector=>[...document.querySelectorAll(selector)];
+const icon=id=>'<svg aria-hidden="true" class="ico"><use href="#'+id+'"/></svg>';
+const pressed=(button,on)=>button.setAttribute('aria-pressed',String(on));
+
+// Draw an original, schematic film poster and editable layers. No media files are loaded.
+function drawPoster(){
+  let n=73;
+  const random=()=>((n=n*16807%2147483647)/2147483647);
+  const draw=(id,count,fn)=>$(id).innerHTML=Array.from({length:count},(_,i)=>fn(i)).join('');
+  draw('stars',90,()=>'<circle cx="'+random()*400+'" cy="'+random()*110+'" r="'+(.25+random()*.8)+'" opacity="'+(.25+random()*.75)+'"/>');
+  draw('trees',51,i=>{
+    const x=i<26?i*5:400-(i-26)*5, d=Math.min(x,400-x);
+    const y=(i<26?166:162)+d*.37,k=(1.6-d/110)*(.55+random()*.8);
+    return '<use href="#pine" transform="translate('+x+' '+(y-24*k)+') scale('+k+')"/>';
+  });
+  draw('wave',70,i=>{
+    const h=(6+random()*55)*(.35+.65*Math.abs(Math.sin(i*.14)));
+    return '<rect x="'+(26+5*i)+'" y="'+(126-h/2)+'" width="3.3" height="'+h+'" rx="1.6"/>';
+  });
+  draw('strips',8,i=>{
+    const a=i%4;
+    return '<rect x="'+(19+a*92)+'" y="'+(i<4?85:131)+'" width="'+(i<4?86:63)+'" height="'+(i<4?37:23)+'" rx="5" fill="'+
+      (i<4?['#7760d6','#f3967b','#6079db','#5141a8'][a]:'#aea6ef')+'"/>';
+  });
+}
+drawPoster();
+
+const motion='https://github.com/youbilin/ClickMotion/blob/e3732231ba17f59c9b0def2c5372243072d191ed/apps/motion-engine/src/';
+const sdk='https://github.com/youbilin/CVCap/blob/d5b175d5aaf5147533f70372989f9b4371226f9d/src/';
+const sourceLink=path=>{
+  const [owner,file]=path.split('/');
+  return '<a href="'+(owner==='sdk'?sdk+file:motion+path)+'" target="_blank" rel="noopener noreferrer">'+file+'</a>';
+};
+$('sourceList').innerHTML=['studio/studio-tools.mjs','studio/scene.js','studio/sequence.js','studio/captions.js','studio/export.mjs','sdk/evidence.js'].map(sourceLink).join('');
+const modes={
+  mp4:{
+    title:'一段 MP4 的去向',art:'scenery',start:3,
+    note:'例如手机 Vlog 可以保留 MP4 原件。工作台创建本地副本和预览代理，剪辑结果保存在工程里。原片没有的鼠标事件或独立人声，索引无法凭空补出。',
+    layers:[
+      ['预览与导出','预览用代理和浏览器音频。多段导出先验证原片、代理与选轨，再从原片取画面和声音。Chromium 绘制透明图层，FFmpeg 合成、混音并编码成 MP4。字幕也可单独导出 SRT。','studio/sequence-player.js','studio/sequence-media.mjs'],
+      ['画面、动效与字幕','画面底层按镜头取景。其上可以放文字、组件和自带资源的 GLB。动画按当前帧求值。字幕按每次引用独立改字，横版和竖版可分别固定位置。','studio/scene.js','studio/caption-layout.js'],
+      ['ClickMotion 工程与时间线','同一份素材可以出现多次，每次都有自己的镜头 ID、入点与长度。画面依次排列，声音有独立起点。修改先检查锁和人工调整，保存后可以重开、撤销和重做。','studio/sequence.js','studio/studio-controller.mjs'],
+      ['CVCap 素材索引','CVCap 是录屏格式，也是一套独立的媒体工具。导入普通 MP4 时，ClickMotion 探测文件，CVCap 校验方向、流号和时间，建立原片与预览副本的对应关系。原片无需转成录屏包。','sdk/media-index.js','sdk/media-proxy.js']
+    ]
+  },
+  blank:{
+    title:'从空白开始制作',art:'motionArt',start:1,
+    note:'创作时可以关闭 AI，也无需启动 ClickCapture。空白动画不需要创建 CVCap 包。若后来导入实拍素材，再使用媒体索引。',
+    layers:[
+      ['逐帧渲染','画布和导出共用场景求值。单场景默认在 30 fps 下绘制 180 帧，视频由本地引擎交付。输出后，工程里的文字和图形仍能分别修改。','studio/export.mjs','studio/frame.html'],
+      ['生成可编辑的对象','先让代码生成标题和圆形，画布再拖动标题。组件公开可调参数，实例保留自己的值。也可以导入自有 GLB，调材质、灯光与镜头，普通项目不必加载 3D 模块。','studio/motion.js','studio/model-stage.js'],
+      ['ClickMotion 工程与关键帧','工程保存对象 ID、位置和关键帧。在任意一帧按时间求出对象状态。控制器管理修订和撤销。旧式脚本有独立的时间线与渲染入口。','studio/scene.js','render/master-renderer.mjs'],
+      ['可选的素材层','空白场景的输入是工程里的参数和对象，无需原片。需要实拍背景时，可以在单场景放一段 MP4，或新建多段剪辑。','studio/components.js','studio/footage.mjs']
+    ]
+  },
+  capture:{
+    title:'录屏包能用到哪一步？',art:'captureArt',start:3,
+    note:'R16 的录屏包检查和 Studio 多段剪辑属于不同入口。要在工作台混剪，可先使用已经复核过的 MP4。录屏包全轨直接导入、自动还原配方和遮挡仍需验证。',
+    layers:[
+      ['交付前复核','检查录屏包只会列出轨道并验证画面，不能保证各路声音已进入成片。需要先确认声音、遮挡和摄像头空档，再交付经过复核的版本。','cli.mjs','studio/export.mjs'],
+      ['画面与事件','如有经过授权且与成片摘要匹配的时间索引，可以核对可见点击和摄像头空档。已合成的像素不能自动恢复为独立图层。','sdk/timing.js','sdk/evidence.js'],
+      ['剪辑配方与成片','录屏配方描述剪切与变速。SDK 换算原始事件时间，ClickMotion 负责决定怎样编排素材。导出 MP4 进入 Studio 后，剪口、声音和图层由新工程保存。','sdk/timing.js','studio/sequence.js'],
+      ['CVCap 原生录屏包','v2 清单明确列出屏幕、麦克风、系统声与摄像头的轨道状态。静音、有中断和没有数据分别记录。v1 包按已有路径读取，未知原因保持未知，读取时不重写旧素材。','sdk/tracks.js','sdk/reader.js']
+    ]
+  }
+};
+let current='mp4';
+function selectLayer(i){
+  all('.sheet').forEach((el,k)=>el.classList.toggle('active',i===Number(el.dataset.level)));
+  all('.layer button').forEach((el,k)=>{
+    el.setAttribute('aria-expanded',String(i===k));
+    $('detail'+k).hidden=i!==k;
+  });
+}
+function selectMode(kind){
+  const mode=modes[kind];current=kind;
+  all('[data-kind]').forEach(el=>pressed(el,el.dataset.kind===kind));
+  $('modeTitle').textContent=mode.title;
+  $('caseNote').textContent=mode.note;
+  $('cover').setAttribute('href','#'+mode.art);
+  $('poster').style.display=kind==='mp4'?'':'none';
+  $('dataArt').style.opacity=kind==='blank'?'.1':'1';
+  document.querySelector('.base').setAttribute('fill',kind==='blank'?'#adbac9':'url(#sea)');
+  document.querySelector('[data-level="3"] .call text').textContent={mp4:'素材索引',blank:'可选素材',capture:'录屏分轨'}[kind];
+  document.querySelector('[data-level="0"] .call text').textContent=kind==='capture'?'交付复核':'成片输出';
+  $('layers').innerHTML=mode.layers.map(([label,desc,...files],i)=>
+    '<div class="layer"><button aria-controls="detail'+i+'">'+icon(['up','stack','cut','drive'][i])+label+
+    '<svg class="ico turn"><use href="#down"/></svg></button><div class="detail" id="detail'+i+'"><p>'+desc+
+    '</p><div class="src">'+files.map(sourceLink).join('')+'</div></div></div>').join('');
+  all('.layer button').forEach((btn,i)=>btn.onclick=()=>selectLayer(btn.getAttribute('aria-expanded')==='true'?-1:i));
+  selectLayer(mode.start);
+}
+all('[data-kind]').forEach(el=>el.onclick=()=>selectMode(el.dataset.kind));
+all('.sheet').forEach(el=>el.onclick=()=>selectLayer(Number(el.dataset.level)));
+selectMode(current);
+
+// R16 LUNA. Cuts use a 30 fps proxy starting at zero. Cue endpoints are original milliseconds.
+// Only the arithmetic for this four-cut example is reproduced here.
+const cuts=[
+  {name:'山暮',from:14,color:'#954b68',hue:0,lines:[[1200,2588,'山里入夜很早。'],[3480,4715,'月亮还没醒。']]},
+  {name:'松风',from:227,color:'#535493',hue:-39,lines:[[8200,9498,'风吹过松针。'],[10480,11918,'星光落进湖里。']]},
+  {name:'月升',from:437,color:'#246580',hue:-75,lines:[[15200,16399,'云慢慢散开。'],[17480,18966,'月亮爬上山脊。']]},
+  {name:'归途',from:656,color:'#463583',hue:14,lines:[[22200,23240,'我关掉了灯。'],[24480,26528,'让月光送我回家。']]}
+];
+const fps=30, count=150;
+const secs=f=>(f/fps).toFixed(3)+' s';
+const projectCue=(line,cut,i)=>{
+  const [inMs,outMs,text]=line;
+  const start=inMs*fps+(i*count-cut.from)*1000;
+  const end=outMs*fps+(i*count-cut.from)*1000;
+  return {text,ms:[Math.round(start/fps),Math.round(end/fps)],first:Math.ceil((start-500)/1000),end:Math.ceil((end-500)/1000)};
+};
+const rowsFor=order=>order.flatMap((cut,i)=>cut.lines.map(line=>projectCue(line,cut,i)));
+const originalRows=rowsFor(cuts);
+let order=cuts,rows=originalRows;
+function seek(frame){
+  const f=Math.max(0,Math.min(599,frame)),i=Math.floor(f/count),cut=order[i];
+  const source=cut.from+f-i*count,active=rows.find(r=>r.first<=f&&f<r.end);
+  $('scrub').value=f;
+  $('scrub').setAttribute('aria-valuetext','第 '+f+' 帧，'+secs(f));
+  $('clock').textContent=secs(f)+' / 20 s';
+  $('back').disabled=f===0;$('forward').disabled=f===599;
+  $('shotName').textContent='第 '+(i+1)+' 镜 · '+cut.name;
+  $('frameNo').textContent='第 '+f+' 帧';
+  $('outTime').textContent=secs(f);
+  $('voiceTime').textContent=secs(source);
+  $('bedTime').textContent=secs(f);
+  $('needle').style.left=(f/600*100)+'%';
+  $('land').style.filter='hue-rotate('+cut.hue+'deg) brightness('+(1-cuts.indexOf(cut)*.1)+')';
+  $('cue').textContent=active?.text||'';
+  $('math').textContent='在 30 fps 网格上，镜头入点 '+cut.from+' 帧，加上镜内偏移 '+(f-i*count)+' 帧，得到原片采样位置 '+source+' ÷ 30 = '+secs(source)+'。';
+  $('mapping').textContent=active?'本句在成片的时间为 '+(active.ms[0]/1000).toFixed(3)+' – '+(active.ms[1]/1000).toFixed(3)+' 秒。':'当前帧没有字幕，点紫色块可跳到句首。';
+  all('#filmLane button').forEach((b,k)=>pressed(b,i===k));
+  all('#ccLane button').forEach((b,k)=>pressed(b,rows[k]===active));
+}
+function arrange(swapped){
+  order=swapped?[cuts[1],cuts[0],cuts[2],cuts[3]]:cuts;
+  rows=rowsFor(order);
+  $('filmLane').innerHTML=order.map(c=>'<button style="--shade:'+c.color+'">'+c.name+'</button>').join('');
+  all('#filmLane button').forEach((b,i)=>b.onclick=()=>seek(i*count));
+  $('ccLane').innerHTML=rows.map((r,k)=>'<button style="left:'+r.first/6+'%;width:'+(r.end-r.first)/6+'%" aria-label="第 '+(k+1)+' 句，'+r.text+'" title="'+r.text+'">'+(k+1)+'</button>').join('');
+  all('#ccLane button').forEach((b,i)=>b.onclick=()=>seek(rows[i].first));
+  pressed($('swapCuts'),swapped);
+  $('swapCuts').querySelector('span').textContent=swapped?'恢复原顺序':'交换前两镜';
+  seek(+$('scrub').value);
+}
+$('swapCuts').onclick=()=>arrange(order===cuts);
+$('scrub').oninput=()=>seek(+$('scrub').value);
+$('back').onclick=()=>seek(+$('scrub').value-1);
+$('forward').onclick=()=>seek(+$('scrub').value+1);
+arrange(false);
+
+// Demonstrate only the opt-in caption projection, with the synthetic fixture's revision.
+const options=originalRows.map((r,k)=>{
+  const label=document.createElement('label'),input=document.createElement('input'),time=document.createElement('code');
+  input.type='checkbox';
+  input.checked=k<2;
+  time.textContent=(r.ms[0]/1000).toFixed(3).padStart(6,'0')+' s';
+  label.append(input,time,r.text);
+  $('choices').append(label);
+  input.onchange=()=>showPacket();
+  return input;
+});
+function permitted(){
+  return originalRows.map(({text,ms},i)=>({id:i+1,ms,text})).filter(({id})=>options[id-1].checked);
+}
+function verdict(message,isError=false){
+  $('review').textContent=message;
+  $('review').classList.toggle('error',isError);
+}
+function showPacket(offset=0){
+  const shared=permitted(),items=shared.slice(offset,offset+6);
+  $('allowed').textContent='已开放 '+shared.length+' / 8 句';
+  $('pages').hidden=shared.length<=6;
+  $('switchPage').textContent=offset?'上一页':'下一页';
+  $('switchPage').onclick=()=>showPacket(offset?0:6);
+  $('pageInfo').textContent='第 '+(offset?2:1)+' 页，共 2 页';
+  if(!items.length){
+    $('size').textContent='未开放';
+    $('payload').textContent='CAPTIONS_NOT_SHARED\n没有获准读取的成片字幕。';
+  }else{
+    const packet={ok:true,projectId:'495a8851-f607-444a-b007-e916daf0a89e',baseRevision:2,items,nextOffset:offset+6<shared.length?offset+6:null};
+    $('size').textContent=new TextEncoder().encode(JSON.stringify(packet)).length+' 字节';
+    $('payload').textContent='{\n  "ok": true,\n  "projectId": "'+packet.projectId+'",\n  "baseRevision": 2,\n  "items": [\n'+
+      items.map(v=>'    '+JSON.stringify(v)).join(',\n')+'\n  ],\n  "nextOffset": '+packet.nextOffset+'\n}';
+  }
+  verdict('可取消第一句的授权，再预览同一份提案。');
+}
+$('restore').onclick=()=>{options.forEach((el,i)=>el.checked=i<2);showPacket();};
+$('clear').onclick=()=>{options.forEach(el=>el.checked=false);showPacket();};
+$('propose').onclick=()=>{
+  if(!permitted().length)return verdict('CAPTIONS_NOT_SHARED · 没有开放任何一句，提案未通过。',true);
+  if(!options[0].checked||!options[1].checked)return verdict('CAPTION_NOT_SHARED · 两句中有未开放的内容，整批拒绝。',true);
+  verdict('预览通过，等待用户确认。\n山里入夜很早。 → 山里的夜来得很早。\n月亮还没醒。 → 月亮还在睡。');
+};
+$('outdated').onclick=()=>verdict('STALE_REVISION · 提案基于修订 1，工程已到修订 2。请重新读取获准内容。',true);
+showPacket();
+
+const decisions=[
+  ['优先修复','先恢复可靠的工程','任何一次越权、串轨、丢失手工修改或重开失败，都会让后续的效率测量失去意义。先保留最短失败片段。','复测条件是失败片段、旧工程与两版交付全部通过。'],
+  ['下一轮 · R17','先让每一句都能手动校时','第十六轮已经能改字。下一次实验要让人听着波形调入点、出点，分句或合句。调换镜头，检查人工校时能否保留。','目标是字幕相对人工标注偏差不超过 1 帧。重开后保留手改，配乐不漂移。'],
+  ['优先解决性能问题','区分长输入与长成片','先定位读取、跳转、解码、绘图和缓存分别花了多少时间，再决定改动位置。对长输入做分窗验证。','同机复测恢复到预算，跨窗不丢字幕、不串轨，再评估延长成片。'],
+  ['试听发现遮盖','只调整选定的配乐','时间已经对齐，先让创作者分别试听对白、配乐和混音。尝试可撤销的压低曲线，其他声轨保持不变。','解码核对音量、峰值和偏移，纯音乐段与静音段不误压。'],
+  ['创作平台主线','把三种操作留在同一份工程里','从两个同源标题入手，验证代码生成、画布手改和 AI 局部提案能否保留彼此的修改。再加入用户自己的 3D 模型。','两个实例互不误改，重开仍可编辑，横竖版保持人工构图。'],
+  ['有人工答案与授权后','比较每次成功修改的成本','同一批任务分别提供完整概览、按需文字、按需文字与获准图片。把失败和返工也算进成本。','目标是正确率不降、输入 token 中位数减少一半，并逐项核对越权与误改。']
+];
+function recommend(){
+  const k=$('broken').checked?0:!$('timed').checked?1:$('slow').checked?2:$('loud').checked?3:$('ready').checked?5:4;
+  ['priority','focus','why','exit'].forEach((id,i)=>$(id).textContent=decisions[k][i]);
+}
+all('.question input').forEach(el=>el.onchange=recommend);
+recommend();
+const sections=all('main section');
+function highlight(){
+  const end=window.scrollY+innerHeight>=document.documentElement.scrollHeight-3;
+  const seen=sections.filter(el=>el.getBoundingClientRect().top<=125);
+  const currentSection=end?sections.at(-1):seen.at(-1)||sections[0];
+  all('nav a').forEach(el=>{
+    if(el.hash==='#'+currentSection.id)el.setAttribute('aria-current','location');
+    else el.removeAttribute('aria-current');
+  });
+}
+window.addEventListener('scroll',highlight,{passive:true});
+window.addEventListener('resize',highlight);
+highlight();
+let collapsed=[];
+window.addEventListener('beforeprint',()=>{
+  collapsed=all('.road details:not([open])');
+  collapsed.forEach(el=>el.open=true);
+});
+window.addEventListener('afterprint',()=>collapsed.forEach(el=>el.open=false));
+$('printPage').onclick=()=>window.print();
+</script>
+</body>
+</html>

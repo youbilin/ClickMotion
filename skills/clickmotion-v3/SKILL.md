@@ -19,6 +19,8 @@ For existing MP4 files, use `inspect_media` to request evidence and `edit_media`
 
 ## Local Studio projects
 
+For a reviewed MP4 assembly, use `edit_media` with `action:"studio-read",view:"selects"` on the host-approved saved project. The editor must also enable candidate summaries in Studio. Read six per page with `offset:nextOffset`. Each ID is local to that revision. Letters group candidates by imported window. Start and count use the original 30 fps grid. Motion and audio are activity percentages, null audio means no selected track. Respect star and skip. Activity cannot establish dialogue, identity or story. Preview a complete order via `studio-propose` with only `projectId,baseRevision,assembly` where assembly is an array of candidate IDs, one per letter at most. Report omissions and leave adoption to the editor. See [Round 14](../../docs/ROUND-14.md).
+
 For moving shots use `studio-read` with `view:"clips"` and then `clipId` for one camera summary. Compare `fixedLost` with `lost` over `active` marked frames. Add `heldFrom` to clip `at` for the first held frame. Check `hold` intervals via `view:"layout",objectId` before relying on a track. See [Round 12](../../docs/ROUND-12.md).
 
 For interrupted tracking, the single-clip detail can include `tracking` counts by region. Read `track` intervals with `view:"layout",objectId,aspect` for output frames and the reason. A region can need review even after the camera resumes. Never infer identity from an interpolated box or count the same region twice across formats. Ask the editor to verify uncertain spans in Studio. See [Round 13](../../docs/ROUND-13.md).

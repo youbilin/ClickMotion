@@ -8,6 +8,7 @@ import {setupCutReview} from './cut-ui.js';
 import {setupRough} from './rough-ui.js';
 import {setupDialogue} from './dialogue-ui.js';
 import {setupCaptions} from './caption-ui.js';
+import {invalidateCaptionLayout} from './caption-layout.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
@@ -459,6 +460,7 @@ canvas.onpointermove=e=>{
   const [x,y]=projectPoint(scene,...point(e),true);
   drag.patch=reposition(drag.original,Math.round(x+drag.dx),Math.round(y+drag.dy));
   Object.assign(target(),drag.patch);
+  invalidateCaptionLayout(scene);
   draw();
 };
 canvas.onpointerup=()=>{const patch=drag?.patch;drag=null;if(patch)edit(patch);};

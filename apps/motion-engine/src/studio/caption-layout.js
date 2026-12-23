@@ -5,6 +5,7 @@ import {areasAt,dimensions} from './regions.js';
 import {duration} from './sequence.js';
 
 const cache=new WeakMap();
+export const invalidateCaptionLayout=t=>cache.delete(t);
 const touches=(a,b)=>a.at<b.at+b.count&&b.at<a.at+a.count;
 
 // Plan the entire lifetime of each line at once. An entering speaker,

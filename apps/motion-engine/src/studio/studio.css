@@ -553,6 +553,7 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #ccText{resize:none;font:15px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#fff;background:#282833;border:1px solid #444353;border-radius:8px;padding:8px 10px;width:100%}
 .ccBottom{border-top:1px solid var(--line)}
 #ccSrt{background:#373442;color:#edddff}
+#ccLinkSound{width:auto;accent-color:var(--accent)}
 @media(max-width:950px){
   #ccList button{font-size:13px;padding:9px}
   #captions .bar{padding-inline:10px}

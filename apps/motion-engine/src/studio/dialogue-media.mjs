@@ -24,7 +24,8 @@ export function parseLines(ref,text){
     if(!(startMs<endMs))throw new Error('字幕结束时间须晚于开始时间');
     const range=proxyCueRange(ref,[startMs,endMs]);
     if(!range)continue;
-    const value=rows.join(' ').replace(/<[^<>]*>/g,'').replace(/\s+/g,' ').trim();
+    const value=rows.join(' ').replace(/<[^<>]*>/g,'')
+      .replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&').replace(/\s+/g,' ').trim();
     if(!value||value.length>240||/[\u0000-\u001f\u007f]/.test(value))throw new Error('每条字幕应包含 1–240 个字符');
     lines.push({...range,startMs,endMs,text:value});
     if(lines.length>120)throw new Error('当前窗口最多 120 条字幕');

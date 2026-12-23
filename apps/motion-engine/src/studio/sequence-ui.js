@@ -1,4 +1,4 @@
-import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame} from './sequence.js';
+import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame,movePicture} from './sequence.js';
 import {setupRegions} from './region-ui.js';
 import {pinned} from './regions.js';
 import {project} from './scene.js';
@@ -17,6 +17,7 @@ function field(id,name,value,change,disabled=false,max=900){
 
 export function setupSequence({button,get,modify,edit,select,seek,load,player,api,run,stop,reviewCut}){
   const mark=setupRegions({get,modify,seek,stop,button});
+  let linkSound=true;
   const control=(fn)=>modify(t=>fn(t.sequence,t));
   const choose=(id,frame)=>{select(id);seek(frame);};
   function append({asset,from,count},stock=false){
@@ -157,11 +158,15 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     if(video){
       const k=s.aspect,index=s.clips.findIndex(v=>v.id===c.id);
       const tools=el('div');tools.className='tools';
+      if(s.captions){
+        const label=el('label','移镜时带上匹配原声'),box=el('input');
+        box.type='checkbox';box.id='ccLinkSound';box.checked=linkSound;
+        box.onchange=()=>{linkSound=box.checked;};
+        label.title='只移动与画面同步、时长相同的非独立原声。独立或手工错开的声音保留在原处。';
+        label.append(box);panel.append(label);
+      }
       for(const dir of [-1,1]){
-        const b=button(dir<0?'左移镜头':'右移镜头',()=>control(seq=>{
-          const [moved]=seq.clips.splice(index,1);
-          seq.clips.splice(index+dir,0,moved);
-        }));
+        const b=button(dir<0?'左移镜头':'右移镜头',()=>control(seq=>movePicture(seq,index,dir,!!seq.captions&&linkSound)));
         b.disabled=!s.clips[index+dir];
         tools.append(b);
       }
@@ -174,7 +179,8 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         ...['水平','垂直'].map((name,i)=>field('crop'+i,name+'位置 %',c.crop[k][i],
           n=>update(item=>{item.crop[k][i]=n;(item.cropPinned??={})[k]=true;}),false,100)),
         button(pinned(c,k)?'解除取景固定':c.camera?.[k]?'暂停运镜，使用固定取景':'固定当前取景',()=>update(item=>{(item.cropPinned??={})[k]=!pinned(item,k);})),
-        el('p','只调整当前画幅的裁切位置。移动镜头时，原声和字幕留在原处。'));
+        el('p',s.captions?'字幕轨跟随画面。独立或错开的声音保留原位。换镜只改画面，请核对对白。':
+          '只调整当前画幅的裁切位置。移动镜头时，原声和固定图层留在原处。'));
     }else{
       const independent=button(c.independent?'独立音轨 · 改为匹配画面':'标为独立音轨',()=>update(item=>item.independent=!item.independent));
       independent.id='independent';

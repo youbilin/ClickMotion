@@ -47,6 +47,23 @@ export function appendAsset(t,asset,from,count,sound=true){
   seq.focus=id;
 }
 
+// Move only exact, unambiguous sync sound with an opted-in picture swap.
+// Let reconcileCuts reject movement of a locked clip or audio item.
+export function movePicture(s,index,dir,linked=false){
+  const before=pictures(s);
+  requireValue((dir===1||dir===-1)&&before[index]&&before[index+dir],'镜头位置无效');
+  const [moved]=s.clips.splice(index,1);
+  s.clips.splice(index+dir,0,moved);
+  if(!linked)return;
+  const next=pictures(s);
+  for(const i of [index,index+dir]){
+    const c=before[i];
+    const matches=s.sounds.filter(a=>!a.independent&&a.asset===c.asset&&a.from===c.from&&a.count===c.count&&a.at===c.at);
+    requireValue(matches.length<=1,'有重叠原声，请先标明独立音轨');
+    if(matches.length)matches[0].at=next.find(v=>v.id===c.id).at;
+  }
+}
+
 // Explicit links move a timed layer and all its position keys together.
 // Existing R5 layers keep absolute times. Never silently orphan a link.
 export function reconcileCuts(before,after){

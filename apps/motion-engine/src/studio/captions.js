@@ -82,9 +82,15 @@ export function reconcileCaptions(before,s){
   for(const row of old){
     if(row.text===row.original&&!row.landscape&&!row.portrait)continue;
     const cue=a.lines[row.line],other=b?.lines[row.line];
-    const matches=a.asset===b?.asset&&a.proxy===b.proxy&&other?.startMs===cue.startMs&&
-      other.endMs===cue.endMs&&other.text===cue.text?
-      next.filter(v=>v.line===row.line&&v.clips.some(id=>row.clips.includes(id))):[];
+    const same=a.asset===b?.asset&&a.proxy===b.proxy&&other?.startMs===cue.startMs&&
+      other.endMs===cue.endMs&&other.text===cue.text;
+    const uses=same?next.filter(v=>v.line===row.line):[];
+    const matches=uses.filter(v=>v.clips.some(id=>row.clips.includes(id)));
+    // A full take split into multiple new shots can move an intact cue
+    // into a new slot. Only transfer a unique, complete occurrence.
+    if(!matches.length&&uses.length===1&&!row.cutIn&&!row.cutOut&&!uses[0].cutIn&&!uses[0].cutOut&&
+      old.filter(v=>v.line===row.line).length===1&&
+      uses[0].clips.every(id=>!before.clips.some(c=>c.id===id)))matches.push(uses[0]);
     const target=matches[0];
     if(matches.length!==1||used.has(target)){
       const err=new Error('字幕轨 · 第 '+row.id+' 句（第 '+row.at+' 帧）有手工修改，请先还原该句或保留镜头');

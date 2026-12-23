@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {project,openProject} from '../apps/motion-engine/src/studio/scene.js';
-import {appendAsset} from '../apps/motion-engine/src/studio/sequence.js';
+import {appendAsset,movePicture,sourcesAt} from '../apps/motion-engine/src/studio/sequence.js';
 import {parseLines} from '../apps/motion-engine/src/studio/dialogue-media.mjs';
 import {dialogueCopy} from '../apps/motion-engine/src/studio/rough-cut.js';
 import {reviewCut} from '../apps/motion-engine/src/studio/cut-edit.mjs';
@@ -33,8 +33,45 @@ test('joined source edge, overlapping speakers, partial repeats and removed line
   assert.ok(!srt.includes('秘密'));
   assert.equal((srt.match(/几点/g)||[]).length,1);
   assert.equal(captionRows(s)[0].text,'甲：几点？');
+  const literal='A < B & C > D';
+  putCaption(s,rows[0],{text:literal});
+  assert.equal(parseLines({...a.ref,startFrame:0},captionSrt(s))[0].text,literal);
   assert.throws(()=>readCaptions(t),/NOT_SHARED/);
   assert.throws(()=>openProject({...t,sequence:{...s,captions:{burn:true,edits:[...s.captions.edits,...s.captions.edits]}}}));
+});
+test('a unique whole line survives splitting a full take into a second new shot',()=>{
+  const t=fixture(),s=t.sequence;
+  s.clips=[{...s.clips[0],count:120}];
+  s.focus=s.clips[0].id;
+  s.dialogue.versions[0]=[{from:0,count:60},{from:90,count:30}];
+  putCaption(s,captionRows(s).at(-1),{text:'下次见',shared:true});
+  const copy=dialogueCopy(t,s.dialogue,0);
+  const last=captionRows(copy.getState().timeline.sequence).at(-1);
+  assert.equal(last.text,'下次见');
+  assert.equal(last.at,60);
+  assert.equal(last.shared,false);
+  assert.equal(captionRows(copy.undo().timeline.sequence).at(-1).at,90);
+});
+test('move unequal takes with exact sync audio, keep an independent bed and reject locked movement',()=>{
+  const t=fixture(),s=t.sequence;
+  s.clips=[];s.sounds=[];
+  appendAsset(t,a,0,60);appendAsset(t,a,90,30);
+  const bed={...s.sounds[0],id:crypto.randomUUID(),independent:true};
+  s.sounds.push(bed);
+  const doc=openProject(t);
+  doc.change(n=>movePicture(n.sequence,1,-1,true));
+  const swapped=doc.getState().timeline.sequence;
+  for(let f=0;f<90;f++){
+    const [v,sound]=sourcesAt(swapped,f);
+    assert.equal(v.sourceFrame,sound.sourceFrame);
+  }
+  assert.equal(captionRows(swapped)[0].text,'再见');
+  assert.deepEqual(swapped.sounds.at(-1),bed);
+  assert.deepEqual(doc.undo().timeline.sequence,s);
+  doc.change(n=>n.sequence.sounds[0].locked=true);
+  assert.throws(()=>doc.change(n=>movePicture(n.sequence,0,1,true)),/锁定/);
+  doc.change(n=>movePicture(n.sequence,0,1,false));
+  assert.equal(doc.getState().timeline.sequence.sounds[0].at,0);
 });
 test('reorder and save preserve the edited use, conflict identifies a precise frame and undo restores',()=>{
   const t=fixture(),s=t.sequence;

@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import {join} from 'node:path';
+import {launchBrowser} from '../apps/motion-engine/src/render/browser.mjs';
+import {startStudio} from '../apps/motion-engine/src/studio/server.mjs';
+import {openProject} from '../apps/motion-engine/src/studio/scene.js';
+import {selectionFixture} from './select-fixture.mjs';
+
+test('review source cuts at 840 px, replace, reject, share draft, preview proposal, adopt, undo and reload',async t=>{
+  const dir=fs.mkdtempSync(join(os.tmpdir(),'rough-ui-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const scene=await selectionFixture(dir);
+  const file=join(dir,scene.id+'.motion.json');
+  fs.writeFileSync(file,JSON.stringify(openProject(scene).serialize()));
+  const host=await startStudio(dir);t.after(()=>host.close());
+  const browser=await launchBrowser();t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:840,height:650}});
+  const errors=[];p.on('pageerror',e=>errors.push(e.message));
+  t.after(()=>assert.deepEqual(errors,[]));p.setDefaultTimeout(9000);
+  const click=id=>p.click('#'+id),wait=id=>p.waitForSelector('#'+id);
+  const read=()=>JSON.parse(fs.readFileSync(file,'utf8')).timeline;
+  const save=async()=>{
+    await click('save');
+    await p.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
+  };
+  await p.goto(host.url);
+  for(const id of ['open','files button','roughOpen'])await click(id);
+  await wait('roughApply:enabled');
+  await p.waitForFunction(()=>document.querySelector('#roughVideo').readyState>=2);
+  assert.equal(await p.locator('#roughChoices button').count(),9);
+  assert.equal(await p.isChecked('#roughShare'),false);
+  assert.match(await p.innerText('#roughLength'),/15.00s/);
+  assert.ok(await p.locator('#rough').evaluate(e=>e.scrollHeight<=e.clientHeight&&e.scrollWidth<=e.clientWidth));
+  assert.ok(await p.evaluate(()=>{
+    const box=css=>document.querySelector(css).getBoundingClientRect();
+    return Math.max(box('.roughActions').bottom,box('#roughChoices').bottom)<=box('.roughEdit').top+1&&
+      box('#roughChoices i').width>90&&box('#roughChoices i i').width>50;
+  }));
+  await click('roughPlay');
+  await p.waitForFunction(()=>document.querySelector('#roughVideo').currentTime>.1);
+  await click('roughChoices [data-id=A45]');
+  await p.waitForFunction(()=>Math.abs(document.querySelector('#roughVideo').currentTime-1.5)<.04);
+  assert.ok(await p.locator('#roughVideo').evaluate(v=>v.paused));
+  await click('roughPick');await click('roughSkip');
+  assert.equal(await p.locator('#roughOrder button').count(),2);
+  await click('roughClose');
+  assert.equal(await p.isDisabled('#undo'),true);
+  await click('roughOpen');await wait('roughApply:enabled');
+  for(const id of ['roughChoices [data-id=A45]','roughStar','roughSuggest','roughLater','roughShare','roughKeep'])await click(id);
+  await save();
+  assert.equal(read().sequence.clips.length,1);
+  assert.deepEqual(read().sequence.selects.order,['B45','A45','C90']);
+  const proposal={projectId:scene.id,baseRevision:read().revision,assembly:['C90','B45','A45']};
+  const propose=async data=>{
+    await click('propose');
+    await p.fill('#request',JSON.stringify(data));
+    await click('inspect');
+    await wait('roughChoices button');
+  };
+  await propose(proposal);
+  assert.equal(await p.locator('#roughOrder button').first().getAttribute('data-id'),'C90');
+  await click('roughApply');
+  await wait('lanes .picture:nth-child(3)');
+  assert.equal(await p.locator('#lanes .sound').count(),2);
+  await click('undo');
+  await p.waitForFunction(()=>document.querySelectorAll('#lanes .picture').length===1);
+  await click('redo');await wait('lanes .picture:nth-child(3)');
+  await save();
+  await click('open');await click('files button');
+  await wait('lanes .picture:nth-child(3)');
+  assert.deepEqual(read().sequence.clips.map(c=>c.from),[90,45,45]);
+  await click('propose');await p.fill('#request',JSON.stringify(proposal));await click('inspect');
+  await p.waitForFunction(()=>document.querySelector('#roughInfo').textContent.includes('版本不符'));
+  assert.ok(await p.isHidden('#roughApply'));
+});

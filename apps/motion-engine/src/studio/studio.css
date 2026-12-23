@@ -514,6 +514,68 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #regionSettings hr{margin:11px 0}
 .regionSide .tools button{padding-block:7px}
 
+/* R14 · compare source windows above a contiguous, ordered edit. */
+#roughOpen{display:flex;width:100%;align-items:center;justify-content:center;gap:7px;background:#343047;color:#d4ceff;margin-top:6px}
+#roughOpen:hover,#roughPick:hover{background:#46415d}
+#rough{width:min(1050px,96vw);padding:0;max-width:96vw;max-height:95dvh;font-variant-numeric:tabular-nums}
+#rough::backdrop{background:#080910b8}
+#rough .bar{padding:0 16px;gap:9px}
+.roughTop{min-height:54px;border-bottom:1px solid var(--line)}
+.roughTop strong{flex:none}
+#roughInfo{margin-right:auto}
+.roughDesk{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:minmax(0,1fr);height:clamp(320px,calc(95dvh - 275px),505px)}
+.roughStage{display:grid;grid-template-rows:minmax(0,1fr) 43px 48px;min-width:0;background:#131418}
+#roughVideo{height:100%;max-height:none;background:#0b0c0e;object-fit:contain}
+#roughSeek{flex:1;padding:0;cursor:ew-resize}
+#roughTime{font-size:12px;color:#c9c9d2;white-space:nowrap}
+#roughPlay{color:#c7beff;min-width:64px}
+.roughActions{border-top:1px solid var(--line);background:#1b1c22}
+#roughName,#roughChoices>b,#roughOrder span{margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#roughName{font-weight:500}
+#roughStar[aria-pressed=true],#roughChoices [data-mark=star] em{color:#ffd081}
+#roughPick{background:#35314c;color:#d6d0ff}
+.roughBin{display:grid;min-height:0;grid-template-rows:43px 1fr;border-left:1px solid var(--line)}
+.roughBin .bar{border-bottom:1px solid var(--line)}
+#roughChoices{overflow-y:auto;scrollbar-width:thin;padding:0 9px 10px}
+#roughChoices>b{display:block;margin:12px 6px 5px;color:#dedde8;font-size:12px}
+#roughChoices button{display:grid;grid-template-columns:20px 1fr 47px 52px;width:100%;padding:7px 9px 7px 3px;align-items:center;color:#b9bbc7;font-size:12px;text-align:right}
+#roughChoices button[aria-pressed=true],#roughOrder button[aria-pressed=true]{background:#38354b;color:white;box-shadow:inset 0 0 0 1px var(--accent)}
+#roughChoices em{text-align:center;color:#b9b1fc;font-style:normal}
+#roughChoices span:nth-child(2){text-align:left;padding-inline:6px}
+#roughChoices span:last-child{color:#98dcca}
+#roughChoices i{display:block;position:relative;width:100%;background:#484955;height:3px;border-radius:1px;margin-top:5px}
+#roughChoices i i{position:absolute;top:0;margin:0;background:#999baa}
+#roughChoices .chosen i i{background:#c3b9ff}
+#roughChoices [data-mark=skip] span{color:#92929e;text-decoration:line-through}
+.roughEdit{padding:6px 16px 15px;border-block:1px solid var(--line)}
+#rough .roughEdit .bar{padding:0 0 6px}
+#roughSuggest{margin-right:auto;color:#c4bcf7}
+#roughOrder{display:flex;min-height:62px;gap:3px;background:#141519;overflow-x:auto;scrollbar-width:thin;border-radius:7px}
+#roughOrder button{display:flex;gap:10px;flex:1 0 190px;background:#2b2d36;align-items:center;text-align:left;padding:6px 12px 6px 7px}
+#roughOrder button:hover{background:#3c3d49}
+#roughOrder img{width:86px;height:48px;border-radius:4px;background:#1d1c22}
+.roughBottom{min-height:62px}
+.roughBottom input{width:auto}
+.roughBottom label{font-size:12px;color:#c1c1cc;flex:none}
+#roughNote{margin-right:auto;color:#a5dbce}
+#roughNote.problem{color:#ffba9a}
+#roughKeep{background:#32333c}
+@media(max-width:930px){
+  .roughDesk{grid-template-columns:minmax(0,1fr) 278px}
+  #rough .bar{padding-inline:9px;gap:5px}
+  #rough button{padding-inline:7px}
+  #roughOrder img{width:64px;height:37px}
+}
+@media(max-width:720px){
+  .roughDesk{display:block;height:auto}
+  .roughStage{grid-template-rows:32dvh 42px 46px}
+  .roughBin{height:190px}
+  #rough .roughBottom,#rough .roughEdit .bar{flex-wrap:wrap;padding-block:6px}
+  #roughNote{order:3;width:100%}
+  #roughTime{font-size:10px}
+  .roughTop strong{font-size:14px}
+}
+
 /* One source and one clean output share the decoder and playhead. */
 #cut #cameraOpen{width:100%;background:#36334a;color:#d8cfff;margin-bottom:10px}
 #cut #cameraOpen:hover{background:#494366}

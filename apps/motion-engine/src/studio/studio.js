@@ -5,6 +5,7 @@ import {setupLayout,formatMove,positionAt} from './layout-ui.js';
 import {asFormat,formats,safeArea,placement,styleOf,arrange,offsetAt} from './layout.js';
 import {setupSequence} from './sequence-ui.js';
 import {setupCutReview} from './cut-ui.js';
+import {setupRough} from './rough-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
@@ -496,7 +497,13 @@ const editClip=setupMedia({getScene:()=>scene,append:sequenceUI.append,api,notic
   modify(t=>t.clip=clip);
   seek(clip.atFrame);
 }});
-const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,
+const reviewAssembly=setupRough({api,button,player,stop,get:()=>scene,commit:(transform,apply)=>{
+  studio.change(transform);
+  if(apply)frame=0;
+  refresh();
+  notice((apply?'已采用粗剪，可撤销':'草稿已保留，时间线没变')+'。请保存作品。');
+}});
+const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,
   get:()=>({studio,scene,id:instanceId,frame,image:picture()}),
   pick:id=>{
     instanceId=id;

@@ -195,7 +195,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     $('ticks').replaceChildren(...Array.from({length:7},(_,i)=>el('span',+(i*len/180).toFixed(2)+'s')));
     $('aspect').hidden=!!t.series;
     for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===aspectOf(t));
-    for(const id of ['library','trace','sourceTime','stock'])$(id).hidden=!s;
+    for(const id of ['library','trace','sourceTime','stock','roughOpen'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
     $('timing').hidden=!o||(!s&&o.kind!=='component');
     if(!s&&o?.kind==='component'){

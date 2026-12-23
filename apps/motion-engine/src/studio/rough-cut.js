@@ -84,7 +84,10 @@ export function dialogueCopy(t,draft,index,trimBeds=false){
   copy.revision=1;
   // A new file does not inherit AI permissions or the source undo stack.
   if(copy.sequence.selects)copy.sequence.selects.share=false;
-  delete copy.sequence.dialogue;
+  if(copy.sequence.captions){
+    for(const e of copy.sequence.captions.edits)delete e.shared;
+    for(const l of copy.sequence.dialogue.lines)delete l.shared;
+  }else delete copy.sequence.dialogue;
   const local=structuredClone(draft);
   for(const l of local.lines)delete l.shared;
   const doc=openProject(copy);

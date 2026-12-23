@@ -1,6 +1,7 @@
 import {validSize,validateRegions,pinned,dimensions} from './regions.js';
 import {validateSelects} from './selects.js';
 import {validateDialogue} from './dialogue.js';
+import {validateCaptions,reconcileCaptions} from './captions.js';
 export {framing,dimensions,aspectOf} from './regions.js';
 
 // Frame intervals are always half-open, on the 30 fps project clock.
@@ -50,6 +51,7 @@ export function appendAsset(t,asset,from,count,sound=true){
 // Existing R5 layers keep absolute times. Never silently orphan a link.
 export function reconcileCuts(before,after){
   if(!before.sequence||!after.sequence)return;
+  reconcileCaptions(before.sequence,after.sequence);
   const old=pictures(before.sequence),next=pictures(after.sequence);
   const byId=new Map(next.map(c=>[c.id,c]));
   const layers=after.shots[0].objects;
@@ -137,6 +139,7 @@ export function validateSequence(t){
         natural(c.gain) && c.gain<=100,'请检查音轨、音量或声音出点，声音须在成片内');
     }
   }
+  validateCaptions(s);
   requireValue(s.focus==null||ids.has(s.focus),'选中对象已不存在');
 }
 

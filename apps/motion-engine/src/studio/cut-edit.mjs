@@ -125,7 +125,12 @@ export function reviewCut(studio,request,apply=false){
   // Run the same link, lock, animation and validation rules on a disposable
   // controller. The real history is touched only after all checks succeed.
   const draft=openProject(t);
-  if(changed)draft.change(change);
+  try{if(changed)draft.change(change);}
+  catch(err){
+    if(!err.caption)throw err;
+    conflicts.push(err.caption);
+    return {report};
+  }
   const preview=draft.getState().timeline;
   const picture=pictureChanges(t,preview);
   const affected=new Set(diff.filter(d=>d.kind==='layer').map(d=>d.id));

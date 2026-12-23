@@ -98,7 +98,7 @@ export function setupCutReview({api,stop,get,accept}){
       status(r.conflicts.length+' 处冲突，当前提案无法采用',true);
       for(const item of r.conflicts){
         const short=item.reason==='TIME_LOCKED'?'，还差 '+item.shortBy+' 帧（'+time(item.shortBy)+'）':'';
-        row(item.id,'第 '+item.at+' 帧 · '+reasons[item.reason]+short,item.at,true);
+        row(item.id,'第 '+item.at+' 帧 · '+(item.reason==='CAPTION_EDIT'?'请先还原字幕第 '+item.row+' 句':reasons[item.reason])+short,item.at,true);
       }
       if(r.suggestedCount>c.count){
         room.hidden=false;

@@ -6,6 +6,7 @@ import {validateSequence,duration,dimensions,includesFrame} from './sequence.js'
 import {clipAt,frameView} from './regions.js';
 
 import {drawType} from './typography.js';
+import {drawCaptions} from './caption-layout.js';
 import {validateLayout,placement} from './layout.js';
 import {validateMotions,definition,drawMotion,textShadow} from './motion.js';
 import {modelLayers,validateModel,viewAt} from './model.js';
@@ -131,7 +132,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
       ctx.drawImage(image,(width-w)/2,(height-h)/2,w,h);
     }
   }
-  return visible(scene,instanceId).filter(o=>!o.span||includesFrame(o.span,frame)).map(o=>{
+  const boxes=visible(scene,instanceId).filter(o=>!o.span||includesFrame(o.span,frame)).map(o=>{
     const {x,y,alpha,style,type,size}=placement(ctx,scene,o,frame);
     ctx.save();
     if(o.entrance)ctx.globalAlpha=alpha;
@@ -165,4 +166,6 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     ctx.restore();
     return {id:o.id,x:x-w/2,y:y-h/2,w,h};
   });
+  drawCaptions(ctx,scene,frame);
+  return boxes;
 }

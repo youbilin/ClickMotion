@@ -231,7 +231,7 @@ export function setupDialogue({api,button,stop,get,commit}){
     seek.max=frames()-1;
     if(video.getAttribute('src')!==asset.media)video.src=asset.media;
     waveform();transcript();choose(0);
-    status('原片 '+origin()+' – '+last+' 帧 · 30 fps　拖动定位，试听检查剪口。字幕仅辅助选段，不烧录。');
+    status('原片 '+origin()+' – '+last+' 帧 · 30 fps　留草稿或采用后，可从「成片字幕」编辑和导出。');
   }
   async function load(a,file){
     pause();

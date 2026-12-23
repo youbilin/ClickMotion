@@ -76,7 +76,7 @@ const spanOf=(t,o)=>o.span??{at:0,count:duration(t)};
 
 // Use one constant adjustment for the full visible span. Planning with the
 // envelope avoids per-frame reflow and preserves animated paths and entrances.
-function envelope(ctx,t,o,{at,count}=spanOf(t,o)){
+export function envelope(ctx,t,o,{at,count}=spanOf(t,o)){
   let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
   const d=o.kind==='component'&&definition(t,o);
   for(let f=at;f<at+count;f++){

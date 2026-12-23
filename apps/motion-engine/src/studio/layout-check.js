@@ -1,5 +1,6 @@
 import {dimensions,aspectOf,duration,includesFrame} from './sequence.js';
 import {areasAt} from './regions.js';
+import {activeCaptions} from './caption-layout.js';
 import {definition,sampleField} from './motion.js';
 import {viewAt} from './model.js';
 import {partText} from './typography.js';
@@ -64,6 +65,12 @@ export function checkFrame(ctx,t,f,objects=t.shots[0].objects,limit=256){
   };
   const boxes=objects.filter(o=>(!o.span||includesFrame(o.span,f))&&(o.kind==='model'||hasText(t,o)))
     .flatMap(o=>rectangles(ctx,t,o,f,add));
+  for(const {row,type,box} of activeCaptions(ctx,t,f)){
+    const id=row.clips[0],part='字幕 #'+row.id;
+    boxes.push({id,part,box});
+    if(type.size<20)add('small',id,part);
+    if(type.overflow||outside(box,safeArea(t,true)))add('lines',id,part);
+  }
   const areas=areasAt(t,f);
   const [w,h]=dimensions(t),screen={left:0,top:0,right:w,bottom:h};
   for(const {id,region,kind,box,held,reason} of areas){

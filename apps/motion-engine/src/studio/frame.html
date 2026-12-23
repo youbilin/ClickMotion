@@ -3,6 +3,7 @@
 <script type="module">
 import {dimensions} from './sequence.js';
 import {paint,prepareModels} from './scene.js';
+import {captionLayout} from './caption-layout.js';
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
 window.prepareModels = scene=>prepareModels(scene,'/assets/');
@@ -10,6 +11,7 @@ window.prepareModels = scene=>prepareModels(scene,'/assets/');
 window.useProject = async scene=>{
   await window.prepareModels(scene);
   window.renderAt=(frame,png)=>window.renderFrame(scene,frame,png);
+  window.captionInk=()=>captionLayout(ctx,scene).map(({at,count,type,x,y})=>({at,count,type,x,y}));
 };
 window.renderFrame = async (scene,f,png) => {
   const [w,h]=dimensions(scene);

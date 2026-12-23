@@ -20,7 +20,7 @@ const badge=color=>{
 };
 const city=i=>i?.params.city||i?.id;
 
-export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,reviewCut,reviewAssembly}){
+export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,reviewCut,reviewAssembly,reviewCaptions}){
   const review=$('review');
   let view,request,original,frame,scene,studio,image,readId=0;
   review.onclose=()=>{readId++;view=request=scene=studio=image=null;};
@@ -84,6 +84,11 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
   function preview(){
     try{
       request=JSON.parse($('request').value);
+      if(request?.captions!==undefined&&scene.sequence){
+        reviewCaptions(request);
+        review.close();
+        return;
+      }
       if(request?.assembly!==undefined&&scene.sequence){
         reviewAssembly(request);
         review.close();

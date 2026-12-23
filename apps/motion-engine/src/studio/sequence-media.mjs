@@ -163,9 +163,13 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     return key+'/'+hashLayer([d.width,d.height,sampleMotion(d,o,f)]);
   }
   Object.assign(stats,{painted:0,reused:0,linked:0});
+  // Fingerprint the actual typeset glyphs and placement from the export
+  // canvas. A new cut or a tracked area can change placement without edits.
+  const captions=seq.captions?.burn?(await page.evaluate(()=>window.captionInk()))
+    .map(({at,count,...ink})=>({at,count,key:hashLayer(ink)})):[];
   for(let f=0;f<duration(t);f++){
     const deps=objects.filter(o=>!o.span||includesFrame(o.span,f))
-      .map(o=>fingerprint(o,f)).join(',');
+      .map(o=>fingerprint(o,f)).concat(captions.filter(c=>includesFrame(c,f)).map(c=>'cc/'+c.key)).join(',');
     const key=t.id+'/'+w+'/'+createHash('sha256').update(deps).digest('hex');
     const png=join(tmp,f+'.png');
     if(cache.has(key)){links.push([cache.get(key),png]);continue;}

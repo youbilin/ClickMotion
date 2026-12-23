@@ -7,6 +7,7 @@ import {setupSequence} from './sequence-ui.js';
 import {setupCutReview} from './cut-ui.js';
 import {setupRough} from './rough-ui.js';
 import {setupDialogue} from './dialogue-ui.js';
+import {setupCaptions} from './caption-ui.js';
 import {sequencePlayer} from './sequence-player.js';
 import {setupSeries} from './series-ui.js';
 import {visible,member} from './components.js';
@@ -283,6 +284,7 @@ function refresh(){
   }
   layout.inspect(scene,o);
   sequenceUI.refresh(scene,selected,o);
+  captions.timeline(scene);
   draw();
 }
 $('new').onclick=()=>load(project());
@@ -510,7 +512,13 @@ setupDialogue({api,button,stop,get:()=>scene,commit:(transform,apply)=>{
   refresh();
   notice((apply?'已采用对白剪辑，可撤销':'已保留两版草稿')+'。请保存作品。');
 }});
-const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,
+const captions=setupCaptions({get:()=>({scene,frame}),ready:models.ready,stop,notice,commit:(transform,f)=>{
+  studio.change(transform);
+  frame=f;
+  refresh();
+  notice('已采用成片字幕，可撤销。请保存作品。');
+}});
+const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,reviewCaptions:captions.review,
   get:()=>({studio,scene,id:instanceId,frame,image:picture()}),
   pick:id=>{
     instanceId=id;

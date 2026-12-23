@@ -5,6 +5,7 @@ import {readObjects,reviewChanges} from './proposals.js';
 import {readParts} from './part-brief.mjs';
 import {readCuts,reviewCut} from './cut-edit.mjs';
 import {readSelects} from './selects.js';
+import {readDialogue} from './dialogue-media.mjs';
 import {previewAssembly} from './rough-cut.js';
 
 // The MCP host selects one saved project. Tool arguments cannot grant access.
@@ -18,6 +19,7 @@ export function studioTool(args,allowed){
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
     if(args.action==='studio-read'){
+      if(args.view==='dialogue')return {ok:true,...readDialogue(studio.getState().timeline,args)};
       if(args.view==='selects')return {ok:true,...readSelects(studio.getState().timeline,args)};
       if(args.view==='layout')return import('./layout-brief.mjs')
         .then(({readLayout})=>readLayout(studio.getState().timeline,args))

@@ -1,5 +1,6 @@
 import {validSize,validateRegions,pinned,dimensions} from './regions.js';
 import {validateSelects} from './selects.js';
+import {validateDialogue} from './dialogue.js';
 export {framing,dimensions,aspectOf} from './regions.js';
 
 // Frame intervals are always half-open, on the 30 fps project clock.
@@ -112,6 +113,7 @@ export function validateSequence(t){
       natural(r.videoStream) && (natural(r.audioStream)||r.audioStream==='mute'),'素材信息无效');
   }
   validateSelects(s);
+  validateDialogue(s);
   const length=duration(t);
   requireValue(length<=limit,'本轮最长 30 秒');
   for(const o of t.shots[0].objects){
@@ -130,7 +132,8 @@ export function validateSequence(t){
         requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');
       }
     }else{
-      requireValue(!c.crop && c.camera===undefined && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
+      requireValue((c.independent===undefined||typeof c.independent==='boolean') &&
+        !c.crop && c.camera===undefined && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
         natural(c.gain) && c.gain<=100,'请检查音轨、音量或声音出点，声音须在成片内');
     }
   }

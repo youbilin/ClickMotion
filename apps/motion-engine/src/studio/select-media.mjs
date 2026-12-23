@@ -17,12 +17,29 @@ async function decode(file,args){
   return result.stdout;
 }
 
+function activity(pcm,frames){
+  const threshold=(32768*10**(settings.db/20))**2;
+  return Array.from({length:frames},(_,f)=>{
+    let energy=0;
+    for(let i=f*6400;i<(f+1)*6400;i+=2)energy+=pcm.readInt16LE(i)**2;
+    return energy/3200>=threshold?1:0;
+  });
+}
+
+export async function soundActivity(dir,a){
+  if(a.ref.audioStream==='mute')return null;
+  const file=join(dir,a.media);
+  const pcm=await decode(file,['-map','0:a:0','-ac','2','-ar','48000','-f','s16le']);
+  if(pcm.length<a.ref.frameCount*6400||await sha256File(file)!==a.ref.proxyDigest)
+    throw new Error('素材解码不完整或版本已变更');
+  return activity(pcm,a.ref.frameCount);
+}
+
 function rank(gray,pcm,frames){
   const count=Math.min(frames,takeLength),lag=Math.min(settings.lag,count-1);
-  const changes=[],sound=[];
+  const changes=[],sound=pcm?activity(pcm,frames):[];
   const {width,tileW,tileH}=settings;
   const tiles=new Uint8Array(pixels/(tileW*tileH));
-  const threshold=(32768*10**(settings.db/20))**2;
   for(let f=0;f<frames;f++){
     let changed=0;
     tiles.fill(0);
@@ -33,11 +50,6 @@ function rank(gray,pcm,frames){
       if(!tiles[tile]){tiles[tile]=1;changed++;}
     }
     changes.push(changed/tiles.length);
-    if(pcm){
-      let energy=0;
-      for(let i=f*6400;i<(f+1)*6400;i+=2)energy+=pcm.readInt16LE(i)**2;
-      sound.push(energy/3200>=threshold?1:0);
-    }
   }
   const mean=(values,from,end)=>values.slice(from,end).reduce((a,b)=>a+b,0)/(end-from);
   const pool=[];

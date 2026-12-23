@@ -27,6 +27,23 @@ test('edit a split cue, audition and save one private fork, undo and reopen both
     await p.waitForFunction(()=>document.querySelector('#state').textContent==='已保存');
   };
   await p.goto(host.url);
+  // Decode the next take of one MP4 without disturbing the visible one.
+  await p.evaluate(async seq=>{
+    const {sequencePlayer}=await import('./sequence-player.js');
+    const player=sequencePlayer({draw(){},notice(){},playing:()=>false});
+    const clip=seq.clips[0];
+    seq.clips=[{...clip,count:30},{...clip,from:90,count:30}];
+    player.sync(seq);
+    window.checkCuts=()=>{
+      const first=player.picture(seq,0);
+      if(!first||first.seeking)return false;
+      const second=player.picture(seq,30);
+      return !!second&&!second.seeking&&first!==second&&first.currentTime<.05&&Math.abs(second.currentTime-3)<.05;
+    };
+    window.closeCuts=()=>player.sync(null);
+  },scene.sequence);
+  await p.waitForFunction(()=>window.checkCuts());
+  await p.evaluate(()=>window.closeCuts());
   for(const id of ['open','files button','dialogueOpen'])await click(id);
   await wait('dtApply:enabled');
   await p.selectOption('#dtAsset',scene.sequence.assets[2].id);

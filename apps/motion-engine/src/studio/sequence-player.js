@@ -12,21 +12,29 @@ export function sequencePlayer({draw,notice,playing}){
     nodes.clear();
   }
   function sync(seq){
-    const keep=new Set(seq?.assets.map(a=>a.media));
+    const keep=new Map(seq?.assets.map(a=>[a.media,a]));
+    // A jump within one file cannot seek the visible decoder without
+    // interrupting playback. Allocate one alternate only for such runs.
+    for(const [i,c] of (seq?.clips??[]).entries()){
+      if(i&&c.asset===seq.clips[i-1].asset){
+        const a=assetFor(seq,c);
+        keep.set(a.media+'#next',a);
+      }
+    }
     for(const [id,v] of videos)if(!keep.has(id)){
       v.onloadeddata=v.onseeked=v.onerror=null;
       v.pause();v.removeAttribute('src');v.load();
       videos.delete(id);buffers.delete(id);
     }
-    for(const a of seq?.assets||[]){
-      if(videos.has(a.media))continue;
+    for(const [key,a] of keep){
+      if(videos.has(key))continue;
       const v=document.createElement('video');
       v.muted=true;
       v.preload='auto';
       v.playsInline=true;
       v.onloadeddata=v.onseeked=()=>{if(!playing())draw();};
       v.onerror=()=>notice(a.name+' · 无法解码预览，请检查文件');
-      videos.set(a.media,v);
+      videos.set(key,v);
       v.src=a.media;
     }
   }
@@ -84,11 +92,15 @@ export function sequencePlayer({draw,notice,playing}){
     const cuts=pictures(seq);
     const index=cuts.findIndex(c=>includesFrame(c,frame));
     if(index<0)return;
-    const clip=cuts[index],active=videos.get(assetFor(seq,clip).media);
+    const decoder=i=>{
+      const key=assetFor(seq,cuts[i]).media;
+      return (i%2&&videos.get(key+'#next'))||videos.get(key);
+    };
+    const clip=cuts[index],active=decoder(index);
     for(const v of videos.values())if(v!==active&&!v.paused)v.pause();
     const next=cuts[index+1];
     if(next){
-      const v=videos.get(assetFor(seq,next).media),time=(next.from+.2)/30;
+      const v=decoder(index+1),time=(next.from+.2)/30;
       if(v!==active&&v.readyState>=1&&!v.seeking&&Math.abs(v.currentTime-time)>.002)v.currentTime=time;
     }
     const sec=(clip.from+frame-clip.at+.2)/30;

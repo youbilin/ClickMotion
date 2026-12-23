@@ -41,6 +41,10 @@ test('10/20s plans avoid audible edges, repeat original, preserve gain, support 
   const s=t.sequence;
   s.sounds[0].gain=38;
   d.lines[0].shared=true;
+  const short=d.versions[0];
+  assert.ok(short[0].from<d.lines[0].from);
+  assert.ok(short.at(-1).from+short.at(-1).count>d.lines.at(-1).from+d.lines.at(-1).count);
+  assert.ok(Math.abs(d.lines[0].from-short[0].from-(short[0].from+short[0].count-d.lines[1].from-d.lines[1].count))<=1);
   for(const [i,picks] of d.versions.entries()){
     assert.equal(lengthOf(picks),(i+1)*300);
     assert.equal(splitLines(d.lines,picks).length,0);

@@ -61,11 +61,14 @@ export function plan(n,lines,activity,target){
   if(n<=target&&!lines.some(l=>l.cutIn||l.cutOut))return [{from:0,count:n}];
   const safe=Array.from({length:n+1},(_,f)=>!lines.some(l=>
     l.from<f&&f<endOf(l)||l.cutIn&&f===0||l.cutOut&&f===n));
-  const prefix=[0],speech=[0];
+  const prefix=[0],speech=[0],first=[],last=[0];
   for(let f=0;f<n;f++){
-    prefix.push(prefix[f]+(lines.some(l=>l.from<=f&&f<endOf(l))?1:0));
+    const covered=lines.some(l=>l.from<=f&&f<endOf(l));
+    prefix.push(prefix[f]+(covered?1:0));
+    last.push(covered?f+1:last[f]);
     speech.push(speech[f]+(activity?.[f]??0));
   }
+  for(let f=n-1;f>=0;f--)first[f]=prefix[f+1]>prefix[f]?f:first[f+1];
   const fee=safe.map((_,f)=>quiet(activity,f)===false?80:0);
   const parts=Math.min(Math.ceil(n/150),target/150);
   const bounds=[0];
@@ -85,8 +88,12 @@ export function plan(n,lines,activity,target){
       for(let b=a+1;b<=bounds[i];b++)if(safe[b]){
         const count=b-a,covered=prefix[b]-prefix[a];
         if(count<Math.min(24,n)||lines.length&&!covered)continue;
-        const score=covered*2+(speech[b]-speech[a])*.5-fee[a]-fee[b]-
-          Math.abs(count-target/(bounds.length-1))*.4;
+        // Prefer balanced handles to an arbitrary earliest start. Favor
+        // the opening and ending lines when speech coverage is similar.
+        const imbalance=covered?Math.abs((first[a]-a)-(b-last[b])):0;
+        const bookends=covered?Number(!prefix[a])+Number(prefix[b]===prefix[n]):0;
+        const score=covered*2+(speech[b]-speech[a])*.5-fee[a]-fee[b]+bookends*12-
+          Math.abs(count-target/(bounds.length-1))*.4-imbalance*.02;
         if(!options[count]||score>options[count].score)options[count]={score,from:a,count};
       }
     }

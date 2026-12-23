@@ -149,6 +149,7 @@ export function setupDialogue({api,button,stop,get,commit}){
   function choose(i){
     index=i;render();jump(current().from);
     $('Picks').children[i].scrollIntoView({block:'nearest',inline:'nearest'});
+    $('Lines').querySelector('.active')?.scrollIntoView({block:'nearest'});
   }
   function update(list,i){
     if(list.length>12||lengthOf(list)>900){

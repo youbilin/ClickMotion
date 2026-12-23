@@ -73,6 +73,20 @@ test('move unequal takes with exact sync audio, keep an independent bed and reje
   doc.change(n=>movePicture(n.sequence,0,1,false));
   assert.equal(doc.getState().timeline.sequence.sounds[0].at,0);
 });
+test('repeated identical takes retain separate mixes and edited text when swapping slots',()=>{
+  const t=fixture(),s=t.sequence;
+  s.clips=[];s.sounds=[];
+  appendAsset(t,a,0,60);appendAsset(t,a,0,60);
+  s.sounds[1].gain=33;
+  putCaption(s,captionRows(s)[2],{text:'第二遍'});
+  const doc=openProject(t);
+  doc.change(n=>movePicture(n.sequence,0,1,true));
+  const result=doc.getState().timeline.sequence;
+  assert.deepEqual(result.sounds.map(v=>[v.at,v.gain]),[[60,80],[0,33]]);
+  assert.equal(captionRows(result)[0].text,'第二遍');
+  assert.equal(captionRows(result)[2].text,'甲：几点？');
+  assert.deepEqual(doc.undo().timeline.sequence,s);
+});
 test('reorder and save preserve the edited use, conflict identifies a precise frame and undo restores',()=>{
   const t=fixture(),s=t.sequence;
   putCaption(s,captionRows(s)[2],{text:'第二次',portrait:'top',shared:true});

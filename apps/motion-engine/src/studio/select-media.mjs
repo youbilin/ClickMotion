@@ -7,9 +7,9 @@ import {verifySequence} from './sequence-media.mjs';
 import {sha256File} from '../media/inspect-media.mjs';
 import {takeLength} from './selects.js';
 
-// Sample only verified, upright proxies. Per frame: fraction of luma pixels
-// changed over 100 ms, and stereo RMS above -42 dBFS. No raw data persists.
-const settings={width:48,height:27,lag:3,delta:14,db:-42,step:15,takeLength};
+// Sample only verified, upright proxies. Per frame: fraction of 4x3 tiles
+// changed over 200 ms, and stereo RMS above -42 dBFS. No raw data persists.
+const settings={width:96,height:54,tileW:4,tileH:3,lag:6,delta:14,db:-42,step:15,takeLength};
 const pixels=settings.width*settings.height;
 async function decode(file,args){
   const result=await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-i',file,...args,'-'],
@@ -20,12 +20,19 @@ async function decode(file,args){
 function rank(gray,pcm,frames){
   const count=Math.min(frames,takeLength),lag=Math.min(settings.lag,count-1);
   const changes=[],sound=[];
+  const {width,tileW,tileH}=settings;
+  const tiles=new Uint8Array(pixels/(tileW*tileH));
   const threshold=(32768*10**(settings.db/20))**2;
   for(let f=0;f<frames;f++){
     let changed=0;
-    if(f>=lag)for(let i=f*pixels;i<(f+1)*pixels;i++)
-      if(Math.abs(gray[i]-gray[i-lag*pixels])>=settings.delta)changed++;
-    changes.push(changed/pixels);
+    tiles.fill(0);
+    if(f>=lag)for(let p=0;p<pixels;p++){
+      const i=f*pixels+p;
+      if(Math.abs(gray[i]-gray[i-lag*pixels])<settings.delta)continue;
+      const tile=Math.floor(p/(width*tileH))*(width/tileW)+Math.floor(p%width/tileW);
+      if(!tiles[tile]){tiles[tile]=1;changed++;}
+    }
+    changes.push(changed/tiles.length);
     if(pcm){
       let energy=0;
       for(let i=f*6400;i<(f+1)*6400;i+=2)energy+=pcm.readInt16LE(i)**2;
@@ -57,7 +64,7 @@ async function scan(dir,a,durationMs){
   const pcm=ref.audioStream==='mute'?null:await decode(file,['-map','0:a:0','-ac','2','-ar','48000','-f','s16le']);
   if(gray.length!==n*pixels||pcm&&pcm.length<n*6400||await sha256File(file)!==ref.proxyDigest)
     throw new Error('素材解码不完整或版本已变更');
-  const analyzer={id:'proxy-activity',version:'1',inputDigest:createHash('sha256')
+  const analyzer={id:'proxy-activity',version:'2',inputDigest:createHash('sha256')
     .update(JSON.stringify([ref,settings])).digest('hex')};
   const records=[];
   const picks=rank(gray,pcm,n);

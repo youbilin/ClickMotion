@@ -99,7 +99,6 @@ test('rough cut preserves hand keys, framing, gain, followed layers and refuses 
     assert.deepEqual(edit.getState().timeline,copy);
   }
   s.sounds.shift();
-  studio.undo();
   const muted=openProject(t);
   muted.change(next=>assemble(next,s.selects));
   assert.equal(muted.getState().timeline.sequence.sounds.length,1);

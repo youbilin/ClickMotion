@@ -179,7 +179,7 @@ export function setupRough({api,button,player,stop,get,commit}){
       const s=scene.sequence;
       list=candidates(s,groups);
       const order=proposal?proposedOrder(scene,proposal):s.selects?.order??suggest(list);
-      draft={groups,order:[...order],share:s.selects?.share??false};
+      draft={groups,order:[...order],share:!!s.selects?.share&&s.selects.groups.length===groups.length};
       $('roughShare').checked=draft.share;
       $('roughInfo').textContent=(proposal?'提案 · ':'')+groups.length+' 份素材，'+list.length+' 段候选。每份可选一段，试听使用原声。';
       $('roughBody').hidden=false;

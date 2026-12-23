@@ -4,6 +4,8 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
+Use **对白剪辑** with timed SRT or VTT cues to audition cuts, keep lines intact and save two independent edits from one MP4. On Windows with the local Huihui Desktop voice, run `node scripts/luna-example.mjs --render` to try the 10- and 20-second LUNA edits. See the [Round 15 guide](docs/ROUND-15.md) for separate music, line permissions and decoded audio checks.
+
 Run `node scripts/tide-example.mjs --render` for **选段与粗剪**. Review three original MP4s in TIDE, audition each take and try the generated shot order proposal. Keep a draft or adopt the sequence with one undo. The [Round 14 guide](docs/ROUND-14.md) covers opt-in AI summaries, the 15-second sample and decoded output checks.
 
 Try **双向修复** with `node scripts/relay-example.mjs --render`. Open RELAY at frame 65 to see two runners pass. Select the orange interval, then undo twice from the saved version to try restoring the track from one correction. See the [Round 13 guide](docs/ROUND-13.md).

@@ -1,3 +1,4 @@
+import {setupFocus} from './focus-ui.js';
 import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
 import {duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
@@ -258,6 +259,7 @@ function refresh(){
   const o=target();
   models.inspect(o);
   motions.inspect(scene,o);
+  inspectFocus(scene,o);
   $('editMotion').disabled=!!o?.locked;
   $('inspector').hidden=!o;
   $('hint').hidden=!!o;
@@ -489,6 +491,9 @@ setupAuthor({get:()=>({scene,frame,o:target(),ids:groupIds()}),stop,button,notic
     if(target()?.span&&!includesFrame(target().span,frame))seek(target().span.at);
   }
 });
+const inspectFocus=setupFocus({get:()=>({scene,frame,o:target()}),stop,save,notice,commit:fn=>{
+  studio.change(fn);refresh();
+}});
 const motions=setupMotions({get:()=>({scene,frame,o:target()}),add:addLayer,draw,stop,modify,button,seek});
 const models=setupModels({get:()=>({scene,frame,o:target()}),run,stop,edit,add:addLayer,draw,seek,notice,button});
 const layout=setupLayout({get:()=>({scene,frame,o:target()}),modify,stop,seek,select,notice,ready:models.ready});

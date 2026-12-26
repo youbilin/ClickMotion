@@ -1,3 +1,4 @@
+import {reviewFocus} from './focus.js';
 import {aspectOf,duration} from './sequence.js';
 import {assignLayer, member, setParameters} from './components.js';
 
@@ -56,6 +57,7 @@ export function recolor(scene,theme){
 // the current revision. All accepted changes are committed as one undo unit.
 export function reviewChanges(studio,request,apply=false){
   const {timeline:scene,revision}=studio.getState();
+  if(scene.aiScope||request?.scope!==undefined)return reviewFocus(studio,request,apply);
   const {projectId,component,version,baseRevision,changes}=request;
   check(projectId===scene.id,'PROJECT_MISMATCH');
   check(component===scene.series?.type && version===scene.series?.version,'COMPONENT_VERSION_MISMATCH');

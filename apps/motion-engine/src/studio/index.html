@@ -10,7 +10,7 @@
   <input id="name" aria-label="作品名称" maxlength="80">
   <small id="state"></small>
   <button id="undo" title="撤销 Ctrl+Z">↶</button><button id="redo" title="重做 Ctrl+Y">↷</button>
-  <button id="propose">修改提案</button><button id="save">保存</button><button id="export" class="primary">导出 MP4</button>
+  <button id="focusChip" hidden></button><button id="propose">修改提案</button><button id="save">保存</button><button id="export" class="primary">导出 MP4</button>
 </header>
 <main>
   <aside>
@@ -56,6 +56,7 @@
     <p id="hint">添加文字或圆形，拖动画布上的对象来定位。</p>
     <button id="lock" hidden>锁定图层</button>
     <div id="inspector" hidden>
+      <button id="focusStart" hidden>限定 AI 修改范围…</button>
       <input id="layerName" aria-label="图层名称" placeholder="图层名称" maxlength="48">
       <textarea id="copy" rows="2" aria-label="标题文字" maxlength="256"></textarea>
       <div id="formatTools" hidden>
@@ -298,6 +299,13 @@
     </div>
   </div>
   <small id="message" role="status"></small>
+</dialog>
+<dialog id="focusDialog" aria-label="限定 AI 修改范围">
+  <div class="bar"><strong>限定 AI 修改范围</strong><button id="focusCancel">取消</button></div>
+  <h3 id="focusLabelText"></h3>
+  <div id="focusFields"></div>
+  <p id="focusNote" role="status"></p>
+  <div class="bar"><button id="focusClear">恢复工程范围并保存</button><button id="focusSave" class="primary">保存并下载 JSON</button></div>
 </dialog>
 <dialog id="review">
   <div class="bar"><strong>修改提案</strong><button id="cancelReview">取消</button></div>

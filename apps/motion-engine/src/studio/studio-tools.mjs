@@ -1,3 +1,4 @@
+import {focusBrief} from './focus.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {openProject} from './scene.js';
@@ -19,6 +20,13 @@ export function studioTool(args,allowed){
     if(!stat.isFile() || stat.size>32*1024*1024)throw new Error();
     const data=JSON.parse(fs.readFileSync(allowed,'utf8'));
     const studio=openProject(data);
+    const timeline=studio.getState().timeline;
+    if(timeline.aiScope||args.view==='focus'||args.proposal?.scope!==undefined){
+      if(args.action==='studio-read')return {ok:true,...focusBrief(timeline,args)};
+      if(args.action!=='studio-propose')throw new Error('INVALID_ACTION');
+      const {diff,conflicts,revision}=reviewChanges(studio,args.proposal);
+      return {ok:true,revision,diff,conflicts,applied:false};
+    }
     if(args.action==='studio-read'){
       if(args.view==='captions')return {ok:true,...readCaptions(studio.getState().timeline,args)};
       if(args.view==='dialogue')return {ok:true,...readDialogue(studio.getState().timeline,args)};

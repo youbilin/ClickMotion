@@ -1,3 +1,4 @@
+import {asFormat} from './layout.js';
 import {definition} from './motion.js';
 import {bindingCounts} from './motion-author.js';
 import {member,setParameters} from './components.js';
@@ -9,8 +10,8 @@ import {reviewChanges,recolor} from './proposals.js';
 const $=id=>document.getElementById(id);
 const colors=['#f5bf72','#91cddc','#f99978','#a1d2be','#cfb6dc','#efa9ae'];
 const names={metalness:'金属度',roughness:'粗糙度',light:'光照方向',power:'光照强度',yaw:'环绕',pitch:'俯仰',zoom:'推拉',city:'城市',route:'路线',theme:'主题色',entrance:'入场帧数',size:'尺寸',text:'文字',color:'颜色'};
-const reasons={MODIFIED:'已手动修改',LOCKED:'已锁定',ANIMATED:'使用关键帧'};
-const errors={PROJECT_MISMATCH:'提案属于其他作品',COMPONENT_VERSION_MISMATCH:'组件版本已变更',
+const reasons={STALE:'版本已变化，请重新读取',MODIFIED:'已手动修改',LOCKED:'已锁定',ANIMATED:'使用关键帧'};
+const errors={SCOPE_MISMATCH:'提案超出当前 AI 范围，请重新下载',SCOPE_STALE:'对象或绑定已改变，请重新限定范围',INVALID_PATCH:'提案格式有误，请只改 patch 内的值',PROJECT_MISMATCH:'提案属于其他作品',COMPONENT_VERSION_MISMATCH:'组件版本已变更',
   INVALID_BASE_REVISION:'工程版本无效',FIELD_NOT_EXPOSED:'提案修改了未开放的属性',
   TARGET_NOT_FOUND:'找不到目标对象',INVALID_CHANGES:'缺少修改列表',DUPLICATE_FIELD:'重复修改同一属性'};
 const badge=color=>{
@@ -63,7 +64,9 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
   }
 
   function render(){
-    const t=original||!view?scene:view.preview;
+    const candidate=original||!view?scene:view.preview;
+    const scope=view&&request?.scope&&scene.aiScope;
+    const t=scope?asFormat(candidate,scope.aspect):candidate;
     $('looking').textContent=(city(member(t,view?.id))||t.name)+(original?' · 原版':' · 预览');
     $('compare').textContent=original?'查看预览':'查看原版';
     const [w,h]=dimensions(t);
@@ -73,7 +76,10 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
     $('proof').style.maxWidth=w<h?'240px':'';
     const ctx=$('proof').getContext('2d');
     const part=view?.objectId&&t.shots[0].objects.find(o=>o.id===view.objectId);
-    if(part?.kind==='component'&&!includesFrame(part.span,frame)){
+    if(scope&&part&&frame!==scope.frame){
+      $('looking').textContent='单独查看对象 · 第 '+scope.frame+' 帧'+(original?' · 原版':' · 预览');
+      paint(ctx,{...t,shots:[{id:'main',objects:[part]}]},scope.frame);
+    }else if(part?.kind==='component'&&!includesFrame(part.span,frame)){
       // Never show an unrelated video frame behind an off-playhead edit.
       const f=part.span.at+Math.min(42,part.span.count-1);
       $('looking').textContent='单独查看组件 · 第 '+f+' 帧'+(original?' · 原版':' · 预览');
@@ -84,6 +90,7 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
   function preview(){
     try{
       request=JSON.parse($('request').value);
+      if(scene.aiScope&&!request?.scope)throw new Error('SCOPE_MISMATCH');
       if(request?.captions!==undefined&&scene.sequence){
         reviewCaptions(request);
         review.close();

@@ -4,7 +4,7 @@ const words=new Intl.Segmenter('zh',{granularity:'word'});
 const joinLeft=/^[，。、！？：；…）】》」』”’％,.!?:;%)}\]]/u;
 const joinRight=/^[（【《「『“‘({\[]/u;
 const latin=/^[\p{Script=Latin}\p{N}_'’]/u;
-const font=size=>'bold '+size+'px "Segoe UI","Microsoft YaHei",sans-serif';
+const font=(size,weight=700)=>weight+' '+size+'px "Segoe UI","Microsoft YaHei",sans-serif';
 const caches=new WeakMap();
 function cache(ctx,key,fn){
   if(!caches.has(ctx))caches.set(ctx,new Map());
@@ -47,7 +47,7 @@ function wrap({chars,breaks},width,measure){
   return rows;
 }
 
-function block(ctx,rows,size){
+function block(ctx,rows,size,weight){
   const step=size*1.24;
   let w=0,h=rows.length*step;
   const lines=rows.map((text,i)=>{
@@ -56,24 +56,24 @@ function block(ctx,rows,size){
     h=Math.max(h,2*((m.actualBoundingBoxAscent||0)-y),2*((m.actualBoundingBoxDescent||0)+y));
     return {text,y};
   });
-  return {size,w,h,lines};
+  return {size,w,h,lines,...(weight!==700&&{weight})};
 }
 
-export function typeset(ctx,text,size,limits){
-  return cache(ctx,JSON.stringify([text,size,limits]),()=>{
+export function typeset(ctx,text,size,limits,weight=700){
+  return cache(ctx,JSON.stringify([text,size,limits,weight]),()=>{
     ctx.save();
     ctx.textAlign='center';
     ctx.textBaseline='middle';
-    ctx.font=font(size);
+    ctx.font=font(size,weight);
     try{
-      const base=block(ctx,[text],size);
+      const base=block(ctx,[text],size,weight);
       if(!limits)return base;
       const {width,height,lines}=limits;
       const paragraphs=text.split(/\r\n?|\n/);
       if(paragraphs.length===1&&base.w<=width&&base.h<=height)return base;
       const segments=paragraphs.map(paragraph);
       function trial(px,balance=false){
-        ctx.font=font(px);
+        ctx.font=font(px,weight);
         const metrics=new Map();
         function measure(s){
           if(!metrics.has(s))metrics.set(s,ctx.measureText(s));
@@ -91,7 +91,7 @@ export function typeset(ctx,text,size,limits){
           }
           return best;
         });
-        return block(ctx,rows,px);
+        return block(ctx,rows,px,weight);
       }
       const fits=r=>r.w<=width&&r.h<=height&&r.lines.length<=lines;
       let result=trial(size);
@@ -112,20 +112,20 @@ export function typeset(ctx,text,size,limits){
 }
 
 export function partText(ctx,p,d,smart){
-  const raw=typeset(ctx,p.text,p.size);
+  const raw=typeset(ctx,p.text,p.size,undefined,p.weight);
   if(smart){
     // Component titles keep their authored single-line slot and baseline.
     // Do not let a replacement overlap its neighbours by adding extra rows.
     const factor=Math.min(1,p.width/raw.w,d.height/raw.h);
     if(factor===1)return raw;
-    const fit=typeset(ctx,p.text,Math.max(Math.min(4,p.size),p.size*factor*.99));
+    const fit=typeset(ctx,p.text,Math.max(Math.min(4,p.size),p.size*factor*.99),undefined,p.weight);
     return {...fit,overflow:fit.w>p.width||fit.h>d.height};
   }
   return {...raw,w:Math.min(raw.w,p.width),compressed:raw.w>p.width*1.04,maxWidth:p.width};
 }
 
 export function drawType(ctx,box,x,y){
-  ctx.font=font(box.size);
+  ctx.font=font(box.size,box.weight);
   ctx.textAlign='center';
   ctx.textBaseline='middle';
   for(const line of box.lines){

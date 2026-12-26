@@ -159,6 +159,7 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     const {o,frame}=get();
     const clone=structuredClone(o);
     clone.id=crypto.randomUUID();
+    delete clone.codeKey;
     clone.label=((o.label||definition(get().scene,o).name).slice(0,43)+' 副本');
     for(const p of [clone,...clone.keys]){
       p.x+=p.x>640?-36:36;

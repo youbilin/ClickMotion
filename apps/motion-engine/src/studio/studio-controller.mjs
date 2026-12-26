@@ -79,7 +79,7 @@ export function createStudioController(initialTimeline, { saved, validate = () =
           const d=definition(next,o);
           const changed=old?.motion!==o.motion||definition(state.timeline,old)?.version!==d.version;
           for(const k of Object.keys(d.inputs)){
-            if(changed||old.params[k]!==o.params[k])fieldAudit.set('main:'+o.id+':$'+k,next.revision);
+            if(changed||old.params[k]!==o.params[k]||old.authored?.[k]!==o.authored?.[k])fieldAudit.set('main:'+o.id+':$'+k,next.revision);
           }
         }
         for(const k of new Set([...Object.keys(old||{}),...Object.keys(o)])){

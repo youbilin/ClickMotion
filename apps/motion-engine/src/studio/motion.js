@@ -21,7 +21,7 @@ const common={x:[-4096,4096],y:[-4096,4096],angle:[-3600,3600],scale:[0,8],opaci
 const box={width:[0,4096],height:[0,4096],stroke:[0,64]};
 const shapes={
   rect:{...box,radius:[0,1024]},ellipse:box,
-  text:{text:'text',size:[4,720],width:[1,4096]}
+  text:{text:'text',weight:[100,900],size:[4,720],width:[1,4096]}
 };
 export function partFields(kind){return {...common,...shapes[kind]};}
 export const partDefault=k=>k==='scale'||k==='opacity'?1:0;
@@ -81,7 +81,7 @@ export function defineMotion(d){
 
 export const definition=(scene,o)=>scene.motions?.find(d=>d.id===o.motion);
 export const instances=(scene,id)=>scene.shots[0].objects.filter(o=>o.kind==='component'&&o.motion===id);
-export const valueOf=(d,o,k)=>o.params[k]??d.inputs[k].default;
+export const valueOf=(d,o,k)=>o.params[k]??o.authored?.[k]??d.inputs[k].default;
 
 function validateParams(d,params){
   assert(record(params),'参数格式无效');
@@ -99,11 +99,19 @@ export function validateMotions(scene){
     ids.add(d.id);
   }
   assert(new TextEncoder().encode(JSON.stringify(library)).length<=49152,'工程内组件定义合计超过 48 KiB');
+  const keys=new Set();
+  for(const o of scene.shots[0].objects){
+    if(o.codeKey!==undefined){
+      assert(key(o.codeKey)&&!keys.has(o.codeKey)&&['component','model'].includes(o.kind),'代码实例名无效或重复');
+      keys.add(o.codeKey);
+    }
+  }
   let count=0;
   for(const o of scene.shots[0].objects.filter(o=>o.kind==='component')){
     const d=definition(scene,o);
     assert(d&&o.span&&!o.instance,'缺少定义或时间范围');
     validateParams(d,o.params);
+    if(o.authored!==undefined)validateParams(d,o.authored);
     count+=d.parts.length;
   }
   assert(count<=600,'工程内组件图形合计超过 600 个');
@@ -116,7 +124,7 @@ export function installMotion(scene,source){
     assert(d.version>old.version,'请提高版本号，当前为 v'+old.version);
     for(const o of affected){
       assert(!o.locked,'请先解锁 '+(o.label||o.id));
-      for(const k of Object.keys(o.params)){
+      for(const k of Object.keys({...o.authored,...o.params})){
         assert(old.inputs[k].type===d.inputs[k]?.type,'请保留原版本，参数已移除或类型变化 '+k);
       }
       validateParams(d,o.params);

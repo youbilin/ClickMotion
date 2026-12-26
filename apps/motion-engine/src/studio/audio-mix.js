@@ -1,10 +1,11 @@
-import {captionRows} from './captions.js';
+import {captionRows,dialogueOffset} from './captions.js';
 
 // The ducking guide is the edited subtitle range intersected with actual
 // aligned, unmuted source clips. Independent music cannot trigger itself.
 export function dialogueSpans(s){
   if(!s.captions||!s.dialogue)return [];
-  const original=s.sounds.filter(c=>c.asset===s.dialogue.asset&&!c.independent&&c.gain);
+  const original=s.sounds.filter(c=>!c.independent&&c.gain)
+    .map(c=>({...c,from:dialogueOffset(s,c)})).filter(c=>c.from!==null);
   const spans=[];
   for(const row of captionRows(s)){
     for(const c of original){
@@ -23,7 +24,7 @@ export function dialogueSpans(s){
   return merged;
 }
 
-// Local frame / linear amplitude pairs. Compute at most 901 values,
+// Local frame / linear amplitude pairs. Compute one value per local frame,
 // then discard collinear points before scheduling sample-accurate ramps.
 export function soundCurve(s,c){
   const {count,at,gain,fadeIn=0,fadeOut=0,duckDb=0}=c;

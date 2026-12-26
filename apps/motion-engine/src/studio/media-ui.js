@@ -1,10 +1,13 @@
+import {setupReel} from './reel-ui.js';
+import {maxFrames} from './sequence.js';
 import {frames,fps} from './scene.js';
 const $=id=>document.getElementById(id);
 export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,append}){
   const media=$('media'),sample=$('sample');
   let source,prepared,requestId=0,multi=false,label,owner;
   let stock=false;
-  const available=()=>stock?900:900-(owner?.sequence?.clips.reduce((sum,c)=>sum+c.count,0)||0);
+  const available=()=>stock?900:Math.min(900,maxFrames(owner?.sequence)-(owner?.sequence?.clips.reduce((sum,c)=>sum+c.count,0)||0));
+  const reel=setupReel({getScene,append,restore:report});
   function report(){
     ++requestId;
     prepared=null;
@@ -23,7 +26,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     sample.src=source.source;
     sample.currentTime=Math.max(0,+$('start').value);
   }
-  function showSource(data,c){
+  function showSource(data,c,browse=false){
     source=data;
     $('atLabel').hidden=$('focusLabel').hidden=multi;
     $('windowLabel').hidden=!multi;
@@ -42,10 +45,11 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     $('focus').value=c?.focus?(c.focus.bbox.nx===0?'left':c.focus.bbox.nx>.5?'right':'center'):'';
     $('place').textContent=hasClip()?'替换底层视频':'放入画布';
     if(multi){
-      $('end').value=Math.min(data.videoEndMs/1000,Math.min(300,available())/fps);
+      $('end').value=Math.min(data.videoEndMs/1000,Math.min(300,available()||150)/fps);
       $('place').textContent=stock?'仅加入素材库':owner.sequence?'追加镜头':'创建多段作品';
     }
     report();
+    reel.init(source,owner,label,multi&&!stock,browse||(!stock&&!available()));
     media.showModal();
   }
   function pick(mode,library=false){
@@ -53,7 +57,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     multi=mode;
     stock=library;
     owner=getScene();
-    if(mode && !available())return notice('时间线已满 30 秒，请先缩短镜头');
+    if(mode&&!available()&&owner.sequence?.longForm&&!stock)return notice('长片已满 3 分钟，请先缩短镜头');
     $('picker').click();
   }
   $('import').onclick=()=>pick(false);
@@ -73,7 +77,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     notice('');
     showSource(data);
   });
-  for(const id of ['audio','start','end','at','focus','handles'])$(id).onchange=report;
+  for(const id of ['audio','start','end','at','focus','handles'])$(id).onchange=()=>{if(!reel.update())report();};
   $('preview').onclick=async()=>{
     const id=++requestId;
     sample.pause();
@@ -123,11 +127,17 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     }else place(prepared);
   };
   $('cancel').onclick=()=>media.close();
-  media.onclose=()=>{++requestId;sample.pause();};
-  return async c=>{
+  media.onclose=()=>{++requestId;sample.pause();reel.close();sample.removeAttribute('src');sample.load();};
+  return async (c,browse=false)=>{
     stop();
-    multi=false;
+    multi=browse;stock=false;owner=getScene();
     const data=await api('source',{data:{source:c.source}});
+    if(browse){
+      if(data.inventory.assetDigest!==c.ref.assetDigest)throw new Error('原片已修改，请重新导入');
+      label=c.name.replace(/ · [0-9.]+s$/,'');
+      showSource(data,{audioStream:c.ref.audioStream},true);
+      return;
+    }
     if(data.inventory.assetDigest!==c.videoSha256)throw new Error('原片已修改，请重新导入');
     showSource(data,c);
   };

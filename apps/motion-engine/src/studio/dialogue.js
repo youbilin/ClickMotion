@@ -11,7 +11,8 @@ export function validateDialogue(s){
   if(d===undefined)return;
   const a=s.assets.find(v=>v.id===d?.asset);
   check(a&&d.proxy===a.ref.proxyDigest,'请重新选择原片');
-  const {frameCount:n,startFrame}=a.ref;
+  check(d.sourceWide===undefined||d.sourceWide===true&&s.longForm,'跨窗字幕只能在长片中使用');
+  const {frameCount:n,startFrame}=d.sourceWide?{frameCount:Math.floor(d.durationMs*30/1000),startFrame:0}:a.ref;
   check(natural(d.durationMs)&&d.durationMs*30>=(n+startFrame)*1000,'原片时长无效');
   check(Array.isArray(d.lines)&&d.lines.length<=120,'字幕过多');
   for(const l of d.lines){

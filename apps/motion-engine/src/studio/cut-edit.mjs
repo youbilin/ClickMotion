@@ -1,5 +1,5 @@
 import {proxySourceSlice} from '../../../../packages/cvcap/src/media-proxy.js';
-import {assetFor,duration,limit,pictures} from './sequence.js';
+import {assetFor,duration,limit,maxFrames,pictures} from './sequence.js';
 import {trackSummary} from './track-marks.js';
 import {cameraPath,cameraSummary} from './regions.js';
 import {openProject} from './scene.js';
@@ -78,7 +78,7 @@ export function reviewCut(studio,request,apply=false){
   }
   const remaining=Math.max(0,asset.ref.frameCount-cut.from);
   if(cut.count>remaining)block('SOURCE_LIMIT',asset.id,c.at,remaining);
-  if(frames>limit)block('PROJECT_LIMIT',t.id,limit,c.count+limit-length);
+  if(frames>maxFrames(s))block('PROJECT_LIMIT',t.id,maxFrames(s),c.count+maxFrames(s)-length);
   for(const v of before.slice(index+1)){
     if(!delta)break;
     diff.push({kind:'video',id:v.id,before:range(v),after:range(v).map(f=>f+delta)});

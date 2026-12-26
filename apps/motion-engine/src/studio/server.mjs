@@ -24,7 +24,7 @@ const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 assets.push('tracking.js','track-marks.js','camera-ui.js','camera.js','regions.js','region-ui.js','region-tracker.js','typography.js','layout.js','layout-check.js','layout-ui.js','motion-author.js','author-ui.js','motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
 assets.push('selects.js','rough-cut.js','rough-ui.js','dialogue.js','dialogue-ui.js');
-assets.push('focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
+assets.push('reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -83,6 +83,7 @@ export async function startStudio(dir) {
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});
       }
+      if(name==='reel')return json(await prepareReel(root,data,()=>res.destroyed));
       if(name==='window')return json(await prepareWindow(root,data));
       if(name==='prepare')return json(await prepareClip(data,file));
       const studio=openProject(data);

@@ -5,7 +5,7 @@ const $=id=>document.getElementById(id);
 const time=f=>(f/30).toFixed(2)+' s';
 const interval=([a,b])=>a+'–'+(b-1)+' 帧';
 const reasons={CLIP_LOCKED:'镜头已锁定',FOLLOWING_LOCKED:'锁定对象会移动或改变时长',TIME_LOCKED:'剪口将越过锁定起点',
-  OUT_OF_BOUNDS:'超出成片范围',SOURCE_LIMIT:'原片余量不足',PROJECT_LIMIT:'超过 30 秒'};
+  OUT_OF_BOUNDS:'超出成片范围',SOURCE_LIMIT:'原片余量不足',PROJECT_LIMIT:'超过当前时间线上限'};
 const errors={PROJECT_MISMATCH:'提案来自其他作品',STALE_REVISION:'工程版本已变化，请重新生成提案',
   INVALID_PROPOSAL:'请单独提交一处换镜提案',INVALID_CUT:'请检查入点和时长，使用整帧数',
   ASSET_NOT_FOUND:'素材不存在',CLIP_NOT_FOUND:'镜头不存在',REVISION_CONFLICT:'工程已在另一窗口修改，请重新打开'};

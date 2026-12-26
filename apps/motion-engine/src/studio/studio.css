@@ -779,3 +779,28 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 @media(max-width:1020px){#focusChip{max-width:58px;overflow:hidden;text-overflow:ellipsis;padding-inline:4px}}
 #modelPanel .modelFiles{margin:12px 0 8px;font-size:12px}
 #modelPanel .modelFiles button{padding:7px 2px;color:#cbdff8}
+#media .sourcePreview{display:grid;min-width:0;grid-template-rows:minmax(0,1fr) auto}
+#reelOpen,#cut #browseOriginal{background:#284842;color:#ace9db;margin-left:auto}
+#cut #browseOriginal{width:100%;margin-block:6px}
+#media.reel{width:min(1080px,96vw);max-height:94dvh;font-variant-numeric:tabular-nums}
+#media.reel .split{grid-template-columns:minmax(330px,1fr) minmax(248px,29%);gap:16px}
+#media.reel video{max-height:47vh}
+#media.reel label{margin:6px 0}
+#media.reel #summary{min-height:0}
+#media:not(.reel) #reelQueue{display:none}
+#media :is(#reelPanel,#reelQueue) .bar{margin:8px 0;justify-content:flex-start;gap:4px;flex-wrap:wrap}
+#reelPanel button,#reelList button{padding:6px 8px;font-size:12px}
+#reelClock,#reelTotal{margin-right:auto}
+#reelTotal{margin:0 0 0 auto}
+#reelPanel #reelMap{display:block;position:relative;width:100%;height:28px;padding:0;border-radius:5px;cursor:crosshair;background:repeating-linear-gradient(90deg,#393b47 0 1px,#181a21 1px 3.3333%)}
+#reelMap i{position:absolute;top:6px;bottom:6px;border-radius:2px;background:#77c7b6;height:auto;min-width:2px}
+#reelMap i:last-child{top:2px;bottom:2px;background:#c7b0ff;box-shadow:0 0 0 1px white}
+#reelAdd{background:#413657;color:#e3d3ff;margin-left:auto}
+#reelList{max-height:170px;overflow:auto;scrollbar-width:thin}
+#reelList:empty:before{content:"在原片选择多个区间，点「＋ 加入」排列。";font-size:12px;color:var(--muted)}
+#reelList div{display:flex;align-items:center;border-top:1px solid var(--line)}
+#reelList button:first-child{flex:1;text-align:left;color:#b3e3d2}
+#reelApply{width:100%;margin-top:10px}
+@media(max-width:770px){#media.reel .split{display:block}}
+#reelSubtitleLabel{font-size:12px;color:#bcbdcd}
+#reelSubtitle{font-size:11px;max-width:68%;padding:5px}

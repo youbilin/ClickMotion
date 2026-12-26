@@ -6,7 +6,14 @@ export {framing,dimensions,aspectOf} from './regions.js';
 
 // Frame intervals are always half-open, on the 30 fps project clock.
 // Picture is magnetic. Sounds and graphics keep their own timeline positions.
-export const limit=900;
+export const limit=900; // Proxy size on the source clock.
+export const reelLimit=5400;
+export const maxFrames=s=>s?.longForm?reelLimit:limit;
+export function checkReel(s,nWindows,nCuts,nSounds,frames){
+  requireValue((s?.assets.length??0)+nWindows<=24&&(s?.clips.length??0)+nCuts<=36&&
+    (s?.sounds.length??0)+nSounds<=40,'长片最多 24 个窗口、36 个镜头和 40 段声音');
+  requireValue(frames<=reelLimit,'长片时间线最多 3 分钟');
+}
 const uuid=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
 const natural=v=>Number.isSafeInteger(v)&&v>=0;
 const requireValue=(ok,msg)=>{if(!ok)throw new Error('剪辑 · '+msg);};
@@ -45,6 +52,22 @@ export function appendAsset(t,asset,from,count,sound=true){
   seq.clips.push({...c,id,crop:{landscape:[50,50],portrait:[50,50]}});
   if(sound && asset.ref.audioStream!=='mute')seq.sounds.push({...c,id:crypto.randomUUID(),at,gain:80});
   seq.focus=id;
+}
+
+export function appendReel(t,{assets,cuts,dialogue}){
+  const start=duration(t);
+  if(!cuts.length)throw new Error('请先选择片段');
+  const first=t.sequence?.clips.length??0;
+  for(const {window,from,count} of cuts)appendAsset(t,assets[window],from,count);
+  t.sequence.longForm=true;
+  if(dialogue){
+    requireValue(!t.sequence.dialogue&&!t.sequence.captions,'已有对白，请保留当前字幕或另建作品');
+    t.sequence.dialogue=dialogue;
+    t.sequence.captions={burn:true,edits:[]};
+  }
+  t.sequence.focus=t.sequence.clips[first].id;
+  checkReel(t.sequence,0,0,0,duration(t));
+  return first?start:0;
 }
 
 // Move only exact, unambiguous sync sound with an opted-in picture swap.
@@ -115,8 +138,10 @@ export function validateSequence(t){
   const s=t.sequence;
   if(s==null)return;
   requireValue(!t.series && !t.clip && ['landscape','portrait'].includes(s.aspect),'工程类型或画幅不兼容');
-  requireValue(Array.isArray(s.assets)&&s.assets.length<=12&&Array.isArray(s.clips)&&s.clips.length>=1 &&
-    s.clips.length<=12&&Array.isArray(s.sounds)&&s.sounds.length<=16,'最多 12 个素材、12 个镜头和 16 段声音');
+  requireValue([undefined,true].includes(s.longForm)&&Array.isArray(s.assets)&&Array.isArray(s.clips)&&
+    s.clips.length>=1&&Array.isArray(s.sounds),'请检查镜头和声音列表');
+  if(s.longForm)checkReel(s,0,0,0,duration(t));
+  else requireValue(s.assets.length<=12&&s.clips.length<=12&&s.sounds.length<=16,'最多 12 个素材、12 个镜头和 16 段声音');
   const ids=new Set(t.shots[0].objects.map(o=>o.id));
   function unique(id){
     requireValue(uuid(id)&&!ids.has(id),'标识无效或重复');
@@ -136,7 +161,7 @@ export function validateSequence(t){
   validateSelects(s);
   validateDialogue(s);
   const length=duration(t);
-  requireValue(length<=limit,'本轮最长 30 秒');
+  requireValue(length<=maxFrames(s),'普通成片最长 30 秒，可从原片多选进入长片模式');
   for(const o of t.shots[0].objects){
     if(o.follow!==undefined)requireValue(o.span&&s.clips.some(c=>c.id===o.follow),'跟随的镜头或图层时间无效');
   }

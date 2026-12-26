@@ -247,7 +247,7 @@ export function setupDialogue({api,button,stop,get,commit}){
       if(token!==id||!modal.open)return;
       asset=a;activity=data.activity;
       const saved=scene.sequence.dialogue;
-      draft=!file&&saved?.asset===a.id?structuredClone(saved):makeDraft(a,data.lines??[],activity,data.durationMs);
+      draft=!file&&!saved?.sourceWide&&saved?.asset===a.id?structuredClone(saved):makeDraft(a,data.lines??[],activity,data.durationMs);
       changes=!!file;
       display();
     }catch(e){
@@ -279,6 +279,11 @@ export function setupDialogue({api,button,stop,get,commit}){
   document.getElementById('dialogueOpen').onclick=()=>{
     stop();scene=get();version=0;changes=false;
     const s=scene.sequence;
+    if(s.dialogue?.sourceWide){
+      modal.close();
+      document.getElementById('captionOpen').click();
+      return;
+    }
     const id=s.dialogue?.asset??s.clips.find(c=>c.id===s.focus)?.asset??s.clips[0].asset;
     $('Asset').replaceChildren(...s.assets.map(a=>new Option(a.name,a.id,false,a.id===id)));
     modal.showModal();load(s.assets.find(a=>a.id===id));

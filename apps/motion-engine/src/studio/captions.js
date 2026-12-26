@@ -11,15 +11,24 @@ const order=(a,b)=>a.start-b.start||a.line-b.line;
 
 // A run may contain multiple shots but never a source jump or a repeated take.
 // Work in proxy ticks (1000 per frame), without rounding partial source cues.
+export function dialogueOffset(s,c){
+  const d=s.dialogue;
+  if(!d.sourceWide)return c.asset===d.asset?c.from:null;
+  const ref=s.assets.find(a=>a.id===d.asset).ref,source=s.assets.find(a=>a.id===c.asset).ref;
+  return ref.assetDigest===source.assetDigest&&ref.audioStream===source.audioStream&&ref.videoStream===source.videoStream?
+    source.startFrame+c.from:null;
+}
+
 function occurrences(s){
   const d=s?.dialogue;
   if(!d?.lines.length)return [];
-  const {ref}=s.assets.find(a=>a.id===d.asset);
+  const base=s.assets.find(a=>a.id===d.asset).ref;
+  const ref=d.sourceWide?{...base,startFrame:0,frameCount:Math.floor(d.durationMs*30/1000)}:base;
   const runs=[],rows=[];
   let at=0;
-  for(const c of s.clips){
-    const last=runs.at(-1);
-    if(c.asset===d.asset){
+  for(const clip of s.clips){
+    const c={...clip,from:dialogueOffset(s,clip)},last=runs.at(-1);
+    if(c.from!==null){
       if(last&&last.at+last.count===at&&last.from+last.count===c.from){
         last.count+=c.count;
         last.pieces.push(c);
@@ -121,7 +130,7 @@ export function validateCaptions(s){
     let end=0;
     for(const p of g.parts){
       valid(fields(p,['start','end','text','landscape','portrait','shared'])&&plain(p.text)&&appearance(p)&&
-        Number.isInteger(p.start)&&Number.isInteger(p.end)&&p.start>=end&&p.start<p.end&&p.end<=900000);
+        Number.isInteger(p.start)&&Number.isInteger(p.end)&&p.start>=end&&p.start<p.end&&p.end<=(s.dialogue.sourceWide?s.dialogue.durationMs*30:900000));
       end=p.end;
     }
   }
@@ -204,7 +213,7 @@ export function refineCaption(s,id,action){
 
 export function reconcileCaptions(before,s){
   if(!before.captions||!s.captions)return;
-  const binding=v=>JSON.stringify([v.dialogue?.asset,v.dialogue?.proxy,
+  const binding=v=>JSON.stringify([v.dialogue?.asset,v.dialogue?.proxy,v.dialogue?.sourceWide,
     v.dialogue?.lines.map(l=>[l.startMs,l.endMs,l.text]),v.clips.map(c=>[c.id,c.asset,c.from,c.count])]);
   if(binding(before)===binding(s))return;
   const old=occurrences(before),next=occurrences(s),used=new Set(),rows=captionRows(before);
@@ -218,7 +227,7 @@ export function reconcileCaptions(before,s){
   function rebind(ref,displayed){
     const row=old.find(v=>refKey(anchor(v))===refKey(ref));
     const cue=a.lines[row.line],other=b?.lines[row.line];
-    const same=a.asset===b?.asset&&a.proxy===b.proxy&&other?.startMs===cue.startMs&&
+    const same=a.asset===b?.asset&&a.proxy===b.proxy&&a.sourceWide===b.sourceWide&&other?.startMs===cue.startMs&&
       other.endMs===cue.endMs&&other.text===cue.text;
     const uses=same?next.filter(v=>v.line===row.line):[];
     const matches=uses.filter(v=>v.clips.some(id=>row.clips.includes(id)));

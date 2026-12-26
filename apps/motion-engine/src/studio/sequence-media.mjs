@@ -1,12 +1,13 @@
+import {parseLines} from './timed-lines.mjs';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
-import {diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
+import {planProxyWindows,diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
 import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
-import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
+import {dimensions,duration,limit,checkReel,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
 
 import {soundCurve,gainAt} from './audio-mix.js';
 import {clipAt,cameraPath} from './regions.js';
@@ -46,27 +47,67 @@ async function readBinding(name){
   return result.stdout.trim();
 }
 const encode=['-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart'];
-export async function prepareWindow(dir,{source,assetDigest,name,startFrame,frameCount,audioStream}){
+// Seek to a whole second before the desired frame. Both streams keep the
+// same origin and get a short preroll for decoding and audio resampling.
+function inputAt(frame){
+  const seek=frame>=900?Math.floor(frame/30)-3:0;
+  return {args:seek?['-ss',String(seek)]:[],offset:frame-seek*30};
+}
+
+export async function prepareWindow(dir,data){
+  const original=file(dir,data.source);
+  return encodeWindow(dir,data,await probeMedia(original),true);
+}
+async function encodeWindow(dir,{source,assetDigest,name,startFrame,frameCount,audioStream},meta,verify){
   const original=file(dir,source);
-  const meta=await probeMedia(original);
   if(meta.digest!==assetDigest)throw new Error('原片已更换');
   if(audioStream===undefined)throw new Error('请选择声音或静音');
   const {videoStream}=streamChoice(meta,audioStream);
   checkWindow(meta,startFrame,frameCount);
   const media=randomUUID()+'.mp4',target=file(dir,media);
   try{
-    const audio=audioStream==='mute'?[]:['-map','0:'+audioStream,'-af',audioCut(startFrame,frameCount),'-c:a','aac'];
-    await run(['-i',original,'-map','0:'+videoStream,'-vf',videoCut(startFrame,frameCount)+
+    const {args,offset}=inputAt(startFrame);
+    const audio=audioStream==='mute'?[]:['-map','0:'+audioStream,'-af',audioCut(offset,frameCount),'-c:a','aac'];
+    await run([...args,'-i',original,'-map','0:'+videoStream,'-vf',videoCut(offset,frameCount)+
       ",scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
       ...audio,'-metadata','comment='+binding({assetDigest,videoStream,audioStream,startFrame,frameCount}),...encode,'-preset','veryfast','-crf','18','-g','15',target]);
     const proxy=await probeMedia(target);
-    if(proxy.nbFrames!==frameCount || proxy.hasAudio!==(audioStream!=='mute') || await hash(original)!==assetDigest)
+    if(proxy.nbFrames!==frameCount || proxy.hasAudio!==(audioStream!=='mute') || verify&&await hash(original)!==assetDigest)
       throw new Error('预览帧数、音轨或原片版本不一致');
     const ref=validateMediaProxy({schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:proxy.digest,
       videoStream,audioStream,startFrame,frameCount,fps:30},meta.inventory);
     if(await readBinding(target)!==binding(ref))throw new Error('未能写入预览副本的来源');
     return {id:randomUUID(),source,media,size:[meta.width,meta.height],name:String(name||'素材').trim().slice(0,80),ref};
   }catch(e){fs.rmSync(target,{force:true});throw e;}
+}
+
+export async function prepareReel(dir,data,cancelled=()=>false){
+  const {source,assetDigest,audioStream,ranges,handles=30,name}=data;
+  const original=file(dir,source),meta=await probeMedia(original);
+  if(meta.digest!==assetDigest)throw new Error('原片已更换');
+  const frames=Math.floor(meta.videoEndMs*30/1000);
+  const plan=planProxyWindows(ranges,{frames,windowFrames:limit,handles});
+  checkReel(null,plan.windows.length,plan.cuts.length,audioStream==='mute'?0:plan.cuts.length,plan.frames);
+  const {videoStream}=streamChoice(meta,audioStream);
+  const lines=data.subtitles===undefined?null:parseLines({
+    schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:assetDigest,videoStream,audioStream,
+    fps:30,startFrame:0,frameCount:frames
+  },data.subtitles,ranges);
+  const assets=[];
+  try{
+    for(const w of plan.windows){
+      if(cancelled())throw new Error('已取消分窗');
+      const label=String(name||'素材').slice(0,58)+' · '+(w.startFrame/30).toFixed(2)+'s';
+      assets.push(await encodeWindow(dir,{...w,source,assetDigest,audioStream,name:label},meta,false));
+    }
+    if(cancelled()||await hash(original)!==assetDigest)throw new Error('已取消或原片发生变化');
+    const dialogue=lines&&{asset:assets[0].id,proxy:assets[0].ref.proxyDigest,sourceWide:true,
+      durationMs:meta.videoEndMs,lines,versions:[[],[]]};
+    return {assets,cuts:plan.cuts,dialogue};
+  }catch(err){
+    for(const a of assets)fs.rmSync(file(dir,a.media),{force:true});
+    throw err;
+  }
 }
 
 export async function verifySequence(dir,seq){
@@ -225,15 +266,17 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     // otherwise copy the first input's rotation onto the composed canvas.
     const rotation=m.inventory.streams.find(s=>s.kind==='video').rotationDeg;
     const turn=['','transpose=cclock,','hflip,vflip,','transpose=clock,'][rotation/90];
-    args.push(...(rotation?['-display_rotation:'+r.videoStream,'0']:[]),'-i',m.filePath);
-    filters.push(`[${i}:${r.videoStream}]${turn}${videoCut(r.startFrame+c.from,c.count)},`+
+    const input=inputAt(r.startFrame+c.from);
+    args.push(...input.args,...(rotation?['-display_rotation:'+r.videoStream,'0']:[]),'-i',m.filePath);
+    filters.push(`[${i}:${r.videoStream}]${turn}${videoCut(input.offset,c.count)},`+
       `${view},setsar=1,format=yuv420p[v${i}]`);
     visual.push(`[v${i++}]`);
   }
   for(const c of seq.sounds.filter(c=>c.gain)){
     const a=assetFor(seq,c),r=a.ref;
-    args.push('-i',meta(a).filePath);
-    filters.push(`[${i}:${r.audioStream}]`+audioCut(r.startFrame+c.from,c.count)+
+    const input=inputAt(r.startFrame+c.from);
+    args.push(...input.args,'-i',meta(a).filePath);
+    filters.push(`[${i}:${r.audioStream}]`+audioCut(input.offset,c.count)+
       `,${volumeFilter(seq,c)},adelay=${c.at*1600}S:all=1[a${i}]`);
     sound.push(`[a${i++}]`);
   }
@@ -243,7 +286,7 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     `[base][${i}:v]overlay=shortest=1[out]`);
   if(sound.length)filters.push(sound.join('')+`amix=inputs=${sound.length}:normalize=0,apad,atrim=end_sample=${duration(t)*1600}[mix]`);
   const graph=filters.join(';'),script=join(tmp,'sequence.ffgraph');
-  const useFile=graph.length>12000;
+  const useFile=graph.length>12000||args.join(' ').length+graph.length>24000;
   if(useFile)fs.writeFileSync(script,graph);
   await run([...args,'-framerate','30','-i',join(tmp,'%d.png'),
     ...(useFile?['-/filter_complex',script]:['-filter_complex',graph]),

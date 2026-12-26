@@ -44,24 +44,26 @@ async function create(){
   execFileSync('ffmpeg',['-nostdin','-n','-v','error','-stream_loop','1','-i',input,
     '-map','0:v:0','-map','0:a','-c:v','copy','-c:a','aac','-t','56',target],{windowsHide:true});
   const assetDigest=await sha256File(target);
-  const subtitles=[0,28000].flatMap(delta=>s.dialogue.lines.map(l=>
-    stamp(l.startMs+delta)+' --> '+stamp(l.endMs+delta)+'\n'+l.text)).join('\n\n');
+  const subtitles=s.dialogue.lines.map(l=>
+    stamp(l.startMs)+' --> '+stamp(l.endMs)+'\n'+l.text).join('\n\n');
   const reel=await prepareReel(dir,{source,assetDigest,name:'夜色',audioStream:1,
-    ranges:[[0,420],[840,1260],[630,840]],subtitles});
+    ranges:[[870,960],[1260,1380],[0,840]],subtitles});
   appendReel(t,reel);
   const seq=t.sequence;
-  for(const [i,c] of seq.clips.entries())c.crop.portrait=[[76,50],[76,50],[68,50],[78,50]][i];
+  // Keep the opening montage free of repeated narration.
+  seq.sounds=seq.sounds.filter(c=>c.at>=210);
+  for(const [i,c] of seq.clips.entries())c.crop.portrait=[[76,50],[76,50],[70,50],[71,50]][i];
   const music=await prepareWindow(dir,{source,assetDigest,name:'夜行 · 配乐',startFrame:0,frameCount:840,audioStream:2});
   seq.assets.push(music);
   for(const at of [0,840])seq.sounds.push({id:crypto.randomUUID(),asset:music.id,from:0,at,
     count:at?210:840,gain:30,fadeIn:9,fadeOut:18,duckDb:10,independent:true});
   const model=await importGlb(dir,[await cameraGlb()]);
   const intro=writeTitle(t,'intro',{title:'落日之后',kicker:'夜行笔记    /    第一幕'},
-    {label:'开场 · 落日之后',at:0,count:126,x:380,y:364,size:92});
+    {label:'开场 · 落日之后',at:0,count:210,x:380,y:364,size:100});
   writeTitle(t,'outro',{title:'沿着月光回家',kicker:'夜行笔记    /    尾声',accent:'#ffd59d'},
-    {label:'收尾 · 归途',at:900,count:142,x:640,y:352,size:95});
-  writeModel(t,'camera',model,{light:-44,power:108},{label:'夜行相机',x:943,y:337,size:204,at:0,count:126,
-    orbit:[{frame:0,yaw:-36,pitch:14,zoom:80},{frame:68,yaw:18,pitch:8,zoom:112},{frame:125,yaw:41,pitch:12,zoom:98}]});
+    {label:'收尾 · 归途',at:900,count:142,x:640,y:352,size:100});
+  writeModel(t,'camera',model,{light:-44,power:108},{label:'夜行相机',x:943,y:337,size:204,at:0,count:210,
+    orbit:[{frame:0,yaw:-36,pitch:14,zoom:80},{frame:68,yaw:18,pitch:8,zoom:112},{frame:209,yaw:41,pitch:12,zoom:98}]});
   const [opening,,camera]=t.shots[0].objects;
   opening.layout.portrait={role:'title',dx:146,dy:164,scale:100,manual:true};
   camera.layout={portrait:{role:'graphic',dx:-170,dy:-216,scale:95,manual:true}};

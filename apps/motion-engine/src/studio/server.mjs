@@ -9,7 +9,7 @@ import { updateJson } from '../project-store.mjs';
 import { openProject } from './scene.js';
 import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
-import { prepareWindow,verifySequence,traceFrame } from './sequence-media.mjs';
+import { prepareWindow,prepareReel,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 import { reviewCut } from './cut-edit.mjs';
 import {scanSelects} from './select-media.mjs';

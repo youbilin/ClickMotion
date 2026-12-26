@@ -505,7 +505,7 @@ const reviewCut=setupCutReview({api,stop,get:()=>({studio,scene,frame,saved}),ac
   refresh();
   notice('已保存，可撤销本次镜头修改');
 }});
-const sequenceUI=setupSequence({button,reselect:run(a=>editClip(a,true)),get:()=>({scene,frame}),modify,edit,select,seek,load,player,api,run,stop,reviewCut});
+const sequenceUI=setupSequence({button,reselect:a=>run(()=>editClip(a,true))(),get:()=>({scene,frame}),modify,edit,select,seek,load,player,api,run,stop,reviewCut});
 const editClip=setupMedia({getScene:()=>scene,append:sequenceUI.append,api,notice,run,stop,now:()=>frame,hasClip:()=>!!scene.clip,place:clip=>{
   modify(t=>t.clip=clip);
   seek(clip.atFrame);

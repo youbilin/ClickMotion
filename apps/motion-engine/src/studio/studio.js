@@ -537,8 +537,14 @@ const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCu
   }
 });
 load(project());
-const demo=location.hash.match(/^#dialogue\/([a-f0-9-]{36})$/);
+const demo=location.hash.match(/^#(dialogue|creator)\/([a-f0-9-]{36})$/);
 if(demo)run(async()=>{
-  await openSaved(demo[1]+'.motion.json');
-  if(scene.id===demo[1]&&scene.sequence?.dialogue?.lines.length)$('captionOpen').click();
+  await openSaved(demo[2]+'.motion.json');
+  if(scene.id!==demo[2])return;
+  if(demo[1]==='dialogue'&&scene.sequence?.dialogue?.lines.length)$('captionOpen').click();
+  if(demo[1]==='creator'){
+    const span=target()?.span;
+    if(span)seek(span.at+Math.min(45,span.count-1));
+    notice('可直接改题签，或选中相机修改材质与镜头。');
+  }
 })();

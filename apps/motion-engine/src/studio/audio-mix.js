@@ -1,3 +1,4 @@
+import {projectAudioActivity} from '../../../../packages/cvcap/src/media-proxy.js';
 import {captionRows,dialogueOffset} from './captions.js';
 
 // The ducking guide is the edited subtitle range intersected with actual
@@ -14,6 +15,21 @@ export function dialogueSpans(s){
       if(a<b)spans.push([a,b]);
     }
   }
+  return mergeSpans(spans);
+}
+
+export function guideSpans(s,c){
+  if(c.duckSource!=='activity')return dialogueSpans(s);
+  const spans=[];
+  for(const item of s.sounds){
+    if(!item.gain||item.independent||!item.guide||item.id===c.id)continue;
+    const a=s.assets.find(v=>v.id===item.asset);
+    if(a?.activity)spans.push(...projectAudioActivity(a.activity,a.ref,item));
+  }
+  return mergeSpans(spans);
+}
+
+function mergeSpans(spans){
   const merged=[];
   for(const [a,b] of spans.sort((a,b)=>a[0]-b[0])){
     const last=merged.at(-1);
@@ -29,12 +45,12 @@ export function dialogueSpans(s){
 export function soundCurve(s,c){
   const {count,at,gain,fadeIn=0,fadeOut=0,duckDb=0}=c;
   if(!fadeIn&&!fadeOut&&!duckDb)return [[0,gain/100],[count,gain/100]];
-  const spans=duckDb?dialogueSpans(s):[],low=10**(-duckDb/20);
+  const spans=duckDb?guideSpans(s,c):[],low=10**(-duckDb/20);
   const points=[];
   for(let f=0;f<=count;f++){
     let duck=1;
     for(const [a,b] of spans){
-      const distance=Math.max(0,(a-f-at)/5,(f+at-b)/10);
+      const distance=Math.max(0,(a-f-at)/(c.attack??5),(f+at-b)/(c.release??10));
       if(distance<1)duck=Math.min(duck,low+(1-low)*distance);
     }
     const edge=Math.min(1,fadeIn?f/fadeIn:1,fadeOut?(count-f)/fadeOut:1);

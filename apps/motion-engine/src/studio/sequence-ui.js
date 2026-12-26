@@ -1,6 +1,6 @@
 import {markTrack} from './recording.js';
 import {aspectOf,duration,dimensions,pictures,assetFor,maxFrames,reelLimit,appendReel,appendAsset,sourcesAt,includesFrame,movePicture} from './sequence.js';
-import {dialogueSpans,soundCurve} from './audio-mix.js';
+import {guideSpans,soundCurve} from './audio-mix.js';
 import {setupRegions} from './region-ui.js';
 import {pinned} from './regions.js';
 import {project} from './scene.js';
@@ -137,7 +137,7 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
     const wave=el('canvas');
     wave.width=440;wave.height=98;
     const ctx=wave.getContext('2d'),curve=soundCurve(s,c);
-    const spans=c.independent?dialogueSpans(s).filter(([a,b])=>a<c.at+c.count&&b>c.at):[];
+    const spans=c.independent?guideSpans(s,c).filter(([a,b])=>a<c.at+c.count&&b>c.at):[];
     const x=f=>f/c.count*wave.width;
     ctx.fillStyle='#423450';
     if(c.duckDb)for(const [a,b] of spans)ctx.fillRect(x(a-c.at),0,x(b-a),98);
@@ -155,22 +155,48 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
     }));
     const clear=button('还原曲线',()=>update(item=>{
       delete item.fadeIn;delete item.fadeOut;delete item.duckDb;
+      delete item.duckSource;delete item.attack;delete item.release;
     }));
     const tools=el('div');tools.className='tools';tools.append(apply,clear);
     box.append(el('h3','音量曲线'),wave,tools,
       number('fadeIn','淡入 · 帧',c.count-(c.fadeOut??0)),
       number('fadeOut','淡出 · 帧',c.count-(c.fadeIn??0)));
-    if(c.independent){
-      const toggle=button(c.duckDb?'关闭对白避让':'配乐避让对白',()=>update(item=>{
+    if(!c.independent){
+      const asset=assetFor(s,c);
+      const threshold=el('select');
+      for(const n of [-48,-42,-36,-30,-24])threshold.append(new Option(n+' dB',n));
+      threshold.value=asset.activity?.thresholdDb??-36;
+      const label=el('label','有声门限');label.append(threshold);
+      const measure=button(c.guide?'重新分析原声':'用这段原声引导配乐',run(async()=>{
+        const t=get().scene,db=+threshold.value;
+        stop();measure.disabled=true;measure.textContent='分析中…';
+        const activity=await player.activity(asset,db);
+        if(get().scene.id!==t.id||get().scene.revision!==t.revision)throw new Error('工程已变化，请重新选择声音');
+        update((item,seq)=>{
+          assetFor(seq,item).activity=activity;
+          item.guide=true;
+        });
+      }));
+      box.append(label,measure,el('p','按双声道实际音量判断有声区间，不识别说话人。同一预览素材共用门限。'));
+      if(c.guide)box.append(button('取消引导',()=>update(item=>{delete item.guide;})));
+    }else{
+      const source=el('select'),label=el('label','避让依据');
+      source.append(new Option('字幕与同步原声','dialogue'),new Option('标记的有声区间','activity'));
+      source.value=c.duckSource??'dialogue';
+      source.onchange=()=>update(item=>item.duckSource=source.value);
+      label.append(source);box.append(label);
+      const toggle=button(c.duckDb?'关闭避让':c.duckSource==='activity'?'配乐避让有声区间':'配乐避让对白',()=>update(item=>{
         if(item.duckDb)delete item.duckDb;
         else item.duckDb=12;
       }));
       toggle.id='duckToggle';toggle.setAttribute('aria-pressed',!!c.duckDb);
       toggle.disabled=!c.duckDb&&!spans.length;
       box.append(toggle);
-      if(c.duckDb)box.append(number('duckDb','压低 · dB',30));
-      box.append(el('p',spans.length?'匹配到 '+spans.length+' 段对白。按字幕与同步原声的交集压低本轨，提前 5 帧进入，10 帧恢复。':
-        '没有与字幕同步的可听原声，当前不会压低。'));
+      if(c.duckDb)box.append(number('duckDb','压低 · dB',30),
+        field('attack','提前 · 帧',c.attack??5,n=>update(item=>item.attack=n||5),false,90),
+        field('release','恢复 · 帧',c.release??10,n=>update(item=>item.release=n||10),false,90));
+      box.append(el('p',spans.length?'匹配到 '+spans.length+' 个区间，只压低本轨。':
+        c.duckSource==='activity'?'请选中原声并开启引导。':'没有与字幕同步的原声。'));
     }
     return box;
   }
@@ -191,7 +217,39 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
       regions.id='markSubject';
       const browse=button('从原片继续选段',()=>reselect(a));
       browse.id='browseOriginal';
-      panel.append(revise,browse,regions);
+      const streams=button('添加原片的其他音轨…',run(async()=>{
+        stop();streams.disabled=true;
+        const current=get().scene;
+        const {inventory}=await api('source',{data:{source:a.source}});
+        if(inventory.assetDigest!==r.assetDigest)throw new Error('原片已变化');
+        const options=inventory.streams.filter(v=>v.kind==='audio');
+        streams.textContent=options.length?'选择需要分开编辑的声音':'原片没有音轨';
+        for(const opt of options){
+          const audioStream=opt.streamIndex;
+          const text='流 '+audioStream+' · '+opt.channels+' 声道'+(opt.language?' · '+opt.language:'');
+          const add=button('＋ '+text,run(async()=>{
+            add.disabled=true;
+            const existing=s.assets.find(v=>v.ref.assetDigest===r.assetDigest&&v.ref.audioStream===audioStream&&
+              start>=v.ref.startFrame&&start+c.count<=v.ref.startFrame+v.ref.frameCount);
+            const other=existing??await api('window',{data:{source:a.source,assetDigest:r.assetDigest,
+              startFrame:r.startFrame,frameCount:r.frameCount,audioStream,name:a.name.slice(0,55)+' · 流 '+audioStream}});
+            if(current.id!==get().scene.id||current.revision!==get().scene.revision)throw new Error('工程已更改');
+            control(seq=>{
+              if(!existing)seq.assets.push(other);
+              const id=crypto.randomUUID();
+              seq.sounds.push({id,asset:other.id,from:start-other.ref.startFrame,at:c.at,count:c.count,gain:65,independent:true});
+              seq.focus=id;
+            });
+          }));
+          add.disabled=s.sounds.some(v=>{
+            const ref=assetFor(s,v).ref;
+            return ref.assetDigest===r.assetDigest&&ref.audioStream===audioStream&&
+              ref.startFrame+v.from===start&&v.count===c.count&&v.at===c.at;
+          });
+          streams.parentElement?.insertBefore(add,streams.nextSibling);
+        }
+      }));
+      panel.append(revise,browse,streams,regions);
       if(c.protect){
         const mode=s.aspect,subject=c.camera?.[mode]?.region;
         const camera=button('智能运镜 · '+(mode==='portrait'?'竖版':'横版')+
@@ -242,6 +300,7 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
       const independent=button(c.independent?'独立音轨 · 改为匹配画面':'标为独立音轨',()=>update(item=>{
         item.independent=!item.independent;
         if(!item.independent)delete item.duckDb;
+        else delete item.guide;
       }));
       independent.id='independent';
       independent.title='粗剪时独立音轨固定在成片时间，匹配原声跟随画面。';

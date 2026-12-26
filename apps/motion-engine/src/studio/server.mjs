@@ -9,7 +9,7 @@ import { updateJson } from '../project-store.mjs';
 import { openProject } from './scene.js';
 import { probeMedia } from '../media/inspect-media.mjs';
 import { importMovie,prepareClip,verifyClip } from './footage.mjs';
-import { prepareWindow,prepareReel,verifySequence,traceFrame } from './sequence-media.mjs';
+import { prepareWindow,prepareReel,recoverSequence,verifySequence,traceFrame } from './sequence-media.mjs';
 import { exportMovie } from './export.mjs';
 import { reviewCut } from './cut-edit.mjs';
 import {scanSelects} from './select-media.mjs';
@@ -83,7 +83,18 @@ export async function startStudio(dir) {
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});
       }
-      if(name==='reel')return json(await prepareReel(root,data,()=>res.destroyed));
+      if(name==='reel'){
+        const job=new AbortController();
+        res.once('close',()=>{if(!res.writableEnded)job.abort();});
+        return json(await prepareReel(root,data,()=>res.destroyed,job.signal));
+      }
+      if(name==='recover'&&projectFile.test(data.file)){
+        const t=openProject(JSON.parse(fs.readFileSync(file(data.file),'utf8'))).getState().timeline;
+        if(!t.sequence)throw new Error('仅多段工程可以重连');
+        const upload=data.source&&outputFile.test(data.source)?
+          {source:data.source,inventory:(await probeMedia(file(data.source))).inventory}:null;
+        return json(await recoverSequence(root,t.sequence,upload));
+      }
       if(name==='window')return json(await prepareWindow(root,data));
       if(name==='prepare')return json(await prepareClip(data,file));
       const studio=openProject(data);

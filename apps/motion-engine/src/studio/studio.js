@@ -297,7 +297,38 @@ async function openSaved(file){
   const doc=await api(file);
   if(doc.timeline.clip||doc.timeline.sequence||modelLayers(doc.timeline).length){
     try{await api('verify',{data:doc});}
-    catch(e){dialog.close();throw e;}
+    catch(e){
+      if(!doc.timeline.sequence||!/(原片缺失|预览副本缺失)/.test(e.message)){dialog.close();throw e;}
+      const list=$('files'),msg=document.createElement('p'),input=document.createElement('input');
+      input.type='file';input.accept='.mp4,video/mp4';input.hidden=true;
+      const retry=button('重建缺失的预览并重连素材',()=>recover());
+      if(!dialog.open)dialog.showModal();
+      msg.textContent=e.message+'。只恢复摘要相同的文件，保留现有工程和历史。';
+      list.replaceChildren(msg,retry,input);
+      const recover=async()=>{
+        retry.disabled=input.disabled=true;
+        try{
+          let source;
+          const picked=input.files[0];
+          if(picked){
+            msg.textContent='正在比对原始文件…';
+            const res=await fetch('import',{method:'POST',headers:{'Content-Type':'video/mp4'},body:picked});
+            const data=await res.json();
+            if(!res.ok)throw new Error(data.error);
+            source=data.source;
+          }
+          const r=await api('recover',{data:{file,source}});
+          if(!dialog.open||!msg.isConnected)return;
+          if(!r.missing.length)return await openSaved(file);
+          msg.textContent=(picked&&!r.repaired.length?'文件不匹配。':'')+'请逐个选择 '+r.missing.map(m=>m.name+' · '+m.digest.slice(0,12)).join('，');
+          input.hidden=false;
+          retry.hidden=true;
+        }catch(err){msg.textContent=err.message;}
+        finally{retry.disabled=input.disabled=false;input.value='';}
+      };
+      input.onchange=()=>{if(input.files.length)recover();};
+      return;
+    }
   }
   load(doc,doc.revision);
 }

@@ -1,4 +1,4 @@
-import {projectDeliveryTiming} from '../../../../packages/cvcap/src/media-proxy.js';
+import {projectAudioActivity,projectDeliveryTiming} from '../../../../packages/cvcap/src/media-proxy.js';
 import {validSize,validateRegions,pinned,dimensions} from './regions.js';
 import {validateSelects} from './selects.js';
 import {validateDialogue} from './dialogue.js';
@@ -152,6 +152,7 @@ export function validateSequence(t){
   for(const a of s.assets){
     unique(a.id);
     const r=a.ref;
+    if(a.activity)projectAudioActivity(a.activity,r,{at:0,from:0,count:r.frameCount});
     requireValue(a.size===undefined||validSize(a.size),'素材尺寸无效');
     requireValue(typeof a.name==='string' && a.name.trim() && a.name.length<=80 &&
       [a.source,a.media].every(v=>typeof v==='string' && /^[0-9a-f-]{36}\.mp4$/.test(v)) &&
@@ -192,6 +193,9 @@ export function validateSequence(t){
         requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');
       }
     }else{
+      requireValue((c.guide===undefined||typeof c.guide==='boolean')&&
+        (c.duckSource===undefined||['activity','dialogue'].includes(c.duckSource))&&
+        [c.attack,c.release].every(v=>v===undefined||natural(v)&&v>=1&&v<=90),'音量引导或过渡时间无效');
       requireValue([c.fadeIn,c.fadeOut].every(n=>n===undefined||natural(n))&&
         (c.fadeIn??0)+(c.fadeOut??0)<=c.count&&
         (c.duckDb===undefined||c.independent&&natural(c.duckDb)&&c.duckDb<=30),

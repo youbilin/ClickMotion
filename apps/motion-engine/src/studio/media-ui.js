@@ -30,6 +30,9 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     source=data;
     $('atLabel').hidden=$('focusLabel').hidden=multi;
     $('windowLabel').hidden=!multi;
+    const retain=multi&&!stock&&!owner.sequence&&!owner.series&&!owner.clip&&!!owner.shots[0].objects.length;
+    $('keepLayersLabel').hidden=!retain;
+    $('keepLayers').checked=retain;
     const v=data.inventory.streams.find(s=>s.kind==='video');
     if(!v.displaySize)throw new Error('暂不支持此旋转方式');
     $('dimensions').textContent=v.codedSize.join(' × ')+' → '+v.displaySize.join(' × ')+'　'+v.rotationDeg+'°';

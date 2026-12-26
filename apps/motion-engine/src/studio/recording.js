@@ -10,6 +10,40 @@ export function recordingMarks(seq,clip){
   return projectDeliveryTiming(data,asset.ref,clip);
 }
 
+// The grant is local to a specific occurrence and source slice. Never
+// substitute a different clip or disclose the unused portion of the index.
+export function grantFor(asset,clip){
+  return [clip.id,asset.ref.assetDigest,asset.ref.videoStream,asset.ref.startFrame+clip.from,clip.count].join('/');
+}
+export function actionBrief(t,{offset=0,clipId}={}){
+  if(!t.sequence||t.aiScope)throw new Error('SCOPE_MISMATCH');
+  if(!Number.isSafeInteger(offset)||offset<0)throw new Error('INVALID_OFFSET');
+  const seq=t.sequence,rows=[];
+  let at=0,seen=0;
+  for(const c of seq.clips){
+    const asset=seq.assets.find(a=>a.id===c.asset);
+    if((clipId===undefined||c.id===clipId)&&c.actionShare===grantFor(asset,c)){
+      const fields=recordingMarks(seq,{...c,at});
+      if(fields){
+        const ticks=n=>Math.round(n/fields.timeScale);
+        const {clicks,gaps}=fields;
+        let i=0,j=0;
+        while(i<clicks.length||j<gaps.length){
+          const click=(clicks[i]??Infinity)<=(gaps[j]?.[0]??Infinity);
+          if(seen++>=offset){
+            if(rows.length===6)return {projectId:t.id,baseRevision:t.revision,needsReview:true,items:rows,nextOffset:offset+6};
+            if(click)rows.push({clipId:c.id,clickMs:ticks(clicks[i])});
+            else rows.push({clipId:c.id,gapMs:gaps[j].map((n,k)=>k?Math.ceil(n/fields.timeScale):Math.floor(n/fields.timeScale))});
+          }
+          if(click)i++;else j++;
+        }
+      }
+    }
+    at+=c.count;
+  }
+  return {projectId:t.id,baseRevision:t.revision,needsReview:true,items:rows,nextOffset:null};
+}
+
 export function setupSearch(jump){
   const timing=$('reelTiming'),sub=$('reelSubtitle'),query=$('reelSearch'),note=$('reelNote');
   let serial=0,hits=[],frames,inventory,recording,loading,failed;

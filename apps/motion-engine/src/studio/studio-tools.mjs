@@ -1,3 +1,4 @@
+import {actionBrief} from './recording.js';
 import {focusBrief} from './focus.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +29,7 @@ export function studioTool(args,allowed){
       return {ok:true,revision,diff,conflicts,applied:false};
     }
     if(args.action==='studio-read'){
+      if(args.view==='actions')return {ok:true,...actionBrief(timeline,args)};
       if(args.view==='captions')return {ok:true,...readCaptions(studio.getState().timeline,args)};
       if(args.view==='dialogue')return {ok:true,...readDialogue(studio.getState().timeline,args)};
       if(args.view==='selects')return {ok:true,...readSelects(studio.getState().timeline,args)};

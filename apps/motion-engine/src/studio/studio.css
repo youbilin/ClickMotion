@@ -872,3 +872,8 @@ footer>.bar{flex:none}
 #deliveryGo,#deliveryFiles a{display:block;width:100%;text-align:center}
 #deliveryFiles a{margin-top:10px;background:#254942;color:#a6e5d4;text-decoration:none}
 #deliveryStatus{color:#eec797}
+#media #keepLayers {width:auto}
+#keepLayersLabel {justify-content:flex-start;color:#a0e0cb}
+#reelTiming{max-width:64%;font-size:11px}
+#media.reel #summary{display:none}
+#cut button[aria-pressed=true]{background:#26463e;color:#acedd8}

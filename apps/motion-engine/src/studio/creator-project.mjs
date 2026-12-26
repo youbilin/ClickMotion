@@ -6,12 +6,33 @@ import {updateJson} from '../project-store.mjs';
 import {openProject,project} from './scene.js';
 import {writeComponent,writeModel,writeTitle} from './creator.js';
 import {installMotion} from './motion.js';
-import {duration} from './sequence.js';
+import {duration,appendReel} from './sequence.js';
+import {randomUUID} from 'node:crypto';
+import {probeMedia} from '../media/inspect-media.mjs';
+import {prepareReel} from './sequence-media.mjs';
 import {importGlb,verifyModels} from './model-file.mjs';
 
 export async function studioModel(source,dir='output/studio'){
   fs.mkdirSync(dir,{recursive:true});
   return importGlb(dir,fs.createReadStream(source));
+}
+
+// Prepare local sources once, before entering the synchronous transaction.
+// Ranges use the same half-open 30 fps grid as Studio's timeline.
+export async function studioFootage(path,{dir='output/studio',ranges,audioStream,subtitles,recording,handles=30,name}={}){
+  if(!fs.statSync(path).isFile()||fs.statSync(path).size>2**31)throw new Error('请选择 2 GB 以内的 MP4');
+  fs.mkdirSync(dir,{recursive:true});
+  const source=randomUUID()+'.mp4',target=join(dir,source);
+  await fs.promises.copyFile(path,target,fs.constants.COPYFILE_EXCL);
+  try{
+    const {digest,inventory}=await probeMedia(target);
+    const audio=inventory.streams.filter(s=>s.kind==='audio');
+    if(audioStream===undefined&&audio.length>1)throw new Error('请指定 audioStream 流号或 mute');
+    return await prepareReel(dir,{source,assetDigest:digest,ranges,handles,subtitles,recording,
+      name:name||basename(path),audioStream:audioStream??audio[0]?.streamIndex??'mute'});
+  }catch(e){
+    fs.rmSync(target,{force:true});throw e;
+  }
 }
 
 // Local authoring API. No script is embedded in the saved project.
@@ -28,7 +49,11 @@ export function composeStudio({file,dir='output/studio',name='我的新作',revi
   studio.change(next=>{
     const attach=(key,id)=>{ids[key]=id;return id;};
     const result=compose({
-      frames:duration(next),
+      get frames(){return duration(next);},
+      append:reel=>{
+        if(next.clip)throw new Error('请使用空白或多段工程');
+        return appendReel(next,reel);
+      },
       install:d=>{
         const current=next.motions?.find(item=>item.id===d.id);
         if(current&&JSON.stringify(d)===JSON.stringify(current))return 0;

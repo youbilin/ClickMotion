@@ -45,7 +45,12 @@ export function sourcesAt(seq,f){
 }
 
 export function appendAsset(t,asset,from,count,sound=true){
-  const seq=t.sequence??={aspect:'landscape',assets:[],clips:[],sounds:[]};
+  if(!t.sequence){
+    requireValue(!t.series&&!t.clip,'请先移除单段底片或新建工程');
+    t.sequence={aspect:t.aspect??'landscape',assets:[],clips:[],sounds:[]};
+    delete t.aspect;delete t.canvasFrames;
+  }
+  const seq=t.sequence;
   const at=duration(t);
   if(!seq.assets.some(a=>a.id===asset.id))seq.assets.push(asset);
   const c={asset:asset.id,from,count};
@@ -101,6 +106,7 @@ export function reconcileCuts(before,after){
   const layers=after.shots[0].objects;
   for(const c of after.sequence.clips){
     const prior=old.find(v=>v.id===c.id);
+    if(c.actionShare&&(!prior||prior.asset!==c.asset||prior.from!==c.from||prior.count!==c.count))delete c.actionShare;
     if(!prior?.protect||prior.asset===c.asset)continue;
     delete c.protect;
     delete c.camera;

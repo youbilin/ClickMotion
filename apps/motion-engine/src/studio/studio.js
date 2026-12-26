@@ -201,7 +201,7 @@ $('canvasLength').onchange=()=>modify(t=>{
   const old=duration(t);
   for(const o of t.shots[0].objects){
     if(!o.locked&&o.span?.at===0&&o.span.count===old)o.span.count=next;
-    if(o.span&&o.span.at+o.span.count>next||[...o.keys,...o.orbit??[]].some(k=>k.frame>=next))
+    if(o.span&&o.span.at+o.span.count>next||[...o.keys,...(o.orbit??[])].some(k=>k.frame>=next))
       throw new Error('请先调整超出新时长的图层或关键帧');
   }
   t.canvasFrames=next;
@@ -543,11 +543,11 @@ canvas.onpointerdown=e=>{
   select(hit?.id,e.shiftKey);
   if(e.shiftKey)return;
   if(!hit||!allowed(target(),'x')||!allowed(target(),'y'))return;
-  canvas.setPointerCapture(e.pointerId);
   const o=target(),p=positionAt(scene,o,frame);
   const [px,py]=projectPoint(scene,x,y,true);
   const members=o.block&&!e.altKey?selection():[];
   if(members.some(v=>v.locked))return notice('请先解锁组合中的图层，或按 Alt 单独移动');
+  canvas.setPointerCapture(e.pointerId);
   drag={original:structuredClone(o),dx:p.x-px,dy:p.y-py,px,py,
     members:members.length>1?structuredClone(members):null};
 };

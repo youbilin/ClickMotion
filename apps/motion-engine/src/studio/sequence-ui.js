@@ -1,4 +1,4 @@
-import {markTrack} from './recording.js';
+import {markTrack,recordingMarks,grantFor} from './recording.js';
 import {aspectOf,duration,dimensions,pictures,assetFor,maxFrames,reelLimit,appendReel,appendAsset,sourcesAt,includesFrame,movePicture} from './sequence.js';
 import {guideSpans,soundCurve} from './audio-mix.js';
 import {setupRegions} from './region-ui.js';
@@ -24,6 +24,19 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
   const choose=(id,frame)=>{select(id);seek(frame);};
   function append(input,stock=false){
     const {asset,from,count}=input;
+    const owner=get().scene;
+    if(!owner.sequence&&!stock&&$('keepLayers').checked&&!$('keepLayersLabel').hidden){
+      modify(t=>{
+        if(input.cuts)appendReel(t,input);
+        else appendAsset(t,asset,from,count);
+        const len=duration(t);
+        for(const o of t.shots[0].objects){
+          if(o.span&&o.span.at+o.span.count>len||[...o.keys,...(o.orbit??[])].some(k=>k.frame>=len))
+            throw new Error('请选更长的视频以保留现有图层，或取消勾选保留图层');
+        }
+      });
+      seek(0);return;
+    }
     if(input.cuts){
       if(!get().scene.sequence){
         const t=project();t.name='我的旅途';appendReel(t,input);load(t);
@@ -250,6 +263,23 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
         }
       }));
       panel.append(revise,browse,streams,regions);
+      const marks=recordingMarks(s,c);
+      if(marks){
+        const active=c.actionShare===grantFor(a,c);
+        const grant=button(active?'停止共享本镜操作时间':'仅向 AI 共享本镜操作时间',()=>update(item=>{
+          if(active)delete item.actionShare;
+          else item.actionShare=grantFor(a,c);
+        }));
+        grant.setAttribute('aria-pressed',active);
+        const label=el('p',marks.clicks.length+' 次原始点击 · '+marks.gaps.length+' 段摄像头空档。只共享成片时间，不含图像。修改剪口后重新授权。');
+        panel.append(label,grant);
+        if(marks.clicks.length){
+          panel.append(button('下一次点击',()=>{
+            const next=marks.clicks.find(v=>Math.floor(v/1000)>get().frame)??marks.clicks[0];
+            seek(Math.floor(next/1000));
+          }));
+        }
+      }
       if(c.protect){
         const mode=s.aspect,subject=c.camera?.[mode]?.region;
         const camera=button('智能运镜 · '+(mode==='portrait'?'竖版':'横版')+

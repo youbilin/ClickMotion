@@ -52,6 +52,8 @@ export function validateScene(t) {
   check(t.schema==='clickmotion.project/1' && /^[\da-f-]{36}$/.test(t.id) &&
     Number.isSafeInteger(t.revision) && t.revision>0 && typeof t.name==='string' &&
     t.name.trim() && t.name.length<=80 && color(t.background),'作品');
+  check(t.canvasFrames===undefined||(!t.series&&!t.sequence&&Number.isInteger(t.canvasFrames)&&
+    t.canvasFrames>=1&&t.canvasFrames<=5400),'画布长度应在 1–5400 帧内');
   validateSequence(t);
   const frames=duration(t);
   if(t.clip!=null){
@@ -115,7 +117,7 @@ function geometry(d){
   return pathCache.get(d);
 }
 
-export function paint(ctx, scene, frame, image, instanceId, overlay=false, modelScale=1) {
+export function paint(ctx, scene, frame, image, instanceId, overlay=false, modelScale=1, outputScale=1) {
   const [width,height]=dimensions(scene);
   if(overlay)ctx.clearRect(0,0,width,height);
   else{
@@ -145,7 +147,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     } else if(o.kind==='model'){
       if(!stage)throw new Error('模型尚未加载');
       w=h=size*2*viewAt(o,frame).zoom/100;
-      stage.draw(ctx,{...o,size},frame,x,y,modelScale);
+      stage.draw(ctx,{...o,size},frame,x,y,modelScale,outputScale);
     } else if(o.kind==='vector'){
       ctx.translate(x,y);
       const alpha=ctx.globalAlpha;

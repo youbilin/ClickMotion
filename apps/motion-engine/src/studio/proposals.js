@@ -16,7 +16,7 @@ const header=scene=>({projectId:scene.id,baseRevision:scene.revision,
 
 export function readObjects(scene,{instanceId,objectId,offset=0}={}){
   const base=header(scene);
-  if(scene.sequence||scene.aspect)base.composition={fps:30,frames:duration(scene),
+  if(scene.sequence||scene.aspect||scene.canvasFrames)base.composition={fps:30,frames:duration(scene),
     aspect:aspectOf(scene)};
   check(Number.isSafeInteger(offset)&&offset>=0,'INVALID_OFFSET');
   if(scene.series&&!objectId&&!instanceId){

@@ -93,7 +93,7 @@ export function stage(){
       }
       for(const [id,model] of models)if(!assets.has(id))assets.set(id,await load(model,base));
     },
-    draw(ctx,o,f,x,y,scale){
+    draw(ctx,o,f,x,y,scale,outputScale=1){
       const asset=assets.get(o.model.digest);
       if(!asset)throw new Error('模型尚未加载');
       if(current!==asset){
@@ -103,8 +103,8 @@ export function stage(){
       }
       asset.update(o,f);
       const {yaw,pitch,zoom}=viewAt(o,f);
-      const {width:w,height:h}=ctx.canvas,canvas=renderer.domElement;
-      const rw=Math.round(w*scale),rh=Math.round(h*scale);
+      const w=ctx.canvas.width/outputScale,h=ctx.canvas.height/outputScale,canvas=renderer.domElement;
+      const rw=Math.round(ctx.canvas.width*scale),rh=Math.round(ctx.canvas.height*scale);
       if(rw!==canvas.width||rh!==canvas.height)renderer.setSize(rw,rh,false);
       camera.position.setFromSphericalCoords(4.5,(90-pitch)*radians,yaw*radians);
       camera.lookAt(0,0,0);

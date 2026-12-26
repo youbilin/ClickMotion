@@ -241,11 +241,11 @@ function coordinate(values,start=0,end=values.length){
   return a===b?a:`if(lte(on,${mid}),${a},${b})`;
 }
 
-function cameraFilter(path,w,h){
+function cameraFilter(path,w,h,scale){
   const axis=(dim,offset,size,edge)=>"'"+dim+'*'+coordinate(path.map(p=>
     ((p[offset]+edge)/p[size]).toFixed(9)))+"'";
-  const l=axis('W','x','sw',0),r=axis('W','x','sw',w);
-  const t=axis('H','y','sh',0),b=axis('H','y','sh',h);
+  const l=axis('W','x','sw',0),r=axis('W','x','sw',w/scale);
+  const t=axis('H','y','sh',0),b=axis('H','y','sh',h/scale);
   // Sample the original at fractional coordinates. Transform before
   // reducing to output size, preserving detail inside the chosen view.
   return `perspective=${l}:${t}:${r}:${t}:${l}:${b}:${r}:${b}:eval=frame:interpolation=cubic,scale=${w}:${h}`;
@@ -253,8 +253,8 @@ function cameraFilter(path,w,h){
 
 // Encode from originals. Only the transparent graphics pass crosses
 // Chromium. Repeated static overlays share a single PNG on disk.
-export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
-  const seq=t.sequence,[w,h]=dimensions(t);
+export async function renderSequence(dir,t,tmp,movie,page,meta,stats={},scale=1){
+  const seq=t.sequence,[w,h]=dimensions(t).map(n=>n*scale);
   const cache=new Map(),missing=[],links=[];
   const objects=t.shots[0].objects;
   const hashLayer=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -311,7 +311,7 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     const a=assetFor(seq,c),m=meta(a),r=a.ref;
     const {sw,sh,x,y}=framing(m.width,m.height,w,h,c.crop[seq.aspect]);
     const path=cameraPath(c,seq.aspect);
-    const view=path?cameraFilter(path,w,h):`scale=${sw}:${sh},crop=${w}:${h}:${x}:${y}`;
+    const view=path?cameraFilter(path,w,h,scale):`scale=${sw}:${sh},crop=${w}:${h}:${x}:${y}`;
     // Strip the input matrix once and rotate pixels explicitly. Some muxers
     // otherwise copy the first input's rotation onto the composed canvas.
     const rotation=m.inventory.streams.find(s=>s.kind==='video').rotationDeg;

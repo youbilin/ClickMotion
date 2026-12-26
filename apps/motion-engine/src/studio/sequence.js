@@ -18,7 +18,7 @@ export function checkReel(s,nWindows,nCuts,nSounds,frames){
 const uuid=id=>typeof id==='string' && /^[0-9a-f-]{36}$/.test(id);
 const natural=v=>Number.isSafeInteger(v)&&v>=0;
 const requireValue=(ok,msg)=>{if(!ok)throw new Error('剪辑 · '+msg);};
-export const duration=t=>t.sequence?t.sequence.clips.reduce((sum,c)=>sum+c.count,0):180;
+export const duration=t=>t.sequence?t.sequence.clips.reduce((sum,c)=>sum+c.count,0):(t.canvasFrames??180);
 export function at(o,f) {
   const b=o.keys.findIndex(k=>k.frame>=f);
   if (b<0) return o.keys.at(-1) || o;
@@ -212,4 +212,32 @@ export function validateSequence(t){
 export function projectPoint(t,x,y,inverse=false){
   const [w,h]=dimensions(t);
   return inverse?[x*1280/w,y*720/h]:[x*w/1280,y*h/720];
+}
+
+// Keep independently mixed sounds on their absolute clock. Split only
+// aligned originals, with the same gain at the new boundary.
+export function splitPicture(t,at){
+  const seq=t.sequence;
+  const index=pictures(seq).findIndex(c=>c.at<at&&includesFrame(c,at));
+  requireValue(index>=0,'请将指针放在镜头内部');
+  const before=pictures(seq)[index],left=seq.clips[index],length=at-before.at;
+  requireValue(!left.locked,'请先解除镜头锁定');
+  const right={...structuredClone(left),id:crypto.randomUUID(),from:left.from+length,count:left.count-length};
+  for(const c of seq.sounds.slice()){
+    if(c.independent||c.asset!==left.asset||c.at!==before.at||c.from!==left.from||c.count!==left.count)continue;
+    requireValue(!c.locked,'对应的原声已锁定');
+    requireValue((c.fadeIn??0)<=length&&(c.fadeOut??0)<=right.count,'请移出淡入淡出区间后再拆分');
+    const tail={...c,id:crypto.randomUUID(),from:right.from,at,count:right.count};
+    delete tail.fadeIn;delete c.fadeOut;c.count=length;
+    seq.sounds.push(tail);
+  }
+  for(const o of t.shots[0].objects){
+    if(o.follow===left.id&&o.span.at>=at)o.follow=right.id;
+    for(const style of Object.values(o.layout??{})){
+      if(style.cuts?.[left.id])style.cuts[right.id]=structuredClone(style.cuts[left.id]);
+    }
+  }
+  left.count=length;
+  seq.clips.splice(index+1,0,right);
+  seq.focus=right.id;
 }

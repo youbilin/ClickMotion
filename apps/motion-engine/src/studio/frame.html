@@ -8,21 +8,22 @@ const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d');
 window.prepareModels = scene=>prepareModels(scene,'/assets/');
 // An export owns one page. Send its scene once, then only time and footage.
-window.useProject = async scene=>{
+window.useProject = async (scene,scale=1)=>{
   await window.prepareModels(scene);
-  window.renderAt=(frame,png)=>window.renderFrame(scene,frame,png);
+  window.renderAt=(frame,png)=>window.renderFrame(scene,frame,png,scale);
   window.captionInk=()=>captionLayout(ctx,scene).map(({at,count,type,x,y})=>({at,count,type,x,y}));
 };
-window.renderFrame = async (scene,f,png) => {
+window.renderFrame = async (scene,f,png,scale=1) => {
   const [w,h]=dimensions(scene);
-  if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
+  if(canvas.width!==w*scale || canvas.height!==h*scale){canvas.width=w*scale;canvas.height=h*scale;}
+  ctx.setTransform(scale,0,0,scale,0,0);
   let image;
   if(png){
     image=new Image();
     image.src='data:image/png;base64,'+png;
     await image.decode();
   }
-  paint(ctx,scene,f,image,undefined,!!scene.sequence);
+  paint(ctx,scene,f,image,undefined,!!scene.sequence,1,scale);
   return canvas.toDataURL().split(',')[1];
 };
 </script>

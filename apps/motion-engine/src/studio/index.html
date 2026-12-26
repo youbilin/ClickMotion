@@ -10,7 +10,7 @@
   <input id="name" aria-label="作品名称" maxlength="80">
   <small id="state"></small>
   <button id="undo" title="撤销 Ctrl+Z">↶</button><button id="redo" title="重做 Ctrl+Y">↷</button>
-  <button id="focusChip" hidden></button><button id="propose">修改提案</button><button id="save">保存</button><button id="export" class="primary">导出 MP4</button>
+  <button id="focusChip" hidden></button><button id="propose">修改提案</button><button id="save">保存</button><div class="exportPair"><button id="export" class="primary">导出 MP4</button><button id="deliver" title="分辨率、双画幅与字幕" aria-label="导出设置">▾</button></div>
 </header>
 <main>
   <aside>
@@ -47,7 +47,7 @@
   </article>
   <aside>
     <div id="cut" hidden></div>
-    <div id="settings"><h3>画布设置</h3><label>背景色<input type="color" id="bg"></label></div>
+    <div id="settings"><h3>画布设置</h3><label id="lengthLabel">时长 · 秒<input id="canvasLength" type="number" min="0.033" max="180" step="any"></label><label>背景色<input type="color" id="bg"></label></div>
     <div id="component" hidden>
       <h3>片头参数 <small id="version"></small></h3>
       <div id="params"></div>
@@ -109,13 +109,32 @@
   </aside>
 </main>
 <footer>
-  <div class="bar"><span>时间线</span><label>当前帧<input id="frame" type="number" min="0" max="179"><span id="last">/ 179</span></label><button id="trace" hidden>定位原片</button><span id="sourceTime"></span><small id="notice" role="status"></small><a id="result" hidden>下载成片 ↓</a></div>
-  <div id="tracks"><div id="ruler"><span>图层</span><div id="ticks"></div></div>
+  <div class="bar"><div id="timelineControls">
+    <button id="prevBoundary" title="上一剪口或图层边界 [">‹</button><button id="splitPicture" title="在当前帧拆分画面和同步原声 S">切开</button><button id="nextBoundary" title="下一剪口或图层边界 ]">›</button>
+    <button id="zoomOut" title="缩小时间线">−</button><button id="zoomFit" title="适合窗口">1×</button><button id="zoomIn" title="放大时间线">＋</button>
+    </div><label>当前帧<input id="frame" type="number" min="0" max="179"><span id="last">/ 179</span></label><button id="trace" hidden>定位原片</button><span id="sourceTime"></span><small id="notice" role="status"></small><a id="result" hidden>下载成片 ↓</a></div>
+  <div id="timelineScroll"><div id="tracks"><div id="ruler"><span>图层</span><div id="ticks"></div></div>
     <input type="range" id="seek" aria-label="时间线" min="0" max="179" value="0">
     <div id="lanes"></div><div id="rows"></div><div id="head"></div>
-  </div>
+  </div></div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="deliverDialog" aria-label="导出设置">
+  <div class="bar"><strong>导出作品</strong><button id="deliveryClose">关闭</button></div>
+  <h3 id="deliveryTitle"></h3>
+  <div class="tools" id="qualityChoices">
+    <button data-height="720">720p<small>快速预览</small></button>
+    <button data-height="1080" aria-pressed="true">1080p<small>全高清</small></button>
+    <button data-height="2160">4K<small>超高清</small></button>
+  </div>
+  <label>画幅<select id="deliveryModes"><option value="current">当前画幅</option><option value="both">横版和竖版</option><option value="landscape">只导出横版</option><option value="portrait">只导出竖版</option></select></label>
+  <label id="withSrt"><input type="checkbox" id="deliverySrt" checked>另附成片字幕 SRT</label>
+  <p id="deliverySummary"></p>
+  <p>预览尺寸保持不变。高分辨率会增加渲染时间和临时文件占用。低分辨率素材的细节仍取决于原片。</p>
+  <button id="deliveryGo" class="primary">开始导出</button>
+  <div id="deliveryFiles"></div>
+  <p id="deliveryStatus" role="status"></p>
+</dialog>
 <dialog id="blocksDialog" aria-label="组合库">
   <div class="bar"><strong>我的组合</strong><button id="blocksClose">关闭</button></div>
   <div id="blockSelection">

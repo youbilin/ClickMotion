@@ -1,9 +1,10 @@
+import {setupDelivery} from './delivery-ui.js';
 import {setupBlocks} from './blocks-ui.js';
 import {repositionBlock} from './blocks.js';
 import {setupFocus} from './focus-ui.js';
 import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
-import {duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
+import {splitPicture,duration,dimensions,projectPoint,includesFrame,pictures} from './sequence.js';
 import {setupLayout,formatMove,positionAt} from './layout-ui.js';
 import {asFormat,formats,safeArea,placement,styleOf,arrange,offsetAt} from './layout.js';
 import {setupSequence} from './sequence-ui.js';
@@ -107,6 +108,7 @@ function load(data,revision=null){
       scene.shots[0].objects.find(o=>o.id===s.focus)?.span?.at??0;
   }
   $('tracks').parentElement.scrollTop=0;
+  zoom=1;$('timelineScroll').scrollLeft=0;
   selected=preferred();
   $('result').hidden=true;
   dialog.close();
@@ -153,6 +155,7 @@ function draw(){
   $('seek').value=$('frame').value=frame;
   $('clock').textContent=(frame/fps).toFixed(2)+' s';
   $('head').style.setProperty('--pct',frame/Math.max(1,frames-1));
+  if(anim&&zoom>1)followPointer();
   const o=target();
   layout.clock(scene,o,frame,image,!!anim);
   if(o){
@@ -162,10 +165,51 @@ function draw(){
     $('key').textContent=o.keys.some(k=>k.frame===frame)?'◆　删除当前关键帧':'◇　添加位置关键帧';
   }
 }
+let zoom=1;
+function followPointer(center=false){
+  const box=$('timelineScroll'),x=$('head').offsetLeft,l=$('seek').offsetLeft;
+  if(center||x<box.scrollLeft+l||x>box.scrollLeft+box.clientWidth-14)
+    box.scrollLeft=Math.max(0,x-(box.clientWidth+l)/2);
+}
+function zoomTo(value,center=true){
+  zoom=Math.max(1,Math.min(16,value));
+  $('zoomFit').textContent=zoom+'×';
+  $('zoomIn').disabled=zoom===16;$('zoomOut').disabled=zoom===1;
+  $('tracks').style.width=zoom*100+'%';
+  const n=6*zoom;
+  $('ticks').replaceChildren(...Array.from({length:n+1},(_,i)=>{
+    const label=document.createElement('span');label.textContent=+(i*frames/30/n).toFixed(2)+'s';return label;
+  }));
+  if(center)followPointer(true);
+}
+function boundary(dir){
+  const spans=[...(scene.sequence?pictures(scene.sequence):[]),...objects().map(o=>o.span).filter(Boolean)];
+  const framesList=[0,frames-1,...spans.flatMap(c=>[c.at,c.at+c.count])].filter(n=>n>=0&&n<frames);
+  const next=framesList.filter(n=>(n-frame)*dir>0);
+  if(next.length)seek(dir===1?Math.min(...next):Math.max(...next));
+}
+$('zoomFit').onclick=()=>zoomTo(1);
+$('zoomIn').onclick=()=>zoomTo(zoom*2);
+$('zoomOut').onclick=()=>zoomTo(zoom/2);
+$('prevBoundary').onclick=()=>boundary(-1);
+$('nextBoundary').onclick=()=>boundary(1);
+$('splitPicture').onclick=()=>modify(t=>splitPicture(t,frame));
+$('canvasLength').onchange=()=>modify(t=>{
+  const next=Math.round($('canvasLength').valueAsNumber*30);
+  if(!Number.isInteger(next)||next<1||next>5400)throw new Error('画布最长 180 秒');
+  if(t.clip&&t.clip.atFrame+t.clip.nbFrames>next)throw new Error('请先缩短视频片段');
+  const old=duration(t);
+  for(const o of t.shots[0].objects){
+    if(!o.locked&&o.span?.at===0&&o.span.count===old)o.span.count=next;
+    if(o.span&&o.span.at+o.span.count>next||[...o.keys,...o.orbit??[]].some(k=>k.frame>=next))
+      throw new Error('请先调整超出新时长的图层或关键帧');
+  }
+  t.canvasFrames=next;
+});
 function seek(f){
   stop();
   frame=Math.max(0,Math.min(frames-1,Math.round(f)||0));
-  draw();
+  draw();if(zoom>1)followPointer();
 }
 function select(id,extend=false){
   stop();
@@ -297,6 +341,10 @@ function refresh(){
   layout.inspect(scene,o);
   sequenceUI.refresh(scene,selected,o);
   captions.timeline(scene);
+  $('lengthLabel').hidden=!!scene.series||!!scene.sequence;
+  $('canvasLength').value=+(frames/30).toFixed(3);
+  $('splitPicture').hidden=!scene.sequence;
+  zoomTo(zoom,false);
   draw();
 }
 $('new').onclick=()=>load(project());
@@ -360,7 +408,7 @@ $('save').onclick=run(save);
 $('export').onclick=run(async()=>{
   stop();
   const current=studio;
-  $('export').disabled=true;
+  $('deliver').disabled=$('export').disabled=true;
   $('result').hidden=true;
   try{
     await save();
@@ -374,7 +422,7 @@ $('export').onclick=run(async()=>{
     $('result').download=scene.name+(version?'-'+version:scene.sequence||scene.aspect?'-'+(scene.sequence?.aspect??scene.aspect):'')+'.mp4';
     $('result').hidden=false;
     notice('已导出至工程目录'+(stats?.reused?' · 复用 '+stats.reused+' 张图层画面':''));
-  }finally{$('export').disabled=false;}
+  }finally{$('deliver').disabled=$('export').disabled=false;}
 });
 // Serialize repeated history clicks while the next snapshot's media is
 // checked. A new edit or a different project invalidates the entire batch.
@@ -530,11 +578,14 @@ window.onkeydown=e=>{
     const action={s:'save',g:$('groupTools').hidden?'blocksOpen':'groupMotion',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
   } else if(e.code==='Space'){e.preventDefault();$('play').click();}
+  else if(e.key==='['||e.key===']')boundary(e.key===']'?1:-1);
+  else if(e.key.toLowerCase()==='s'&&scene.sequence)$('splitPicture').click();
   else if(e.key==='ArrowRight') seek(frame+1);
   else if(e.key==='ArrowLeft') seek(frame-1);
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+setupDelivery({get:()=>({scene,studio,instanceId}),api,save,stop});
 setupBlocks({get:()=>({scene,frame,items:selection()}),api,stop,button,commit:fn=>{
   let created;
   studio.change(t=>{created=fn(t);});

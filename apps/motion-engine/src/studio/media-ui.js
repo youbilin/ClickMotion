@@ -1,6 +1,6 @@
 import {setupReel} from './reel-ui.js';
-import {maxFrames} from './sequence.js';
-import {frames,fps} from './scene.js';
+import {duration,maxFrames} from './sequence.js';
+import {fps} from './scene.js';
 const $=id=>document.getElementById(id);
 export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,append}){
   const media=$('media'),sample=$('sample');
@@ -37,7 +37,9 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
     $('audio').replaceChildren(new Option('选择声音',''),...audio.map(s=>
       new Option('流 '+s.streamIndex+' · '+s.channels+' 声道 · '+s.sampleRate+' Hz',s.streamIndex)),new Option('静音','mute'));
     $('audio').value=c?.audioStream??(audio.length>1?'':audio[0]?.streamIndex??'mute');
-    const at=c?.atFrame??(now()<177?now():0);
+    const frames=duration(owner);
+    $('at').max=Math.max(0,frames-3);
+    const at=c?.atFrame??(now()<=frames-3?now():0);
     $('at').value=at;
     $('start').value=(c?.startMs??0)/1000;
     $('end').value=(c?.endMs??Math.min(data.videoEndMs,Math.floor((frames-at)*1000/fps)))/1000;
@@ -105,7 +107,7 @@ export function setupMedia({api,notice,run,stop,now,hasClip,place,getScene,appen
       }
       const k=$('focus').value;
       const bbox=k?{nx:{left:0,right:.8,center:.4}[k],ny:k==='center'?.4:0,nw:.2,nh:.2}:undefined;
-      const clip=await api('prepare',{data:{source:source.source,videoSha256:source.inventory.assetDigest,
+      const clip=await api('prepare',{data:{frames:duration(owner),source:source.source,videoSha256:source.inventory.assetDigest,
         audioStream:$('audio').value==='mute'?'mute':Number($('audio').value),
         startMs:Math.round(1000*$('start').value),endMs:Math.round(1000*$('end').value),atFrame:+$('at').value,bbox}});
       if(id!==requestId)return;

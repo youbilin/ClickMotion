@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
 import {createMediaEditSession} from '../media/edit-media.mjs';
 import {probeMedia,sha256File} from '../media/inspect-media.mjs';
-import {frames,fps} from './scene.js';
+import {fps} from './scene.js';
 
 const key=()=>randomUUID()+'.mp4';
 const requireOk=result=>{
@@ -32,9 +32,9 @@ export async function importMovie(req,file){
   }
 }
 
-export async function prepareClip({source,videoSha256,audioStream,startMs,endMs,atFrame,bbox},file){
+export async function prepareClip({source,videoSha256,audioStream,startMs,endMs,atFrame,bbox,frames=180},file){
   if(!/^[0-9a-f-]{36}\.mp4$/.test(source) || typeof videoSha256!=='string' ||
-    ![startMs,endMs,atFrame].every(Number.isSafeInteger) || atFrame<0 || startMs<0 || endMs-startMs<100 ||
+    !Number.isInteger(frames)||frames<1||frames>5400||![startMs,endMs,atFrame].every(Number.isSafeInteger) || atFrame<0 || startMs<0 || endMs-startMs<100 ||
     (endMs-startMs)*fps>(frames-atFrame)*1000) throw new Error('片段超出时间线，请调整剪口或起始帧');
   const session=await createMediaEditSession({assetPath:file(source)});
   const {draft}=requireOk(session.propose({baseRevision:0,videoSha256,audioStream,outputFps:fps,clips:[{startMs,endMs}]}));

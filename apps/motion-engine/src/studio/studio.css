@@ -841,3 +841,34 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #costPanel input,#costPanel select{width:65%;font-size:12px}
 #costPanel .pair label{flex:1}
 #costPanel .tools button{font-size:12px}
+footer{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+footer>.bar{flex:none}
+#timelineScroll{overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:thin}
+#timelineControls{display:flex;align-items:center;border:1px solid var(--line);padding:2px;border-radius:7px}
+#timelineControls button{padding:2px 7px;font-size:13px;color:#d2cee6}
+#timelineControls #zoomFit{font:12px Consolas,monospace;min-width:36px}
+#timelineControls #zoomOut{border-left:1px solid var(--line);border-radius:0}
+#timelineControls #splitPicture{background:#353643;font-size:12px}
+#ruler>span,.track>:first-child{position:sticky;left:0;background:var(--panel);z-index:2}
+#tracks #ruler{position:sticky;top:0;z-index:3;background:var(--panel)}
+#tracks #seek{z-index:4}
+#tracks #head{z-index:3}
+#tracks .track{grid-template-columns:var(--left) minmax(0,1fr)}
+#notice{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ticks{font-variant-numeric:tabular-nums}
+@media(max-width:1100px){footer>.bar{gap:8px}#sourceTime{display:none}}
+.exportPair{display:flex;flex-shrink:0;gap:1px}
+#export{border-radius:7px 0 0 7px;padding-inline:12px}
+#deliver{color:#201e31;background:var(--accent);padding-inline:9px;border-radius:0 7px 7px 0}
+#deliver:hover{background:#cdc4ff}
+#deliverDialog{padding:22px;width:min(465px,94vw)}
+#deliverDialog h3{margin-top:16px}
+#deliverDialog label{margin:14px 0}
+#qualityChoices button{padding:14px 5px;font-weight:600;border:1px solid transparent}
+#qualityChoices button[aria-pressed=true]{background:#41395e;border-color:#b4a2f9;color:#f3edff}
+#qualityChoices small{display:block;margin-top:4px;font-weight:400}
+#deliverySummary{color:#e0dbff;font-variant-numeric:tabular-nums}
+#deliverySrt{width:auto}
+#deliveryGo,#deliveryFiles a{display:block;width:100%;text-align:center}
+#deliveryFiles a{margin-top:10px;background:#254942;color:#a6e5d4;text-decoration:none}
+#deliveryStatus{color:#eec797}

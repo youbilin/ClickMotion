@@ -7,8 +7,9 @@ import { startStageHost } from '../render/stage-host.mjs';
 import {renderSequence,verifySequence} from './sequence-media.mjs';
 import {verifyModels} from './model-file.mjs';
 import { verifyClip } from './footage.mjs';
-import { frames, fps, validateScene } from './scene.js';
+import { fps, validateScene } from './scene.js';
 
+import {duration} from './sequence.js';
 import {visible,member} from './components.js';
 
 // The studio renderer gets PNG frames, so it never needs a browser video
@@ -22,7 +23,9 @@ async function launchExportBrowser(){
   return launchBrowser();
 }
 
-export async function exportMovie(scene, output, instanceId,stats) {
+export async function exportMovie(scene, output, instanceId,stats,quality=720) {
+  if(![720,1080,2160].includes(quality))throw new Error('请选择输出分辨率');
+  const scale=quality/720,frames=duration(scene);
   validateScene(scene);
   if(scene.series){
     if(!member(scene,instanceId))throw new Error('请选择有效的片头版本');
@@ -41,7 +44,7 @@ export async function exportMovie(scene, output, instanceId,stats) {
     if(clip){
       const media=await verifyClip(path.dirname(output),clip);
       await promisify(execFile)('ffmpeg',['-nostdin','-v','error','-i',media,'-map','0:v:0',
-        '-vf',"scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease",
+        '-vf',"scale=w='min("+1280*scale+",iw)':h='min("+720*scale+",ih)':force_original_aspect_ratio=decrease",
         '-frames:v',String(clip.nbFrames),'-fps_mode','passthrough','-start_number','0',path.join(tmp,'clip-%d.png')],{windowsHide:true});
       if(clip.hasAudio){
         const delay=clip.atFrame*48000/fps;
@@ -55,9 +58,9 @@ export async function exportMovie(scene, output, instanceId,stats) {
     browser=await launchExportBrowser();
     const page=await browser.newPage();
     await page.goto(host.baseUrl+'/apps/motion-engine/src/studio/frame.html');
-    await page.evaluate(t=>window.useProject(t),scene);
+    await page.evaluate(([t,scale])=>window.useProject(t,scale),[scene,scale]);
     if(sequence){
-      await renderSequence(dir,scene,tmp,movie,page,meta,stats);
+      await renderSequence(dir,scene,tmp,movie,page,meta,stats,scale);
       verifyModels(dir,scene);
       fs.linkSync(movie,output);
       return output;

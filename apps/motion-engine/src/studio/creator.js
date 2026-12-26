@@ -56,7 +56,7 @@ export function writeModel(t,key,model,values={},initial={}){
   if(!o){
     const {x=640,y=360,size=240,label=key,at=0,count=duration(t)-at,follow,orbit=[]}=initial;
     o=layer('model',{...modelProps(model,label),x,y,size,orbit:structuredClone(orbit),
-      ...(t.sequence&&{span:{at,count}}),...(follow&&{follow}),codeKey:key});
+      ...((t.sequence||initial.at!==undefined||initial.count!==undefined)&&{span:{at,count}}),...(follow&&{follow}),codeKey:key});
     items.push(o);
   }else if(o.model.digest!==model.digest){
     if(o.scriptModel!==o.model.digest)throw new Error('模型已在画布替换，请使用当前模型文件');

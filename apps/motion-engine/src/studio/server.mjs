@@ -25,7 +25,7 @@ const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 assets.push('tracking.js','track-marks.js','camera-ui.js','camera.js','regions.js','region-ui.js','region-tracker.js','typography.js','layout.js','layout-check.js','layout-ui.js','motion-author.js','author-ui.js','motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
 assets.push('selects.js','rough-cut.js','rough-ui.js','dialogue.js','dialogue-ui.js');
-assets.push('usage-ui.js','blocks.js','blocks-ui.js','timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
+assets.push('delivery-ui.js','usage-ui.js','blocks.js','blocks-ui.js','timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
 const blockFile=/^[a-f0-9-]{36}\.block\.json$/;
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
@@ -96,7 +96,7 @@ export async function startStudio(dir) {
         if((size+=chunk.length)>8*1024*1024) throw new Error('工程超过 8 MB');
         chunks.push(chunk);
       }
-      const {data,expected,instanceId,frame,proposal}=JSON.parse(Buffer.concat(chunks));
+      const {data,expected,instanceId,frame,proposal,quality}=JSON.parse(Buffer.concat(chunks));
       if(name==='usage'){
         if(typeof data?.id!=='string'||!/^[0-9a-f-]{36}$/.test(data.id))throw new Error('作品编号无效');
         const target=file(data.id+'.usage.json');
@@ -173,7 +173,7 @@ export async function startStudio(dir) {
         const key=randomUUID()+'.mp4';
         rendering=true;
         const stats={};
-        try { await exportMovie(t,file(key),instanceId,stats); } finally { rendering=false; }
+        try { await exportMovie(t,file(key),instanceId,stats,quality); } finally { rendering=false; }
         return json({key,stats});
       }
       res.writeHead(404).end();

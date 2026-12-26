@@ -16,9 +16,9 @@ export async function studioModel(source,dir='output/studio'){
 
 // Local authoring API. No script is embedded in the saved project.
 // Publish the whole transaction once, under the same lock as Studio.
-export function composeStudio({file,dir='output/studio',name='我的新作',revision}={},compose){
+export function composeStudio({file,dir='output/studio',name='我的新作',revision,frames}={},compose){
   const prior=file?fs.readFileSync(file,'utf8'):null;
-  const t=prior?JSON.parse(prior):{...project(),name};
+  const t=prior?JSON.parse(prior):{...project(),name,...(frames!==undefined?{canvasFrames:frames}:{})};
   const studio=openProject(t),before=studio.getState().timeline;
   if(before.series)throw new Error('请选用单画布或多段工程');
   if(revision!==undefined&&revision!==before.revision)throw new Error('REVISION_CONFLICT');

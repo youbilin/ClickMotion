@@ -5,54 +5,95 @@ const plain=v=>typeof v==='string'&&v.trim()&&v.length<=240&&!/[\u0000-\u001f\u0
 const fields=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k));
 const edited=v=>v.text!==undefined||v.landscape||v.portrait;
 const key=(clip,line)=>clip+'/'+line;
+const anchor=r=>({clip:r.clips[0],line:r.line});
+const refKey=v=>key(v.clip,v.line);
+const order=(a,b)=>a.start-b.start||a.line-b.line;
 
-// One occurrence may span adjacent pieces of a continuous source. Never
-// coalesce two uses of the same words across a jump, even with equal text.
-export function captionRows(s){
+// A run may contain multiple shots but never a source jump or a repeated take.
+// Work in proxy ticks (1000 per frame), without rounding partial source cues.
+function occurrences(s){
   const d=s?.dialogue;
   if(!d?.lines.length)return [];
   const {ref}=s.assets.find(a=>a.id===d.asset);
-  const edits=new Map((s.captions?.edits??[]).map(v=>[key(v.clip,v.line),v]));
-  const rows=[];
-  for(const [line,cue] of d.lines.entries()){
-    let at=0,last;
-    for(const c of s.clips){
-      const hit=c.asset===d.asset&&projectProxyCue(ref,[cue.startMs,cue.endMs],{...c,at});
-      at+=c.count;
-      if(!hit){last=null;continue;}
-      if(last?.sourceEnd===c.from&&last.end===hit.start){
-        last.end=hit.end;
-        last.count+=hit.count;
-        last.cutOut=hit.cutOut;
-        last.clips.push(c.id);
-      }else{
-        const edit=edits.get(key(c.id,line))??{};
-        last={...hit,line,clips:[c.id],text:edit.text??cue.text,original:cue.text,
-          shared:edit.shared===true,landscape:edit.landscape,portrait:edit.portrait};
-        rows.push(last);
-      }
-      last.sourceEnd=c.from+c.count;
+  const runs=[],rows=[];
+  let at=0;
+  for(const c of s.clips){
+    const last=runs.at(-1);
+    if(c.asset===d.asset){
+      if(last&&last.at+last.count===at&&last.from+last.count===c.from){
+        last.count+=c.count;
+        last.pieces.push(c);
+      }else runs.push({...c,at,pieces:[c]});
+    }
+    at+=c.count;
+  }
+  for(const run of runs){
+    const origin=(run.at-run.from)*1000;
+    for(const [line,cue] of d.lines.entries()){
+      const hit=projectProxyCue(ref,[cue.startMs,cue.endMs],run);
+      if(!hit)continue;
+      const clips=run.pieces.filter(c=>c.from*1000+origin<hit.end&&(c.from+c.count)*1000+origin>hit.start);
+      rows.push({...hit,line,clips:clips.map(c=>c.id),text:cue.text,original:cue.text,
+        run:run.id,origin,min:run.at*1000,max:(run.at+run.count)*1000});
     }
   }
-  return rows.sort((a,b)=>a.start-b.start||a.line-b.line).map((r,i)=>{
-    // Quantize SRT only at the boundary. Tiny fragments need one ms.
-    const end=Math.max(1,Math.round(r.end/r.timeScale)),start=Math.min(end-1,Math.round(r.start/r.timeScale));
-    const ms=[start,end];
-    // Sample at frame centers so touching cues do not flash together.
-    const from=Math.min(r.from+r.count-1,Math.ceil((r.start-500)/1000));
-    return {...r,id:i+1,ms,at:from,frames:Math.max(1,Math.ceil((r.end-500)/1000)-from)};
-  });
+  return rows.sort(order);
 }
 
+function display(r,i){
+  const end=Math.max(1,Math.round(r.end/r.timeScale)),start=Math.min(end-1,Math.round(r.start/r.timeScale));
+  const from=Math.floor(r.start/1000),to=Math.ceil(r.end/1000);
+  const at=Math.min(to-1,Math.ceil((r.start-500)/1000));
+  return {...r,id:i+1,ms:[start,end],from,count:to-from,at,shared:r.shared===true,
+    frames:Math.max(1,Math.ceil((r.end-500)/1000)-at)};
+}
+
+export function captionRows(s){
+  const original=occurrences(s),track=s?.captions;
+  if(!track)return original.map(display);
+  const edits=new Map(track.edits.map(v=>[refKey(v),v]));
+  const base=new Map(original.map(r=>[refKey(anchor(r)),r]));
+  const result=[];
+  for(const [group,g] of (track.groups??[]).entries()){
+    const sources=g.refs.map(v=>base.get(refKey(v)));
+    const first=sources[0];
+    check(sources.every(r=>r&&r.run===first.run),'字幕轨 · 手改句跨越了不连续的镜头');
+    for(const ref of g.refs)check(base.delete(refKey(ref))&&!edits.has(refKey(ref)),'字幕轨 · 重复引用');
+    const original=sources.map(r=>r.original).join(' ');
+    const clips=[...new Set(sources.flatMap(r=>r.clips))];
+    for(const [part,p] of g.parts.entries()){
+      const start=p.start+first.origin,end=p.end+first.origin;
+      check(start>=first.min&&end<=first.max,'字幕轨 · 校时超出连续镜头');
+      result.push({...first,...p,group,part,clips,original,start,end,
+        min:part?g.parts[part-1].end+first.origin:first.min,
+        max:part+1<g.parts.length?g.parts[part+1].start+first.origin:first.max,
+        cutOut:sources.at(-1).cutOut});
+    }
+  }
+  for(const [k,r] of base){
+    const edit=edits.get(k);
+    if(edit)edits.delete(k);
+    result.push({...r,...edit});
+  }
+  check(!edits.size,'字幕轨 · 引用已不存在');
+  return result.sort(order).map(display);
+}
+
+function style({landscape,portrait,shared}){
+  return {...(landscape&&{landscape}),...(portrait&&{portrait}),...(shared&&{shared:true})};
+}
 export function putCaption(s,row,{text,landscape,portrait,shared}){
   const track=s.captions??={burn:true,edits:[]};
-  const clip=row.clips[0],line=row.line;
+  const values=style({landscape,portrait,shared});
+  if(row.group!==undefined){
+    const parts=track.groups[row.group].parts,{start,end}=parts[row.part];
+    parts[row.part]={start,end,text:text??row.text,...values};
+    return;
+  }
+  const {clip,line}=anchor(row);
   track.edits=track.edits.filter(v=>v.clip!==clip||v.line!==line);
-  const entry={clip,line};
+  const entry={clip,line,...values};
   if(text!==undefined&&text!==row.original)entry.text=text;
-  if(landscape)entry.landscape=landscape;
-  if(portrait)entry.portrait=portrait;
-  if(shared)entry.shared=true;
   if(edited(entry)||shared)track.edits.push(entry);
 }
 
@@ -60,47 +101,151 @@ export function validateCaptions(s){
   const track=s.captions;
   if(track===undefined)return;
   const valid=ok=>check(ok,'字幕轨 · 请检查句子、镜头和位置');
-  valid(s.dialogue?.lines.length&&fields(track,['burn','edits'])&&typeof track.burn==='boolean'&&
-    Array.isArray(track.edits)&&track.edits.length<=1440);
-  for(const e of track.edits)valid(fields(e,['clip','line','text','landscape','portrait','shared'])&&
-    typeof e.clip==='string'&&Number.isInteger(e.line)&&(e.text===undefined||plain(e.text))&&
-    (e.shared===undefined||e.shared===true)&&[e.landscape,e.portrait].every(p=>p===undefined||['top','bottom'].includes(p)));
-  const available=new Set(captionRows(s).map(r=>key(r.clips[0],r.line)));
-  for(const e of track.edits)valid(available.delete(key(e.clip,e.line)));
+  const reference=e=>typeof e.clip==='string'&&Number.isInteger(e.line);
+  const appearance=e=>(e.shared===undefined||e.shared===true)&&
+    [e.landscape,e.portrait].every(p=>p===undefined||['top','bottom'].includes(p));
+  valid(s.dialogue?.lines.length&&fields(track,['burn','edits','groups'])&&typeof track.burn==='boolean'&&
+    Array.isArray(track.edits)&&track.edits.length<=1440&&
+    (track.groups===undefined||Array.isArray(track.groups)&&track.groups.length<=1440));
+  const unique=new Set();
+  for(const e of track.edits){
+    valid(fields(e,['clip','line','text','landscape','portrait','shared'])&&reference(e)&&
+      (e.text===undefined||plain(e.text))&&appearance(e)&&!unique.has(refKey(e)));
+    unique.add(refKey(e));
+  }
+  let total=0;
+  for(const g of track.groups??[]){
+    valid(fields(g,['refs','parts'])&&Array.isArray(g.refs)&&g.refs.length&&g.refs.length<=120&&
+      Array.isArray(g.parts)&&g.parts.length&&(total+=g.parts.length)<=1440);
+    for(const ref of g.refs)valid(fields(ref,['clip','line'])&&reference(ref));
+    let end=0;
+    for(const p of g.parts){
+      valid(fields(p,['start','end','text','landscape','portrait','shared'])&&plain(p.text)&&appearance(p)&&
+        Number.isInteger(p.start)&&Number.isInteger(p.end)&&p.start>=end&&p.start<p.end&&p.end<=900000);
+      end=p.end;
+    }
+  }
+  captionRows(s);
 }
 
-// Rebind a joined line through its surviving piece. Edits are never
-// transferred to a different occurrence just because the timecodes match.
+// Store only modified groups. Keep references to every original sentence,
+// even when one output sentence now contains words from multiple originals.
+function materialize(track,r){
+  if(r.group!==undefined)return track.groups[r.group];
+  const ref=anchor(r);
+  track.edits=track.edits.filter(e=>refKey(e)!==refKey(ref));
+  const g={refs:[ref],parts:[{start:r.start-r.origin,end:r.end-r.origin,text:r.text,...style(r)}]};
+  (track.groups??=[]).push(g);
+  return g;
+}
+
+// All structural edits are atomic, including a failed join or timing drag.
+// Return the new selection after sorting by output time.
+export function refineCaption(s,id,action){
+  const rows=captionRows(s),r=rows[id-1],other=rows[id];
+  check(r,'请先选择一句字幕');
+  const track=structuredClone(s.captions??{burn:true,edits:[]});
+  const g=materialize(track,r);
+  let part=r.part??0;
+  const p=g.parts[part];
+  delete p.shared;
+  switch(action.type){
+    case 'timing': {
+      const {start=r.start,end=r.end}=action;
+      check(Number.isInteger(start)&&Number.isInteger(end)&&start>=r.min&&end<=r.max&&end-start>=1000,
+        '请保留至少一帧，且不要越过剪口或相邻分句');
+      p.start=start-r.origin;p.end=end-r.origin;
+      break;
+    }
+    case 'split': {
+      const {tick,index}=action;
+      check(Number.isInteger(tick)&&tick-r.start>=1000&&r.end-tick>=1000,'请把播放线放在句中，两侧至少各留一帧');
+      const left=p.text.slice(0,index),right=p.text.slice(index);
+      check(plain(left)&&plain(right)&&[...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(p.text)]
+        .some(v=>v.index===index),'请在两个字之间放置文字光标');
+      g.parts.splice(part,1,{...p,text:left,end:tick-r.origin},{...p,text:right,start:tick-r.origin});
+      part++;
+      break;
+    }
+    case 'join': {
+      check(other&&other.run===r.run&&other.start>=r.end,'只能合并同一连续镜头中不重叠的相邻句');
+      const next=materialize(track,other),j=other.part??0,q=next.parts[j];
+      if(g!==next){
+        check(part===g.parts.length-1&&j===0,'请先合并组内相邻分句');
+        g.refs.push(...next.refs);
+        g.parts.push(...next.parts);
+        track.groups.splice(track.groups.indexOf(next),1);
+      }else check(j===part+1,'请选择相邻分句');
+      for(const mode of ['portrait','landscape']){
+        check(!p[mode]||!q[mode]||p[mode]===q[mode],'两句的固定位置不同，请先统一位置');
+        if(q[mode])p[mode]=q[mode];
+      }
+      const gap=/[a-z0-9]$/i.test(p.text)&&/^[a-z0-9]/i.test(q.text)&&g!==next?' ':'';
+      p.text+=gap+q.text;p.end=q.end;
+      check(plain(p.text),'合并后的文字不能超过 240 个字符');
+      g.parts.splice(part+1,1);
+      break;
+    }
+    case 'reset':
+      track.groups.splice(track.groups.indexOf(g),1);
+      if(!track.groups.length)delete track.groups;
+      break;
+    default: throw new Error('未知字幕操作');
+  }
+  const proposed={...s,captions:track};
+  validateCaptions(proposed);
+  const nextRows=captionRows(proposed),group=track.groups?.indexOf(g);
+  const match=nextRows.find(v=>action.type==='reset'?refKey(anchor(v))===refKey(g.refs[0]):
+    v.group===group&&v.part===part);
+  check(match,'无法定位这句字幕');
+  s.captions=track;
+  return match.id;
+}
+
 export function reconcileCaptions(before,s){
   if(!before.captions||!s.captions)return;
   const binding=v=>JSON.stringify([v.dialogue?.asset,v.dialogue?.proxy,
     v.dialogue?.lines.map(l=>[l.startMs,l.endMs,l.text]),v.clips.map(c=>[c.id,c.asset,c.from,c.count])]);
   if(binding(before)===binding(s))return;
-  s.captions.edits=[];
-  const old=captionRows(before),next=captionRows(s),used=new Set();
+  const old=occurrences(before),next=occurrences(s),used=new Set(),rows=captionRows(before);
   const a=before.dialogue,b=s.dialogue;
-  for(const row of old){
-    if(row.text===row.original&&!row.landscape&&!row.portrait)continue;
+  const track={burn:s.captions.burn,edits:[]};
+  function conflict(row){
+    const err=new Error('字幕轨 · 第 '+row.id+' 句（第 '+row.at+' 帧）有手工修改，请先还原或保留完整镜头');
+    err.caption={reason:'CAPTION_EDIT',id:row.clips[0],at:row.at,row:row.id};
+    throw err;
+  }
+  function rebind(ref,displayed){
+    const row=old.find(v=>refKey(anchor(v))===refKey(ref));
     const cue=a.lines[row.line],other=b?.lines[row.line];
     const same=a.asset===b?.asset&&a.proxy===b.proxy&&other?.startMs===cue.startMs&&
       other.endMs===cue.endMs&&other.text===cue.text;
     const uses=same?next.filter(v=>v.line===row.line):[];
     const matches=uses.filter(v=>v.clips.some(id=>row.clips.includes(id)));
-    // A full take split into multiple new shots can move an intact cue
-    // into a new slot. Only transfer a unique, complete occurrence.
     if(!matches.length&&uses.length===1&&!row.cutIn&&!row.cutOut&&!uses[0].cutIn&&!uses[0].cutOut&&
       old.filter(v=>v.line===row.line).length===1&&
       uses[0].clips.every(id=>!before.clips.some(c=>c.id===id)))matches.push(uses[0]);
     const target=matches[0];
-    if(matches.length!==1||used.has(target)){
-      const err=new Error('字幕轨 · 第 '+row.id+' 句（第 '+row.at+' 帧）有手工修改，请先还原该句或保留镜头');
-      err.caption={reason:'CAPTION_EDIT',id:row.clips[0],at:row.at,row:row.id};
-      throw err;
-    }
+    if(matches.length!==1||used.has(target))conflict(displayed);
     used.add(target);
-    putCaption(s,target,{...row,shared:false});
+    return target;
+  }
+  for(const edit of before.captions.edits.filter(edited)){
+    const row=rows.find(v=>v.group===undefined&&refKey(anchor(v))===refKey(edit));
+    track.edits.push({...anchor(rebind(edit,row)),...style({...edit,shared:false}),
+      ...(edit.text!==undefined&&{text:edit.text})});
+  }
+  for(const [group,g] of (before.captions.groups??[]).entries()){
+    const row=rows.find(v=>v.group===group);
+    const targets=g.refs.map(ref=>rebind(ref,row)),first=targets[0];
+    if(targets.some(r=>r.run!==first.run)||g.parts[0].start+first.origin<first.min||
+      g.parts.at(-1).end+first.origin>first.max)conflict(row);
+    const parts=structuredClone(g.parts);
+    for(const p of parts)delete p.shared;
+    (track.groups??=[]).push({refs:targets.map(anchor),parts});
   }
   if(!b?.lines.length)delete s.captions;
+  else s.captions=track;
 }
 
 const pad=(n,width=2)=>String(n).padStart(width,'0');

@@ -86,6 +86,7 @@ export function dialogueCopy(t,draft,index,trimBeds=false){
   if(copy.sequence.selects)copy.sequence.selects.share=false;
   if(copy.sequence.captions){
     for(const e of copy.sequence.captions.edits)delete e.shared;
+    for(const g of copy.sequence.captions.groups??[])for(const p of g.parts)delete p.shared;
     for(const l of copy.sequence.dialogue.lines)delete l.shared;
   }else delete copy.sequence.dialogue;
   const local=structuredClone(draft);

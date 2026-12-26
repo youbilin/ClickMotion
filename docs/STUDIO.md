@@ -1,5 +1,9 @@
 # ClickMotion 本地工作台
 
+## 直接打开《夜行笔记》
+
+双击 [ClickMotion-Creator.cmd](../ClickMotion-Creator.cmd) 打开 35 秒可编辑作品。跟着[操作示例](CREATOR.md)改片尾、调整竖版字重、限定 AI 可改的字段、替换 3D 相机，或从长 MP4 中挑选多段。下文的 30 秒限制适用于普通多段工程，「多段选取 · 长片」可创建最长 3 分钟的成片。
+
 ## 对白精修与配乐
 
 Windows 双击 [ClickMotion-Dialogue.cmd](../ClickMotion-Dialogue.cmd)。第一次使用会从 LUNA 长版创建独立作品。已有原件时直接复用，没有时需本地 Microsoft Huihui Desktop 中文语音、FFmpeg 和工作台依赖，生成素材需要几分钟。再次打开会继续上次保存的版本。运行 `node scripts/luna-studio.mjs --fresh` 可另建一份，旧作仍在「打开」列表。

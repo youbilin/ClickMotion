@@ -1,5 +1,7 @@
 # ClickMotion
 
+On Windows, double-click **[ClickMotion-Creator.cmd](ClickMotion-Creator.cmd)** for the editable 35-second film *夜行笔记*. Update a title from code, keep a portrait-only change, review a field-limited AI proposal or replace a GLB without losing the camera move. Use **多段选取 · 长片** to cut distant sections of a longer MP4 into a timeline of up to three minutes. See the [walkthrough in Chinese](docs/CREATOR.md).
+
 Open the [interactive architecture guide in Chinese](docs/architecture.html) in a browser. Download the HTML file first if reading on GitHub. It works offline, traces a cut through the R16 LUNA sample, and lets you try caption permissions and explore the [next experiments](docs/CREATION-PLAN.md).
 
 ClickMotion is a standalone video creation tool with its own scene composition, animation, editing, audio mixing and rendering pipeline. It runs locally without a recorder or another video creation framework.

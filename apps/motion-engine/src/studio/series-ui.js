@@ -1,3 +1,5 @@
+import {setupUsage} from './usage-ui.js';
+import {scopeTargets} from './focus.js';
 import {asFormat} from './layout.js';
 import {definition} from './motion.js';
 import {bindingCounts} from './motion-author.js';
@@ -21,8 +23,8 @@ const badge=color=>{
 };
 const city=i=>i?.params.city||i?.id;
 
-export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,reviewCut,reviewAssembly,reviewCaptions}){
-  const review=$('review');
+export function setupSeries({api,load,pick,modify,button,get,stop,refresh,notice,reviewCut,reviewAssembly,reviewCaptions}){
+  const review=$('review'),usage=setupUsage(api);
   let view,request,original,frame,scene,studio,image,readId=0;
   review.onclose=()=>{readId++;view=request=scene=studio=image=null;};
   $('cities').onclick=()=>load(cityProject());
@@ -76,9 +78,10 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
     $('proof').style.maxWidth=w<h?'240px':'';
     const ctx=$('proof').getContext('2d');
     const part=view?.objectId&&t.shots[0].objects.find(o=>o.id===view.objectId);
-    if(scope&&part&&frame!==scope.frame){
-      $('looking').textContent='单独查看对象 · 第 '+scope.frame+' 帧'+(original?' · 原版':' · 预览');
-      paint(ctx,{...t,shots:[{id:'main',objects:[part]}]},scope.frame);
+    const focus=scopeTargets(scope).find(v=>v.id===part?.id);
+    if(focus&&part&&frame!==focus.frame){
+      $('looking').textContent='单独查看对象 · 第 '+focus.frame+' 帧'+(original?' · 原版':' · 预览');
+      paint(ctx,{...t,shots:[{id:'main',objects:[part]}]},focus.frame);
     }else if(part?.kind==='component'&&!includesFrame(part.span,frame)){
       // Never show an unrelated video frame behind an off-playhead edit.
       const f=part.span.at+Math.min(42,part.span.count-1);
@@ -90,7 +93,8 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
   function preview(){
     try{
       request=JSON.parse($('request').value);
-      if(scene.aiScope&&!request?.scope)throw new Error('SCOPE_MISMATCH');
+      if(scene.aiScope&&(!request?.scope||request.captions!==undefined||request.assembly!==undefined||request.cut!==undefined))
+        throw new Error('SCOPE_MISMATCH');
       if(request?.captions!==undefined&&scene.sequence){
         reviewCaptions(request);
         review.close();
@@ -188,6 +192,7 @@ export function setupSeries({load,pick,modify,button,get,stop,refresh,notice,rev
       $('apply').disabled=true;
       render();
     }
+    usage(scene);
     review.showModal();
   };
   $('loadProposal').onclick=()=>$('proposalFile').click();

@@ -25,7 +25,7 @@ const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 assets.push('tracking.js','track-marks.js','camera-ui.js','camera.js','regions.js','region-ui.js','region-tracker.js','typography.js','layout.js','layout-check.js','layout-ui.js','motion-author.js','author-ui.js','motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
 assets.push('selects.js','rough-cut.js','rough-ui.js','dialogue.js','dialogue-ui.js');
-assets.push('blocks.js','blocks-ui.js','timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
+assets.push('usage-ui.js','blocks.js','blocks-ui.js','timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
 const blockFile=/^[a-f0-9-]{36}\.block\.json$/;
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
@@ -97,6 +97,19 @@ export async function startStudio(dir) {
         chunks.push(chunk);
       }
       const {data,expected,instanceId,frame,proposal}=JSON.parse(Buffer.concat(chunks));
+      if(name==='usage'){
+        if(typeof data?.id!=='string'||!/^[0-9a-f-]{36}$/.test(data.id))throw new Error('作品编号无效');
+        const target=file(data.id+'.usage.json');
+        if(!data.row)return json(fs.existsSync(target)?JSON.parse(fs.readFileSync(target,'utf8')):[]);
+        const {model,input,output,cost,currency,outcome,revision,proposalBytes}=data.row;
+        if(typeof model!=='string'||!model.trim()||model.length>60||!['CNY','USD'].includes(currency)||
+          ![input,output,revision,proposalBytes].every(x=>Number.isSafeInteger(x)&&x>=0)||
+          !Number.isFinite(cost)||cost<0||!['accepted','revision','failed'].includes(outcome))
+          throw new Error('请填写模型名称、实际输入输出 token 和费用');
+        const row={time:new Date().toISOString(),model,input,output,cost,currency,outcome,revision,proposalBytes};
+        const saved=updateJson(target,entries=>[...(entries??[]),row]);
+        return json(JSON.parse(saved));
+      }
       if(name==='source' && outputFile.test(data?.source)){
         const {inventory,videoEndMs}=await probeMedia(file(data.source));
         return json({source:data.source,inventory,videoEndMs});

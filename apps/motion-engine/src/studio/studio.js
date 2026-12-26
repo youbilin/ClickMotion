@@ -553,7 +553,7 @@ setupAuthor({get:()=>({scene,frame,o:target(),ids:groupIds()}),stop,button,notic
     if(target()?.span&&!includesFrame(target().span,frame))seek(target().span.at);
   }
 });
-const inspectFocus=setupFocus({get:()=>({scene,frame,o:target()}),stop,save,notice,commit:fn=>{
+const inspectFocus=setupFocus({get:()=>({scene,frame,o:target(),items:selection()}),stop,save,notice,commit:fn=>{
   studio.change(fn);refresh();
 }});
 const motions=setupMotions({get:()=>({scene,frame,o:target()}),add:addLayer,draw,stop,modify,button,seek});
@@ -590,7 +590,7 @@ const captions=setupCaptions({player,get:()=>({scene,frame}),ready:models.ready,
   refresh();
   notice('已采用成片字幕，可撤销。请保存作品。');
 }});
-const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,reviewCaptions:captions.review,
+const refreshSeries=setupSeries({api,load,modify,button,refresh,stop,notice,reviewCut,reviewAssembly,reviewCaptions:captions.review,
   get:()=>({studio,scene,id:instanceId,frame,image:picture()}),
   pick:id=>{
     instanceId=id;

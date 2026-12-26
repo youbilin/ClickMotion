@@ -339,8 +339,16 @@
   <div class="bar"><strong>限定 AI 修改范围</strong><button id="focusCancel">取消</button></div>
   <h3 id="focusLabelText"></h3>
   <div id="focusFields"></div>
+  <small id="focusSize"></small>
+  <textarea id="focusTask" rows="2" maxlength="1600" placeholder="可选，写一句修改要求，例如只把两个标题改成同一套暖色"></textarea>
   <p id="focusNote" role="status"></p>
-  <div class="bar"><button id="focusClear">恢复工程范围并保存</button><button id="focusSave" class="primary">保存并下载 JSON</button></div>
+  <div class="bar"><button id="focusClear">恢复工程范围并保存</button><button id="focusCopy">生成指令</button><button id="focusSave" class="primary">保存并下载 JSON</button></div>
+</dialog>
+<dialog id="copyDialog" aria-label="面向 AI 的修改指令">
+  <div class="bar"><strong id="copySummary"></strong><button id="copyDone">完成</button></div>
+  <textarea rows="9" readonly id="copyBody"></textarea>
+  <p>复制到你的 AI 工具，将返回的 JSON 从「修改提案」导入。没有自动联网。</p>
+  <button class="primary" id="copyPrompt">复制指令</button>
 </dialog>
 <dialog id="review">
   <div class="bar"><strong>修改提案</strong><button id="cancelReview">取消</button></div>
@@ -363,6 +371,15 @@
       <h3 id="effects"></h3><div id="changes"></div>
       <p id="status" role="status"></p>
       <button id="apply" class="primary" disabled>采用无冲突修改</button>
+      <details id="costPanel"><summary>本地用量记录</summary>
+        <p id="costHint"></p>
+        <label>模型<input id="costModel" maxlength="60" placeholder="填写实际使用的模型"></label>
+        <div class="pair"><label>输入<input id="costIn" type="number" min="0"></label><label>输出<input id="costOut" type="number" min="0"></label></div>
+        <label>实际费用<input id="costTotal" type="number" min="0" step="any"><select id="costUnit"><option>CNY</option><option>USD</option></select></label>
+        <label>结果<select id="costDecision"><option value="accepted">通过</option><option value="revision">需修改</option><option value="failed">失败</option></select></label>
+        <div class="tools"><button id="costAdd">记一笔</button><button id="costDownload">下载明细</button></div>
+        <p id="costStats"></p>
+      </details>
     </div>
   </div>
 </dialog>

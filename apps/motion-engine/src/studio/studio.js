@@ -291,16 +291,19 @@ function refresh(){
 $('new').onclick=()=>load(project());
 // Example projects are independent documents.
 $('example').onclick=()=>load(project(true));
+async function openSaved(file){
+  const doc=await api(file);
+  if(doc.timeline.clip||doc.timeline.sequence||modelLayers(doc.timeline).length){
+    try{await api('verify',{data:doc});}
+    catch(e){dialog.close();throw e;}
+  }
+  load(doc,doc.revision);
+}
 $('open').onclick=run(async()=>{
   stop();
   const entries=await api('list');
   $('files').replaceChildren(...entries.map(e=>button(e.name+'　'+new Date(e.modified).toLocaleString(),
-    run(async()=>{const doc=await api(e.file);
-      if(doc.timeline.clip||doc.timeline.sequence||modelLayers(doc.timeline).length){
-        try{await api('verify',{data:doc});}
-        catch(e){dialog.close();throw e;}
-      }
-      load(doc,doc.revision);}))));
+    run(()=>openSaved(e.file)))));
   if(!entries.length) $('files').textContent='保存作品后可以在这里重新打开。';
   dialog.showModal();
 });
@@ -529,3 +532,8 @@ const refreshSeries=setupSeries({load,modify,button,refresh,stop,notice,reviewCu
   }
 });
 load(project());
+const demo=location.hash.match(/^#dialogue\/([a-f0-9-]{36})$/);
+if(demo)run(async()=>{
+  await openSaved(demo[1]+'.motion.json');
+  if(scene.id===demo[1]&&scene.sequence?.dialogue?.lines.length)$('captionOpen').click();
+})();

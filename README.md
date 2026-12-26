@@ -6,7 +6,9 @@ ClickMotion is a standalone video creation tool with its own scene composition, 
 
 Open **ClickMotion.cmd** on Windows or run **npm run studio** after the normal engine setup. The standalone [local studio](docs/STUDIO.md) creates a six-second animation with editable layers, keyframes and MP4 export. See the [platform roadmap](docs/CREATION-PLAN.md) for the longer-term plan.
 
-Use **成片字幕** to edit one occurrence of a subtitle, check both aspect ratios, export an SRT or burn the result into an MP4. Only selected lines are available for AI suggestions. The [Round 16 guide](docs/ROUND-16.md) includes a reproducible 20-second example and decoded frame checks.
+On Windows double-click **[ClickMotion-Dialogue.cmd](ClickMotion-Dialogue.cmd)** to open a dedicated LUNA edit in **对白精修**. Drag cue boundaries on the waveform, split and join sentences, and listen to the mix or one independent track. Choose music on the timeline to shape fades or duck it under dialogue. See the [quick start in Chinese](docs/STUDIO.md). First generation needs the local Microsoft Huihui Desktop voice if the LUNA example is absent.
+
+The same editor supports both aspect ratios, SRT and burned-in subtitles. Only selected lines are available for AI suggestions. The [Round 16 guide](docs/ROUND-16.md) documents the prior example.
 
 Use **对白剪辑** with timed SRT or VTT cues to audition cuts, keep lines intact and save two independent edits from one MP4. On Windows with the local Huihui Desktop voice, run `node scripts/luna-example.mjs --render` to try the 10- and 20-second LUNA edits. See the [Round 15 guide](docs/ROUND-15.md) for separate music, line permissions and decoded audio checks.
 

@@ -53,3 +53,41 @@ export function setView(o,frame,patch){
   if(patch||orbit.length===o.orbit.length)orbit.push({frame,...pose});
   return {orbit:orbit.sort((a,b)=>a.frame-b.frame),...(!orbit.length&&pose)};
 }
+
+// Replacement keeps the layer, timing, lighting and camera. Only match
+// uniquely named materials, never assume two files have the same slot order.
+export function replaceGeometry(o,model){
+  if(o.kind!=='model'||o.locked)throw new Error('请选择未锁定的模型');
+  if(o.model.digest===model.digest)return {};
+  const old=o.model,finishes=model.materials.map(()=>null);
+  const unique=(list,name)=>list.filter(v=>v.name===name).length===1;
+  let material=0;
+  for(const [index,m] of old.materials.entries()){
+    if(!unique(old.materials,m.name)||!unique(model.materials,m.name))continue;
+    const j=model.materials.findIndex(v=>v.name===m.name);
+    const v=index===o.material?o:o.finishes[index];
+    if(index===o.material)material=j;
+    if(v&&['color','metalness','roughness'].some(k=>v[k]!==m[k]))
+      finishes[j]={color:v.color,metalness:v.metalness,roughness:v.roughness};
+  }
+  const {color,metalness,roughness}=finishes[material]??model.materials[material];
+  finishes[material]=null;
+  const clip=old.animations[o.animation],animation=clip&&model.animations.filter(v=>v===clip).length===1?
+    model.animations.indexOf(clip):-1;
+  return {model,material,finishes,color,metalness,roughness,animation};
+}
+
+export const modelControls={
+  color:['材质色','color'],metalness:['金属度',[0,100]],roughness:['粗糙度',[0,100]],
+  light:['光照方向',[-180,180]],power:['光照强度',[0,300]],
+  yaw:['环绕',[-1080,1080]],pitch:['俯仰',[-89,89]],zoom:['推拉',[20,400]]
+};
+
+export function adjustModel(o,frame,field,value){
+  if(o.locked||!Object.hasOwn(modelControls,field))throw new Error('FIELD_NOT_EXPOSED');
+  const range=modelControls[field][1];
+  if(range==='color'?typeof value!=='string'||!/^#[0-9a-f]{6}$/i.test(value):
+    !Number.isFinite(value)||value<range[0]||value>range[1])throw new Error('INVALID_VALUE');
+  if(viewFields.includes(field))Object.assign(o,setView(o,frame,{[field]:value}));
+  else o[field]=value;
+}

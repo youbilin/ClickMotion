@@ -1,4 +1,4 @@
-import {modelLayers,modelProps,selectMaterial,setView,viewAt,viewFields} from './model.js';
+import {replaceGeometry,modelLayers,modelProps,selectMaterial,setView,viewAt,viewFields} from './model.js';
 import {layer,prepareModels} from './scene.js';
 import {duration} from './sequence.js';
 
@@ -54,19 +54,35 @@ export function setupModels({get,stop,run,add,edit,seek,draw,notice,button}){
     });
   }
 
-  $('addModel').onclick=()=>{stop();$('modelPicker').click();};
+  let replacing;
+  $('addModel').onclick=()=>{stop();replacing=null;$('modelPicker').click();};
+  $('replaceModel').onclick=()=>{stop();replacing=get().o.id;$('modelPicker').click();};
+  $('replaceModel').title='保留镜头和灯光。仅迁移同名且唯一的材质修改，其他材质使用新文件默认值。';
+  $('cloneModel').onclick=()=>{
+    const clone=structuredClone(get().o);
+    clone.id=crypto.randomUUID();delete clone.codeKey;delete clone.scriptModel;delete clone.scriptValues;
+    clone.label=(clone.label??'模型').slice(0,44)+' 副本';
+    for(const p of [clone,...clone.keys])p.x+=p.x>640?-60:60;
+    add(clone);
+  };
   $('modelPicker').onchange=run(async()=>{
     const file=$('modelPicker').files[0];
     $('modelPicker').value='';
     if(!file)return;
     if(file.size>32*1024*1024||!file.name.toLowerCase().endsWith('.glb'))
       throw new Error('请选择 32 MB 以内的 GLB 文件');
-    const {scene,frame}=get();
+    const {scene,frame,o}=get(),target=replacing;
     notice('正在检查模型…');
     const response=await fetch('model',{method:'POST',body:file,headers:{'Content-Type':'model/gltf-binary'}});
     const model=await response.json();
     if(!response.ok)throw new Error(model.error);
     if(scene!==get().scene)throw new Error('工程已变化，请重新选择模型');
+    if(target){
+      if(o?.id!==target||get().o?.id!==target)throw new Error('请选择原模型再替换');
+      if(o.model.digest===model.digest)return notice('当前已经是这份模型');
+      edit(replaceGeometry(o,model));
+      return notice('已保留镜头和灯光，未匹配的材质使用新模型默认值。可撤销。');
+    }
     const props=modelProps(model,file.name.slice(0,-4)||'模型');
     if(scene.sequence)props.span={at:frame,count:duration(scene)-frame};
     add(layer('model',props));
@@ -122,6 +138,8 @@ export function setupModels({get,stop,run,add,edit,seek,draw,notice,button}){
     $('modelPanel').hidden=!isModel;
     $('color').parentElement.hidden=isModel;
     if(!isModel)return;
+    $('replaceModel').disabled=!!o.locked;
+    $('cloneModel').disabled=!!o.locked||modelLayers(get().scene).length>=4;
     $('material').replaceChildren(...o.model.materials.map((m,i)=>new Option(m.name,i)));
     $('material').value=o.material;
     $('modelColor').value=o.color;

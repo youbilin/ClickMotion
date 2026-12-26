@@ -2,10 +2,15 @@ import fs from 'node:fs';
 import {resolve,dirname,join,basename} from 'node:path';
 import {updateJson} from '../project-store.mjs';
 import {openProject,project} from './scene.js';
-import {writeComponent,writeTitle} from './creator.js';
+import {writeComponent,writeModel,writeTitle} from './creator.js';
 import {installMotion} from './motion.js';
 import {duration} from './sequence.js';
-import {verifyModels} from './model-file.mjs';
+import {importGlb,verifyModels} from './model-file.mjs';
+
+export async function studioModel(source,dir='output/studio'){
+  fs.mkdirSync(dir,{recursive:true});
+  return importGlb(dir,fs.createReadStream(source));
+}
 
 // Local authoring API. No script is embedded in the saved project.
 // Publish the whole transaction once, under the same lock as Studio.
@@ -23,6 +28,7 @@ export function composeStudio({file,dir='output/studio',name='我的新作',revi
     const result=compose({
       frames:duration(next),
       install:d=>installMotion(next,d),
+      model:(key,asset,values,init)=>attach(key,writeModel(next,key,asset,values,init)),
       component:(key,motion,values,init)=>attach(key,writeComponent(next,key,motion,values,init)),
       title:(key,values,init)=>attach(key,writeTitle(next,key,values,init))
     });

@@ -14,6 +14,10 @@ export function setupFocus({get,stop,commit,save,notice}){
     const fields=o&&!o.locked?focusFields(scene,o,mode,frame):[];
     $('focusLabelText').textContent=(o?.label||o?.codeKey||'当前对象')+'　·　'+(mode==='portrait'?'竖版':'横版');
     $('focusNote').textContent=fields.length?'保存后，Studio 的 AI 查询只返回勾选值。下载的 JSON 可直接改 patch 后导入复核。':'对象已锁定、移除或没有可用参数。';
+    if(o?.kind==='model'&&fields.length){
+      $('focusLabelText').textContent=o.model.materials[o.material].name+' · 第 '+frame+' 帧';
+      $('focusNote').textContent='模型修改对两版生效。有镜头关键帧时修改该帧姿态。保存后 AI 只读取勾选的参数。';
+    }
     list.replaceChildren(...fields.map(f=>{
       const row=document.createElement('label'),box=document.createElement('input'),value=document.createElement('span');
       box.type='checkbox';box.value=f.key;box.checked=same&&a.keys.includes(f.key);

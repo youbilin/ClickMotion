@@ -1,3 +1,4 @@
+import {adjustModel,viewAt,modelControls} from './model.js';
 import {definition,valueOf,setInput} from './motion.js';
 import {aspectOf,duration} from './sequence.js';
 
@@ -6,6 +7,10 @@ const find=(t,id)=>t.shots[0].objects.find(o=>o.id===id);
 const plain=o=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.getPrototypeOf(o)===Object.prototype;
 
 export function focusFields(t,o,aspect,frame){
+  if(o?.kind==='model'){
+    const view=viewAt(o,frame);
+    return Object.entries(modelControls).map(([key,[label,rule]])=>({key,label,rule,value:view[key]??o[key]}));
+  }
   if(o?.kind!=='component')return [];
   const d=definition(t,o);
   return Object.entries(d.inputs).map(([key,p])=>({
@@ -14,6 +19,7 @@ export function focusFields(t,o,aspect,frame){
   }));
 }
 function binding(t,o){
+  if(o.kind==='model')return [o.model.digest,o.material].join('/');
   check(o.kind==='component','SCOPE_STALE');
   const d=definition(t,o);
   return [d.id,d.version].join('/');
@@ -70,7 +76,8 @@ export function reviewFocus(studio,request,apply=false){
       conflicts.push({...item,reason:modified?'MODIFIED':'STALE'});
       continue;
     }
-    setInput(t,o,field.slice(1),to,a.aspect);
+    if(o.kind==='model')adjustModel(o,a.frame,field,to);
+    else setInput(t,o,field.slice(1),to,a.aspect);
     diff.push(item);
   }
   studio.validate(t);

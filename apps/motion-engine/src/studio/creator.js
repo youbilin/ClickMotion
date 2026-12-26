@@ -1,4 +1,5 @@
-import {motionLayer} from './scene.js';
+import {modelProps,replaceGeometry,adjustModel,viewFields} from './model.js';
+import {motionLayer,layer} from './scene.js';
 import {definition,installMotion} from './motion.js';
 import {duration} from './sequence.js';
 
@@ -43,4 +44,31 @@ export function writeTitle(t,key,values,initial){
   const d=titleDefinition();
   if(!definition(t,{motion:d.id}))installMotion(t,d);
   return writeComponent(t,key,d.id,values,initial);
+}
+
+// A changed source file is an explicit replacement. Re-running the same
+// file keeps changes from the canvas, including material and orbital edits.
+export function writeModel(t,key,model,values={},initial={}){
+  const items=t.shots[0].objects;
+  let o=items.find(v=>v.codeKey===key);
+  if(o&&(o.locked||o.kind!=='model'))throw new Error('请检查实例类型和锁定状态 '+key);
+  const fresh=!o;
+  if(!o){
+    const {x=640,y=360,size=240,label=key,at=0,count=duration(t)-at,follow,orbit=[]}=initial;
+    o=layer('model',{...modelProps(model,label),x,y,size,orbit:structuredClone(orbit),
+      ...(t.sequence&&{span:{at,count}}),...(follow&&{follow}),codeKey:key});
+    items.push(o);
+  }else if(o.model.digest!==model.digest){
+    if(o.scriptModel!==o.model.digest)throw new Error('模型已在画布替换，请使用当前模型文件');
+    Object.assign(o,replaceGeometry(o,model));
+  }
+  const original=modelProps(model,key);
+  for(const [k,v] of Object.entries(values)){
+    if(!fresh&&viewFields.includes(k)&&o.orbit.length)continue;
+    if(!fresh&&o[k]!== (o.scriptValues?.[k]??original[k]))continue;
+    adjustModel(o,o.span?.at??0,k,v);
+  }
+  o.scriptModel=model.digest;
+  o.scriptValues={...o.scriptValues,...values};
+  return o.id;
 }

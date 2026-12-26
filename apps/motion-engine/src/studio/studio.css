@@ -777,3 +777,5 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #focusSave{margin-left:auto}
 #focusClear{color:#ffce9d}
 @media(max-width:1020px){#focusChip{max-width:58px;overflow:hidden;text-overflow:ellipsis;padding-inline:4px}}
+#modelPanel .modelFiles{margin:12px 0 8px;font-size:12px}
+#modelPanel .modelFiles button{padding:7px 2px;color:#cbdff8}

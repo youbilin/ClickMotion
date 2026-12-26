@@ -1,3 +1,4 @@
+import {markTrack} from './recording.js';
 import {aspectOf,duration,dimensions,pictures,assetFor,maxFrames,reelLimit,appendReel,appendAsset,sourcesAt,includesFrame,movePicture} from './sequence.js';
 import {dialogueSpans,soundCurve} from './audio-mix.js';
 import {setupRegions} from './region-ui.js';
@@ -364,6 +365,7 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
     };
     layers(t,len,selected);
     track('画面',clips);
+    markTrack(s,clips,len,choose);
     lanes.forEach((l,i)=>track((l.every(c=>c.duckDb)?'配乐 ':l.every(c=>c.independent)?'独立 ':'声音 ')+(i+1),l));
   }
   return {append,refresh,clock};

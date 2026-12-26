@@ -1,3 +1,4 @@
+import {projectDeliveryTiming} from '../../../../packages/cvcap/src/media-proxy.js';
 import {validSize,validateRegions,pinned,dimensions} from './regions.js';
 import {validateSelects} from './selects.js';
 import {validateDialogue} from './dialogue.js';
@@ -54,12 +55,13 @@ export function appendAsset(t,asset,from,count,sound=true){
   seq.focus=id;
 }
 
-export function appendReel(t,{assets,cuts,dialogue}){
+export function appendReel(t,{assets,cuts,dialogue,recording}){
   const start=duration(t);
   if(!cuts.length)throw new Error('请先选择片段');
   const first=t.sequence?.clips.length??0;
   for(const {window,from,count} of cuts)appendAsset(t,assets[window],from,count);
   t.sequence.longForm=true;
+  if(recording)(t.sequence.recordings??={})[assets[0].ref.assetDigest]=recording;
   if(dialogue){
     requireValue(!t.sequence.dialogue&&!t.sequence.captions,'已有对白，请保留当前字幕或另建作品');
     t.sequence.dialogue=dialogue;
@@ -157,6 +159,18 @@ export function validateSequence(t){
       [r.assetDigest,r.proxyDigest].every(v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v)) &&
       natural(r.startFrame) && natural(r.frameCount) && r.frameCount>0 && r.frameCount<=limit &&
       natural(r.videoStream) && (natural(r.audioStream)||r.audioStream==='mute'),'素材信息无效');
+  }
+  if(s.recordings!==undefined){
+    requireValue(s.recordings&&typeof s.recordings==='object'&&!Array.isArray(s.recordings),'录屏索引格式错误');
+    for(const [digest,data] of Object.entries(s.recordings)){
+      const asset=s.assets.find(a=>a.ref.assetDigest===digest);
+      requireValue(asset&&data?.videoSha256===digest,'录屏索引来源不符');
+      projectDeliveryTiming(data,asset.ref,{from:0,count:1,at:0});
+    }
+    for(const c of pictures(s)){
+      const a=assetFor(s,c),data=s.recordings[a?.ref.assetDigest];
+      if(data)projectDeliveryTiming(data,a.ref,c);
+    }
   }
   validateSelects(s);
   validateDialogue(s);

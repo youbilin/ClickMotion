@@ -804,3 +804,14 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 @media(max-width:770px){#media.reel .split{display:block}}
 #reelSubtitleLabel{font-size:12px;color:#bcbdcd}
 #reelSubtitle{font-size:11px;max-width:68%;padding:5px}
+#reelFind {margin:10px 0;color:#c2bbec;font-size:12px}
+#reelFind summary {cursor:pointer;padding:7px 0}
+#reelHits {max-height:130px;overflow:auto}
+#reelHits button,#reelSearch {width:100%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#reelHits button {padding:5px 9px;font-size:12px}
+#reelNote {display:block;margin:7px 0;white-space:normal}
+#lanes .recordingStrip {height:24px;min-height:24px;position:relative;background:#18232c}
+#lanes .recordingStrip button {position:absolute;top:4px;bottom:4px;height:16px;min-width:3px;padding:0;border:0;border-radius:3px}
+#lanes .recordingStrip .recClick {background:#62eed0;width:4px;z-index:1}
+#lanes .recordingStrip .recGap {background:#ad783d}
+#lanes .recordingStrip button:hover {outline:2px solid white}

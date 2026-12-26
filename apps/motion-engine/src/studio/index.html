@@ -304,7 +304,12 @@
       <div id="reelQueue">
         <div class="bar"><b>选段</b><small id="reelTotal"></small></div>
         <div id="reelList"></div>
-        <label id="reelSubtitleLabel">原片字幕<input id="reelSubtitle" type="file" accept=".srt,.vtt"></label>
+        <details id="reelFind"><summary>从对白或录屏操作找镜头</summary>
+          <label>录屏索引<input id="reelTiming" type="file" accept=".json"></label>
+          <label id="reelSubtitleLabel">原片字幕<input id="reelSubtitle" type="file" accept=".srt,.vtt"></label>
+          <input type="search" id="reelSearch" placeholder="搜索原片字幕或「点击」「空档」">
+          <div id="reelHits"></div><small id="reelNote"></small>
+        </details>
         <button class="primary" id="reelApply">按顺序放入时间线</button>
       </div>
       <button id="preview">生成试听片段</button>

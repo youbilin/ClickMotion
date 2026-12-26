@@ -8,7 +8,7 @@ function milliseconds(value){
 
 // A plain-text SRT / WebVTT subset. No HTML rendering, sidecar paths or
 // subtitle files in the project. Retain only cues intersecting this import.
-export function parseLines(ref,text,ranges){
+export function parseLines(ref,text,ranges,max=120){
   if(typeof text!=='string'||text.length>524288||text.includes('\ufffd'))throw new Error('请用 UTF-8 字幕，最多 512 KB');
   const lines=[];
   for(const block of text.replace(/\r\n?/g,'\n').trim().split(/\n[ \t]*\n+/)){
@@ -25,7 +25,7 @@ export function parseLines(ref,text,ranges){
       .replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&').replace(/\s+/g,' ').trim();
     if(!value||value.length>240||/[\u0000-\u001f\u007f]/.test(value))throw new Error('每条字幕应包含 1–240 个字符');
     lines.push({...range,startMs,endMs,text:value});
-    if(lines.length>120)throw new Error('当前窗口最多 120 条字幕');
+    if(lines.length>max)throw new Error('当前窗口最多 '+max+' 条字幕');
   }
   if(!lines.length)throw new Error('导入窗口内没有字幕，请使用原片时间码');
   return lines.sort((a,b)=>a.startMs-b.startMs);

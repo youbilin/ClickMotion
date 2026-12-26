@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
-import {planProxyWindows,diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
+import {readDeliveryTiming,TIMING_SCHEMA,planProxyWindows,diagnoseMediaProxy,proxySourceRange,validateMediaProxy,mediaTimeMs} from '../../../../packages/cvcap/index.js';
 import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
 import {dimensions,duration,limit,checkReel,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
@@ -89,6 +89,7 @@ export async function prepareReel(dir,data,cancelled=()=>false){
   const plan=planProxyWindows(ranges,{frames,windowFrames:limit,handles});
   checkReel(null,plan.windows.length,plan.cuts.length,audioStream==='mute'?0:plan.cuts.length,plan.frames);
   const {videoStream}=streamChoice(meta,audioStream);
+  const recording=data.recording?{...readDeliveryTiming(data.recording,assetDigest),schema:TIMING_SCHEMA,videoSha256:assetDigest}:null;
   const lines=data.subtitles===undefined?null:parseLines({
     schema:'clickvideo.media-proxy/1',assetDigest,proxyDigest:assetDigest,videoStream,audioStream,
     fps:30,startFrame:0,frameCount:frames
@@ -103,7 +104,7 @@ export async function prepareReel(dir,data,cancelled=()=>false){
     if(cancelled()||await hash(original)!==assetDigest)throw new Error('已取消或原片发生变化');
     const dialogue=lines&&{asset:assets[0].id,proxy:assets[0].ref.proxyDigest,sourceWide:true,
       durationMs:meta.videoEndMs,lines,versions:[[],[]]};
-    return {assets,cuts:plan.cuts,dialogue};
+    return {assets,cuts:plan.cuts,dialogue,recording};
   }catch(err){
     for(const a of assets)fs.rmSync(file(dir,a.media),{force:true});
     throw err;

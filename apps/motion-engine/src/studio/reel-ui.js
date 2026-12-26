@@ -1,3 +1,4 @@
+import {setupSearch} from './recording.js';
 import {planProxyWindows} from '../../../../packages/cvcap/src/media-proxy.js';
 import {checkReel,reelLimit,duration} from './sequence.js';
 
@@ -20,6 +21,7 @@ export function setupReel({getScene,append,restore}){
     checkReel(owner.sequence,p.windows.length,p.cuts.length,stream()==='mute'?0:p.cuts.length,length()+p.frames);
     return p;
   }
+  const search=setupSearch(set);
   function marker(a,b){
     const mark=make('i','');
     mark.style.left=100*a/frames+'%';mark.style.width=100*(b-a)/frames+'%';
@@ -105,7 +107,7 @@ export function setupReel({getScene,append,restore}){
     if(until&&video.currentTime>=until){video.pause();until=null;}
   };
   function busy(value){
-    for(const id of ['start','end','handles','audio','reelOpen','reelMarkIn','reelMarkOut','reelMap','reelHead','reelMid','reelTail'])$(id).disabled=value;
+    for(const id of ['start','end','handles','audio','reelOpen','reelMarkIn','reelMarkOut','reelMap','reelHead','reelMid','reelTail','reelSubtitle','reelTiming'])$(id).disabled=value;
   }
   $('reelApply').onclick=async()=>{
     if(request)return;
@@ -115,6 +117,7 @@ export function setupReel({getScene,append,restore}){
     busy(true);video.pause();render();
     msg.textContent='正在生成所选窗口，关闭窗口可取消…';
     try{
+      data.recording=search.get();
       const sidecar=$('reelSubtitle').files[0];
       if(sidecar){
         if(sidecar.size>524288)throw new Error('请选择不超过 512 KB 的 SRT 或 WebVTT');
@@ -134,7 +137,7 @@ export function setupReel({getScene,append,restore}){
   return {
     init(data,scene,name,available,on){
       source=data;owner=scene;label=name;frames=Math.floor(data.videoEndMs*30/1000);ranges=[];
-      $('reelSubtitle').value='';
+      search.init(source,frames);
       $('reelSubtitleLabel').hidden=!!owner?.sequence?.dialogue;
       $('reelOpen').hidden=!available;mode(available&&on);
     },

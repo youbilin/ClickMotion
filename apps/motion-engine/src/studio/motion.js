@@ -24,7 +24,7 @@ const shapes={
   text:{text:'text',weight:[100,900],size:[4,720],width:[1,4096]}
 };
 export function partFields(kind){return {...common,...shapes[kind]};}
-export const partDefault=k=>k==='scale'||k==='opacity'?1:0;
+export const partDefault=k=>k==='weight'?700:k==='scale'||k==='opacity'?1:0;
 const ease={linear:u=>u,smooth:u=>u*u*(3-2*u),out:u=>1-(1-u)**3,hold:()=>0};
 
 export function defineMotion(d){
@@ -81,7 +81,11 @@ export function defineMotion(d){
 
 export const definition=(scene,o)=>scene.motions?.find(d=>d.id===o.motion);
 export const instances=(scene,id)=>scene.shots[0].objects.filter(o=>o.kind==='component'&&o.motion===id);
-export const valueOf=(d,o,k)=>o.params[k]??o.authored?.[k]??d.inputs[k].default;
+export function forFormat(o,aspect){
+  const overrides=o.byFormat?.[aspect];
+  return overrides?{...o,params:{...o.params,...overrides}}:o;
+}
+export const valueOf=(d,o,k,aspect)=>o.byFormat?.[aspect]?.[k]??o.params[k]??o.authored?.[k]??d.inputs[k].default;
 
 function validateParams(d,params){
   assert(record(params),'参数格式无效');
@@ -112,6 +116,10 @@ export function validateMotions(scene){
     assert(d&&o.span&&!o.instance,'缺少定义或时间范围');
     validateParams(d,o.params);
     if(o.authored!==undefined)validateParams(d,o.authored);
+    if(o.byFormat!==undefined){
+      fields(o.byFormat,['landscape','portrait']);
+      for(const patch of Object.values(o.byFormat))validateParams(d,patch);
+    }
     count+=d.parts.length;
   }
   assert(count<=600,'工程内组件图形合计超过 600 个');
@@ -124,7 +132,7 @@ export function installMotion(scene,source){
     assert(d.version>old.version,'请提高版本号，当前为 v'+old.version);
     for(const o of affected){
       assert(!o.locked,'请先解锁 '+(o.label||o.id));
-      for(const k of Object.keys({...o.authored,...o.params})){
+      for(const k of Object.keys({...o.authored,...o.params,...o.byFormat?.landscape,...o.byFormat?.portrait})){
         assert(old.inputs[k].type===d.inputs[k]?.type,'请保留原版本，参数已移除或类型变化 '+k);
       }
       validateParams(d,o.params);
@@ -138,10 +146,24 @@ export function installMotion(scene,source){
 
 // Undefined is a deliberate return to inheritance. Explicit overrides survive
 // upgrades, including an override that matches a later version's default.
-export function setInput(scene,o,k,v){
+export function setInput(scene,o,k,v,aspect){
   assert(!o.locked,'图层已锁定');
   const d=definition(scene,o);
   assert(d&&Object.hasOwn(d.inputs,k),'未知参数 '+k);
+  if(aspect!==undefined){
+    assert(['landscape','portrait'].includes(aspect),'未知画幅');
+    if(v===undefined){
+      if(o.byFormat?.[aspect]){
+        delete o.byFormat[aspect][k];
+        if(!Object.keys(o.byFormat[aspect]).length)delete o.byFormat[aspect];
+        if(!Object.keys(o.byFormat).length)delete o.byFormat;
+      }
+    }else{
+      assert(accepts(d.inputs[k],v),'参数超出范围 '+k);
+      ((o.byFormat??={})[aspect]??={})[k]=v;
+    }
+    return;
+  }
   if(v===undefined)delete o.params[k];
   else{
     assert(accepts(d.inputs[k],v),'参数超出范围 '+k);

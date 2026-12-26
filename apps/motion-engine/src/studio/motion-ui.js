@@ -1,6 +1,7 @@
 import {motionLayer,validateScene} from './scene.js';
-import {duration,includesFrame} from './sequence.js';
-import {defineMotion,definition,instances,valueOf,installMotion,setInput,drawMotion} from './motion.js';
+import {titleDefinition} from './creator.js';
+import {aspectOf,duration,includesFrame} from './sequence.js';
+import {forFormat,defineMotion,definition,instances,valueOf,installMotion,setInput,drawMotion} from './motion.js';
 import {builtins} from './motion-presets.js';
 
 const $=id=>document.getElementById(id);
@@ -17,14 +18,15 @@ function preview(canvas,d,frame,o={params:{},span:{at:0}}){
 
 export function setupMotions({get,add,draw,stop,modify,button,seek}){
   const dialog=$('motionGallery'),slider=$('motionSeek'),list=$('motionList');
-  let selected,anim,serial=0;
+  let selected,anim,serial=0,scopeOwner;
+  $('motionScope').onchange=()=>{const {scene,o}=get();inspect(scene,o);};
   function pause(){
     cancelAnimationFrame(anim);
     anim=null;
     $('motionPlay').textContent='▶';
   }
   function paint(){
-    preview($('motionPreview'),selected.d,+slider.value,selected.sample);
+    preview($('motionPreview'),selected.d,+slider.value,selected.sample&&forFormat(selected.sample,aspectOf(get().scene)));
     $('motionFrame').textContent=slider.value+' 帧';
   }
   function choose(item,d,importing,shared){
@@ -99,7 +101,7 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     stop();
     const {scene,o}=get();
     list.replaceChildren();
-    const options=[...(scene.motions??[]),...builtins().filter(d=>!definition(scene,{motion:d.id}))];
+    const options=[...(scene.motions??[]),...[...builtins(),titleDefinition()].filter(d=>!definition(scene,{motion:d.id}))];
     const items=options.map(d=>entry(d));
     dialog.showModal();
     (items.find(b=>b.dataset.motion===o?.motion)??items[0]).click();
@@ -153,6 +155,7 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     dialog.close();
     if(upgrade)return modify(t=>installMotion(t,d));
     const o=motionLayer(scene,d.id,{span:{at:frame,count:duration(scene)-frame}});
+    if(d.id==='studio-title')o.layout={landscape:{role:'title',dx:0,dy:0,scale:100},portrait:{role:'title',dx:0,dy:0,scale:100}};
     add(o,t=>{if(!definition(t,o))installMotion(t,d);});
   };
   $('duplicateMotion').onclick=()=>{
@@ -181,18 +184,30 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
     if(o?.kind!=='component')return;
     $('color').parentElement.hidden=true;
     const d=definition(scene,o);
+    const mode=aspectOf(scene),scope=$('motionScope');
+    if(scopeOwner!==o.id){scopeOwner=o.id;scope.value=o.codeKey||o.byFormat?'here':'all';}
+    const aspect=scope.value==='here'?mode:undefined;
+    scope.options[1].textContent=mode==='portrait'?'仅竖版':'仅横版';
+    scope.disabled=!!o.locked;
     $('motionName').textContent=d.name;
+    $('scopeHint').textContent=(o.codeKey?'代码标识 '+o.codeKey+'。':'')+(aspect?
+      '本版修改优先，↶ 恢复共用值。':'共用修改会保留各画幅已单独调整的值。');
     $('motionVersion').textContent='v'+d.version+'  ·  '+instances(scene,d.id).length+' 个实例';
     $('duplicateMotion').disabled=!!o.locked;
-    $('shareMotion').hidden=o.locked||!Object.keys(o.params).some(k=>o.params[k]!==d.inputs[k].default);
+    $('shareMotion').hidden=!!aspect||o.locked||!Object.keys(o.params).some(k=>o.params[k]!==d.inputs[k].default);
     $('downloadMotion').title='导出共享定义和默认值，不含当前图层的单独调整';
     $('motionParams').replaceChildren();
     for(const [k,p] of Object.entries(d.inputs)){
       const label=el('label'),name=el('span',p.label),input=el('input');
-      const commit=v=>modify(t=>setInput(t,instances(t,d.id).find(i=>i.id===o.id),k,v));
+      const commit=v=>modify(t=>setInput(t,instances(t,d.id).find(i=>i.id===o.id),k,v,aspect));
       const reset=button('↶',()=>commit(undefined));
-      reset.disabled=!!o.locked||!Object.hasOwn(o.params,k);
-      reset.title='还原'+p.label+' · '+p.default;
+      const local=Object.hasOwn(o.byFormat?.[mode]??{},k),custom=Object.hasOwn(o.params,k);
+      const origin=aspect&&local?'本版':custom?'手改':Object.hasOwn(o.authored??{},k)?'代码':'默认';
+      const badge=el('small',origin);
+      badge.className=origin==='本版'||origin==='手改'?'custom':'';
+      name.append(badge);
+      reset.disabled=!!o.locked||!(aspect?local:custom);
+      reset.title='还原'+p.label+' · '+(aspect?valueOf(d,o,k):o.authored?.[k]??p.default);
       reset.setAttribute('aria-label','还原'+p.label);
       name.title=p.label;
       input.type=p.type;
@@ -202,17 +217,18 @@ export function setupMotions({get,add,draw,stop,modify,button,seek}){
         input.min=p.min;input.max=p.max;input.step='any';input.title=p.min+' – '+p.max;
       }else if(p.type==='text')input.maxLength=64;
       input.required=true;
-      input.value=valueOf(d,o,k);
+      input.value=valueOf(d,o,k,aspect);
       const read=()=>p.type==='number'?input.valueAsNumber:input.value;
       input.oninput=()=>{
         stop();
-        const prior=o.params;
+        const prior=o.params,formats=o.byFormat;
         o.params={...prior};
+        if(formats)o.byFormat=structuredClone(formats);
         try{
-          try{setInput(scene,o,k,read());}
+          try{setInput(scene,o,k,read(),aspect);}
           catch{return;} // Incomplete typing is checked on commit.
           draw();
-        }finally{o.params=prior;}
+        }finally{o.params=prior;if(formats)o.byFormat=formats;else delete o.byFormat;}
       };
       input.onchange=()=>commit(read());
       const row=el('div');

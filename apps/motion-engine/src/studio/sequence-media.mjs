@@ -10,7 +10,7 @@ import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from
 
 import {soundCurve,gainAt} from './audio-mix.js';
 import {clipAt,cameraPath} from './regions.js';
-import {definition,sampleMotion} from './motion.js';
+import {definition,sampleMotion,forFormat} from './motion.js';
 
 const run=args=>promisify(execFile)('ffmpeg',['-nostdin','-n','-v','error',...args],{windowsHide:true});
 const file=(dir,key)=>{
@@ -182,7 +182,7 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     const d=definition(t,o);
     // Include the shared definition's actual visual contribution. Holds can
     // reuse one PNG while a changed default invalidates only affected frames.
-    return key+'/'+hashLayer([d.width,d.height,sampleMotion(d,o,f)]);
+    return key+'/'+hashLayer([d.width,d.height,sampleMotion(d,forFormat(o,seq.aspect),f)]);
   }
   Object.assign(stats,{painted:0,reused:0,linked:0});
   // Fingerprint the actual typeset glyphs and placement from the export

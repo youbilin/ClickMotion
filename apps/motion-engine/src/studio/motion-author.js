@@ -46,7 +46,7 @@ export function bindingCounts(d){
 export function pruneInputs(d,layers){
   const used=bindingCounts(d);
   for(const [key,input] of Object.entries(d.inputs))if(!used.has('$'+key)){
-    requireValue(!layers.some(o=>Object.hasOwn(o.params,key)),'请先还原参数「'+input.label+'」的单独调整');
+    requireValue(!layers.some(o=>[o.params,o.authored,o.byFormat?.portrait,o.byFormat?.landscape].some(p=>p&&Object.hasOwn(p,key))),'请先还原参数「'+input.label+'」的单独调整');
     delete d.inputs[key];
   }
 }

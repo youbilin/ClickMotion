@@ -1,7 +1,7 @@
 import {dimensions,aspectOf,duration,includesFrame} from './sequence.js';
 import {areasAt} from './regions.js';
 import {activeCaptions} from './caption-layout.js';
-import {definition,sampleField} from './motion.js';
+import {definition,sampleField,forFormat} from './motion.js';
 import {viewAt} from './model.js';
 import {partText} from './typography.js';
 import {safeArea,placement,bounds,overlap,outside,translate,hasText} from './layout.js';
@@ -38,6 +38,7 @@ function rectangles(ctx,t,o,f,add){
   };
   if(type)put(bounds(x,y,type.w,type.h),type.size,undefined,type,o.text);
   else{
+    o=forFormat(o,aspectOf(t));
     const d=definition(t,o),frame=bounds(0,0,d.width,d.height);
     for(const [i,raw] of d.parts.entries()){
       if(raw.kind!=='text')continue;

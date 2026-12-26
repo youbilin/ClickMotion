@@ -8,7 +8,7 @@ import {clipAt,frameView} from './regions.js';
 import {drawType} from './typography.js';
 import {drawCaptions} from './caption-layout.js';
 import {validateLayout,placement} from './layout.js';
-import {validateMotions,definition,drawMotion,textShadow} from './motion.js';
+import {forFormat,validateMotions,definition,drawMotion,textShadow} from './motion.js';
 import {modelLayers,validateModel,viewAt} from './model.js';
 
 let stage;
@@ -139,7 +139,7 @@ export function paint(ctx, scene, frame, image, instanceId, overlay=false, model
     ctx.fillStyle=o.color;
     let w=size*2, h=w;
     if(o.kind==='component'){
-      [w,h]=drawMotion(ctx,definition(scene,o),{...o,size},frame,x,y,!!style);
+      [w,h]=drawMotion(ctx,definition(scene,o),{...forFormat(o,scene.sequence?.aspect??scene.aspect??'landscape'),size},frame,x,y,!!style);
     } else if(o.kind==='model'){
       if(!stage)throw new Error('模型尚未加载');
       w=h=size*2*viewAt(o,frame).zoom/100;

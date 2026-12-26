@@ -15,7 +15,7 @@ export function titleDefinition(){
     },parts:[
       {id:'plate',kind:'rect',width:552,height:146,radius:18,color:'#121928',opacity:[[0,0],[10,.85,'out']]},
       {id:'line',kind:'rect',width:[[0,0],[16,106,'out']],height:3,x:0,y:55,color:'$accent'},
-      {id:'kicker',kind:'text',text:'$kicker',size:19,width:490,color:'$accent',y:-40,opacity:[[0,0],[9,1]]},
+      {id:'kicker',kind:'text',text:'$kicker',size:21,width:490,color:'$accent',y:-40,opacity:[[0,0],[9,1]]},
       {id:'heading',kind:'text',text:'$title',weight:'$weight',size:'$scale',width:510,color:'$ink',
         y:[[0,28],[14,6,'out']],opacity:[[0,0],[12,1,'out']]}
     ]};

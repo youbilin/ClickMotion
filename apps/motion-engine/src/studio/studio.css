@@ -277,6 +277,11 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
 #motionParams>div{display:grid;grid-template-columns:minmax(0,1fr) 24px;align-items:center;gap:3px;margin:6px 0}
 #motionParams label{margin:0;gap:6px;min-width:0;font-size:12px}
 #motionParams input{max-width:68%;padding-inline:5px}
+#motionPanel #scopeRow{font-size:12px;margin:12px 0}
+#motionScope{color:#ece4ff;background:#393448;padding:5px 9px}
+#motionParams span small{display:block;font-size:10px;color:#939db1}
+#motionParams span small.custom{color:#87e1c9}
+#scopeHint{display:block;color:#aeb1c1;line-height:1.6;margin:9px 0}
 #motionParams button{color:#c8c0ff;padding:4px}
 #motionPanel .tools{gap:5px;margin-top:12px;font-size:12px}
 #motionPanel .tools button{padding:7px 2px}

@@ -1,8 +1,8 @@
-import {definition,instances,defineMotion,drawMotion,partFields,partDefault,sampleField,sampleMotion} from './motion.js';
+import {forFormat,definition,instances,defineMotion,drawMotion,partFields,partDefault,sampleField,sampleMotion} from './motion.js';
 import {identifyParts,extractMotion,publishDraft,expose,bound,pruneInputs,references,bindingCounts,setPartField,toggleKey,moveKey} from './motion-author.js';
 
 const $=id=>document.getElementById(id);
-const labels={x:'水平 X',y:'垂直 Y',scale:'缩放',angle:'旋转 °',opacity:'透明度',size:'字号',width:'宽度',height:'高度',stroke:'描边',radius:'圆角',text:'内容',color:'颜色'};
+const labels={weight:'字重',x:'水平 X',y:'垂直 Y',scale:'缩放',angle:'旋转 °',opacity:'透明度',size:'字号',width:'宽度',height:'高度',stroke:'描边',radius:'圆角',text:'内容',color:'颜色'};
 const kinds={ellipse:'椭圆',text:'文字',rect:'矩形'};
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 const round=v=>Math.round(v*1000)/1000;
@@ -10,8 +10,8 @@ const base={span:{at:0},params:{}};
 const raw=(p,k)=>p[k]??partDefault(k);
 const currentKey=(v,f)=>Array.isArray(v)?v.find(a=>a[0]===f):undefined;
 const measureCtx=document.createElement('canvas').getContext('2d');
-function measure({text,size}){
-  measureCtx.font='bold '+size+'px "Segoe UI","Microsoft YaHei",sans-serif';
+function measure({text,size,weight=700}){
+  measureCtx.font=weight+' '+size+'px "Segoe UI","Microsoft YaHei",sans-serif';
   measureCtx.textAlign='center';
   measureCtx.textBaseline='middle';
   const m=measureCtx.measureText(text);
@@ -38,7 +38,10 @@ export function setupAuthor({get,commit,button,stop,notice}){
   const dialog=$('author'),stage=$('partStage'),curve=$('curve'),list=$('parts');
   let source,d,layer,siblings,selected,axis,frame,last,grouping,history,future,anim,drag,chart;
   const part=()=>d.parts.find(p=>p.id===selected);
-  const sample=()=>siblings.find(o=>o.id===$('draftSample').value)??base;
+  const sample=()=>{
+    const o=siblings.find(o=>o.id===$('draftSample').value);
+    return o?forFormat({...o,params:{...o.authored,...o.params}},source.sequence?.aspect??source.aspect??'landscape'):base;
+  };
   const at=(p,k,f=frame)=>sampleField(d,sample(),raw(p,k),f);
   const warn=(message='')=>{
     $('draftStatus').textContent=message||($('draftSample').value?'已覆盖的值请在工作台调整，切换到「预览默认值」可改定义':'编辑组件默认值，保留实例的单独调整');
@@ -105,7 +108,7 @@ export function setupAuthor({get,commit,button,stop,notice}){
     $('draftSample').replaceChildren(new Option('预览默认值',''),...siblings.map((o,i)=>
       new Option((o.label||'实例 '+(i+1))+' · '+Object.keys(o.params).length+' 项覆盖',o.id)));
     $('draftSample').hidden=grouping;
-    $('draftSample').value=Object.keys(layer.params).length?layer.id:'';
+    $('draftSample').value=layer.byFormat||layer.authored||Object.keys(layer.params).length?layer.id:'';
     dialog.showModal();
     refresh();
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});

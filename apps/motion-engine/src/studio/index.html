@@ -19,7 +19,7 @@
     <button id="stock" hidden>＋ 仅导入素材</button>
     <button id="roughOpen" hidden><svg width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M2 3h5v9H2zM10 3h6v9h-6zM2 15h14"/></svg>选段与粗剪</button>
     <button id="dialogueOpen" hidden><svg width="18" height="18" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M2 8v3m3-6v9m4-12v14m4-11v9m3-6v3"/></svg>对白剪辑</button>
-    <button id="captionOpen" hidden><svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="1.5" y="3" width="17" height="14" rx="3"/><path d="M5 9h3m2 0h5M5 12h6m2 0h2"/></svg>成片字幕</button>
+    <button id="captionOpen" hidden><svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="1.5" y="3" width="17" height="14" rx="3"/><path d="M5 9h3m2 0h5M5 12h6m2 0h2"/></svg>对白精修</button>
     <button id="cities"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5h12v12H2zM5 2h12v12M2 14l4-4 4 4 2-2 2 2"/><circle cx="10" cy="9" r="1"/></svg>十城片头</button>
     <div id="series" hidden><h3>片头版本 <small id="versions"></small></h3><div id="variants"></div></div>
     <hr><h3 id="addLabel">添加图层</h3>
@@ -415,6 +415,10 @@
   <div class="bar ccHeader">
     <strong id="ccTitle">成片字幕</strong>
     <small id="ccSummary"></small>
+    <div class="ccModes" id="ccHistory">
+      <button id="ccUndo" title="撤销上一步" aria-label="撤销字幕操作">↶</button>
+      <button id="ccRedo" title="恢复上一步" aria-label="恢复字幕操作">↷</button>
+    </div>
     <button id="ccCancel">取消</button>
     <button id="ccApply" class="primary">采用字幕轨</button>
   </div>
@@ -427,7 +431,28 @@
         <label>位置<select id="ccPosition"><option value="">自动避让</option><option value="bottom">固定底部</option><option value="top">固定顶部</option></select></label>
       </div>
       <div class="ccPicture"><canvas id="ccStage"></canvas></div>
-      <input id="ccSeek" type="range" aria-label="查看本句画面">
+      <div id="ccDeck">
+        <div class="bar">
+          <button id="ccPlay">▶ 试听</button>
+          <select id="ccListen" aria-label="试听声音"></select>
+          <label title="同时播放前后各半秒"><input id="ccContext" type="checkbox">前后文</label>
+          <label><input id="ccLoop" type="checkbox">循环</label>
+          <button id="ccZoom" aria-pressed="false" title="切换整段或本句波形">整段</button>
+        </div>
+        <div id="ccRail">
+          <canvas id="ccWave" width="1200" height="108" aria-label="成片声音波形"></canvas>
+          <div id="ccRegion"><button id="ccIn" aria-label="拖动字幕入点" title="拖动入点，方向键微调"></button><button id="ccOut" aria-label="拖动字幕出点" title="拖动出点，方向键微调"></button></div>
+          <div id="ccNeedle"></div>
+          <small id="ccSilent" role="status"></small>
+          <input id="ccSeek" type="range" aria-label="查看本句画面">
+        </div>
+        <div class="bar" id="ccTrim">
+          <button id="ccMarkIn" title="用当前帧作为入点 (I)"></button>
+          <button id="ccMarkOut" title="用当前帧作为最后一帧 (O)"></button>
+          <button id="ccSplit" title="按播放线和文字光标分句，未放光标时按时间比例分字">分句</button>
+          <button id="ccJoin" title="和下一句合并">合下句</button>
+        </div>
+      </div>
       <div class="ccEditor">
         <div class="bar"><span id="ccSource"></span><button id="ccReset">还原本句</button></div>
         <textarea id="ccText" rows="2" maxlength="240" aria-label="成片字幕内容"></textarea>

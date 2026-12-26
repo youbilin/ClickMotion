@@ -110,10 +110,31 @@ export function sequencePlayer({draw,notice,playing}){
     if(!running&&!active.paused)active.pause();
     if(active.readyState>=2&&active.videoWidth)return active;
   }
-  async function play(seq,start){
+  // The caption editor uses the exact same sound segments as the player.
+  // Resample both channels only inside the visible portion of the timeline.
+  async function peaks(seq,start,end,width){
+    const mono=new Float32Array((end-start)*1600),right=new Float32Array(mono.length);
+    const values=new Float32Array(width);
+    await Promise.all(seq.sounds.filter(c=>c.gain&&c.at<end&&c.at+c.count>start).map(async c=>{
+      const sound=await buffer(assetFor(seq,c)),l=sound.getChannelData(0);
+      const r=sound.numberOfChannels>1?sound.getChannelData(1):l;
+      const begin=1600*Math.max(start,c.at),stop=1600*Math.min(end,c.at+c.count);
+      for(let i=begin;i<stop;i++){
+        const offset=i+(c.from-c.at)*1600,k=i-start*1600;
+        mono[k]+=(l[offset]||0)*c.gain/100;
+        right[k]+=(r[offset]||0)*c.gain/100;
+      }
+    }));
+    for(let i=0;i<mono.length;i++){
+      const bin=Math.floor(i*width/mono.length);
+      values[bin]=Math.max(values[bin],Math.abs(mono[i]),Math.abs(right[i]));
+    }
+    return values;
+  }
+  async function play(seq,start,end=Infinity){
     pause();
     const token=epoch;
-    const clips=seq.sounds.filter(c=>c.gain&&c.at+c.count>start);
+    const clips=seq.sounds.filter(c=>c.gain&&c.at<end&&c.at+c.count>start);
     if(!clips.length){
       const now=performance.now();
       return ()=>start+(performance.now()-now)*.03;
@@ -128,11 +149,11 @@ export function sequencePlayer({draw,notice,playing}){
       n.buffer=samples[i];g.gain.value=c.gain/100;
       n.connect(g);g.connect(audio.destination);
       const skip=Math.max(0,start-c.at);
-      n.start(origin+Math.max(0,c.at-start)/30,(c.from+skip)/30,(c.count-skip)/30);
+      n.start(origin+Math.max(0,c.at-start)/30,(c.from+skip)/30,(Math.min(c.count,end-c.at)-skip)/30);
       nodes.add(n);
       n.onended=()=>nodes.delete(n);
     }
     return ()=>start+Math.max(0,audio.currentTime-origin)*30;
   }
-  return {poster,pause,picture,play,sync,waveform};
+  return {poster,pause,picture,play,sync,waveform,peaks};
 }

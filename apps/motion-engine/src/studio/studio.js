@@ -514,7 +514,7 @@ setupDialogue({api,button,stop,get:()=>scene,commit:(transform,apply)=>{
   refresh();
   notice((apply?'已采用对白剪辑，可撤销':'已保留两版草稿')+'。请保存作品。');
 }});
-const captions=setupCaptions({get:()=>({scene,frame}),ready:models.ready,stop,notice,commit:(transform,f)=>{
+const captions=setupCaptions({player,get:()=>({scene,frame}),ready:models.ready,stop,notice,commit:(transform,f)=>{
   studio.change(transform);
   frame=f;
   refresh();

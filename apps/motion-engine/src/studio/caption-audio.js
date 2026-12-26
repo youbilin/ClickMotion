@@ -59,7 +59,7 @@ export function captionAudio({player,get,seekTo,change,error,pauseVideo}){
       msg.textContent='此处没有可听声音';return;
     }
     try{
-      const peaks=await player.peaks(s,start,end,w/2);
+      const peaks=await player.peaks(s,start,end,w/2,get().scene.sequence);
       if(token!==request)return;
       if(!peaks.some(v=>v>.0001))msg.textContent='此处为静音';
       for(const [i,peak] of peaks.entries()){
@@ -88,7 +88,7 @@ export function captionAudio({player,get,seekTo,change,error,pauseVideo}){
     active=true;$('Play').textContent='■ 停止';
     seekTo(Math.floor(a));
     try{
-      const clock=await player.play(sources(),a,b);
+      const clock=await player.play(sources(),a,b,get().scene.sequence);
       if(token!==run||!clock)return;
       function advance(){
         if(token!==run)return;

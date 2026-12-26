@@ -153,6 +153,10 @@ export function validateSequence(t){
         requireValue(Array.isArray(pair)&&pair.length===2&&pair.every(n=>natural(n)&&n<=100),'取景位置应在 0–100 之间');
       }
     }else{
+      requireValue([c.fadeIn,c.fadeOut].every(n=>n===undefined||natural(n))&&
+        (c.fadeIn??0)+(c.fadeOut??0)<=c.count&&
+        (c.duckDb===undefined||c.independent&&natural(c.duckDb)&&c.duckDb<=30),
+        '淡入和淡出之和应在音段时长内，配乐避让仅用于独立音轨，范围为 0–30 dB');
       requireValue((c.independent===undefined||typeof c.independent==='boolean') &&
         !c.crop && c.camera===undefined && a.ref.audioStream!=='mute' && natural(c.at) && c.at+c.count<=length &&
         natural(c.gain) && c.gain<=100,'请检查音轨、音量或声音出点，声音须在成片内');

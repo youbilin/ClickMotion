@@ -1,3 +1,4 @@
+import {soundCurve,gainAt} from './audio-mix.js';
 import {assetFor,includesFrame,pictures} from './sequence.js';
 
 // Video decoders are always muted. Every selected sound is scheduled on
@@ -46,19 +47,26 @@ export function sequencePlayer({draw,notice,playing}){
     }
     return buffers.get(a.media);
   }
-  async function waveform(canvas,a,s){
+  async function waveform(canvas,a,s,seq){
     try{
       const data=(await buffer(a)).getChannelData(0);
       if(!canvas.isConnected)return;
       const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+      const curve=soundCurve(seq,s);
       ctx.fillStyle='#9ae3d0';
       const scale=1600*s.count/w;
       for(let i=0;i<w;i++){
         let peak=0;
         const start=Math.floor(1600*s.from+scale*i);
         for(let j=start;j<start+scale;j+=4)peak=Math.max(peak,Math.abs(data[j]||0));
-        const y=Math.min(h/2,Math.max(1,peak*h*s.gain/35));
+        const y=Math.min(h/2,Math.max(1,peak*h*gainAt(curve,i*s.count/w)/.35));
         ctx.fillRect(i,h/2-y,1,2*y);
+      }
+      if(s.fadeIn||s.fadeOut||s.duckDb){
+        ctx.lineWidth=2.5;ctx.strokeStyle='#ffdc9e';
+        ctx.beginPath();
+        for(const [f,y] of curve)ctx.lineTo(w*f/s.count,h-2-(h-4)*y/(s.gain/100||1));
+        ctx.stroke();
       }
     }catch{notice('声音预览解码失败，请检查浏览器的 AAC 支持');}
   }
@@ -112,17 +120,21 @@ export function sequencePlayer({draw,notice,playing}){
   }
   // The caption editor uses the exact same sound segments as the player.
   // Resample both channels only inside the visible portion of the timeline.
-  async function peaks(seq,start,end,width){
+  async function peaks(seq,start,end,width,mix=seq){
     const mono=new Float32Array((end-start)*1600),right=new Float32Array(mono.length);
     const values=new Float32Array(width);
     await Promise.all(seq.sounds.filter(c=>c.gain&&c.at<end&&c.at+c.count>start).map(async c=>{
       const sound=await buffer(assetFor(seq,c)),l=sound.getChannelData(0);
       const r=sound.numberOfChannels>1?sound.getChannelData(1):l;
       const begin=1600*Math.max(start,c.at),stop=1600*Math.min(end,c.at+c.count);
-      for(let i=begin;i<stop;i++){
-        const offset=i+(c.from-c.at)*1600,k=i-start*1600;
-        mono[k]+=(l[offset]||0)*c.gain/100;
-        right[k]+=(r[offset]||0)*c.gain/100;
+      const curve=soundCurve(mix,c);
+      for(let i=begin;i<stop;i+=1600){
+        const frame=i/1600-c.at,g=gainAt(curve,frame),step=(gainAt(curve,frame+1)-g)/1600;
+        for(let j=0;j<1600;j++){
+          const offset=i+j+(c.from-c.at)*1600,k=i+j-start*1600;
+          mono[k]+=(l[offset]||0)*(g+j*step);
+          right[k]+=(r[offset]||0)*(g+j*step);
+        }
       }
     }));
     for(let i=0;i<mono.length;i++){
@@ -131,7 +143,7 @@ export function sequencePlayer({draw,notice,playing}){
     }
     return values;
   }
-  async function play(seq,start,end=Infinity){
+  async function play(seq,start,end=Infinity,mix=seq){
     pause();
     const token=epoch;
     const clips=seq.sounds.filter(c=>c.gain&&c.at<end&&c.at+c.count>start);
@@ -146,10 +158,15 @@ export function sequencePlayer({draw,notice,playing}){
     const origin=audio.currentTime+.035;
     for(const [i,c] of clips.entries()){
       const n=audio.createBufferSource(),g=audio.createGain();
-      n.buffer=samples[i];g.gain.value=c.gain/100;
+      n.buffer=samples[i];
       n.connect(g);g.connect(audio.destination);
       const skip=Math.max(0,start-c.at);
-      n.start(origin+Math.max(0,c.at-start)/30,(c.from+skip)/30,(Math.min(c.count,end-c.at)-skip)/30);
+      const when=origin+Math.max(0,c.at-start)/30,curve=soundCurve(mix,c);
+      g.gain.setValueAtTime(gainAt(curve,skip),when);
+      for(const [at,value] of curve){
+        if(at>skip)g.gain.linearRampToValueAtTime(value,when+(at-skip)/30);
+      }
+      n.start(when,(c.from+skip)/30,(Math.min(c.count,end-c.at)-skip)/30);
       nodes.add(n);
       n.onended=()=>nodes.delete(n);
     }

@@ -1,4 +1,5 @@
 import {aspectOf,duration,dimensions,pictures,assetFor,appendAsset,sourcesAt,includesFrame,movePicture} from './sequence.js';
+import {dialogueSpans,soundCurve} from './audio-mix.js';
 import {setupRegions} from './region-ui.js';
 import {pinned} from './regions.js';
 import {project} from './scene.js';
@@ -119,6 +120,49 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
       }
     }
   }
+  function mixControls(s,c,update){
+    const box=el('div');
+    box.id='soundMix';
+    const wave=el('canvas');
+    wave.width=440;wave.height=98;
+    const ctx=wave.getContext('2d'),curve=soundCurve(s,c);
+    const spans=c.independent?dialogueSpans(s).filter(([a,b])=>a<c.at+c.count&&b>c.at):[];
+    const x=f=>f/c.count*wave.width;
+    ctx.fillStyle='#423450';
+    if(c.duckDb)for(const [a,b] of spans)ctx.fillRect(x(a-c.at),0,x(b-a),98);
+    ctx.strokeStyle='#92e9d3';ctx.lineWidth=3;
+    ctx.beginPath();
+    for(const [f,y] of curve)ctx.lineTo(x(f),91-84*y/(c.gain/100||1));
+    ctx.stroke();
+    const number=(key,name,max,disabled=false)=>field(key,name,c[key]??0,n=>update(item=>{
+      if(n===0)delete item[key];
+      else item[key]=n;
+    }),disabled,max);
+    const apply=button('柔和收尾',()=>update(item=>{
+      item.fadeIn=Math.min(9,Math.floor(c.count/2));
+      item.fadeOut=Math.min(18,c.count-item.fadeIn);
+    }));
+    const clear=button('还原曲线',()=>update(item=>{
+      delete item.fadeIn;delete item.fadeOut;delete item.duckDb;
+    }));
+    const tools=el('div');tools.className='tools';tools.append(apply,clear);
+    box.append(el('h3','音量曲线'),wave,tools,
+      number('fadeIn','淡入 · 帧',c.count-(c.fadeOut??0)),
+      number('fadeOut','淡出 · 帧',c.count-(c.fadeIn??0)));
+    if(c.independent){
+      const toggle=button(c.duckDb?'关闭对白避让':'配乐避让对白',()=>update(item=>{
+        if(item.duckDb)delete item.duckDb;
+        else item.duckDb=12;
+      }));
+      toggle.id='duckToggle';toggle.setAttribute('aria-pressed',!!c.duckDb);
+      toggle.disabled=!c.duckDb&&!spans.length;
+      box.append(toggle);
+      if(c.duckDb)box.append(number('duckDb','压低 · dB',30));
+      box.append(el('p',spans.length?'匹配到 '+spans.length+' 段对白。按字幕与同步原声的交集压低本轨，提前 5 帧进入，10 帧恢复。':
+        '没有与字幕同步的可听原声，当前不会压低。'));
+    }
+    return box;
+  }
   function inspect(s,c){
     const a=assetFor(s,c),r=a.ref,video=!!c.crop;
     const update=fn=>control(seq=>fn([...seq.clips,...seq.sounds].find(item=>item.id===c.id),seq));
@@ -182,11 +226,15 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         el('p',s.captions?'字幕轨跟随画面。独立或错开的声音保留原位。换镜只改画面，请核对对白。':
           '只调整当前画幅的裁切位置。移动镜头时，原声和固定图层留在原处。'));
     }else{
-      const independent=button(c.independent?'独立音轨 · 改为匹配画面':'标为独立音轨',()=>update(item=>item.independent=!item.independent));
+      const independent=button(c.independent?'独立音轨 · 改为匹配画面':'标为独立音轨',()=>update(item=>{
+        item.independent=!item.independent;
+        if(!item.independent)delete item.duckDb;
+      }));
       independent.id='independent';
       independent.title='粗剪时独立音轨固定在成片时间，匹配原声跟随画面。';
       panel.append(independent);
       panel.append(field('gain','音量 %',c.gain,n=>update(item=>item.gain=n),false,100),
+        mixControls(s,c,update),
         el('p','横向拖动波形或修改成片起帧，调整声音进场时间。音量设为 0 可静音。'),
         button('移除声音',()=>control(seq=>{
           seq.sounds=seq.sounds.filter(v=>v.id!==c.id);
@@ -282,7 +330,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         b.className=video?'picture':'sound';
         b.dataset.id=c.id;b.setAttribute('aria-pressed',c.id===selected);
         b.style.left=c.at/len*100+'%';b.style.width=c.count/len*100+'%';
-        const label=(c.locked?'▣ ':'')+(c.independent?'独立 · ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
+        const label=(c.locked?'▣ ':'')+(c.duckDb?'配乐 −'+c.duckDb+' dB · ':c.independent?'独立 · ':'')+a.name+'　'+(video?secs(c.count):c.gain+'%');
         b.dataset.label=label;
         b.title=label+'　'+c.at+'–'+(c.at+c.count-1)+' 帧';
         if(video&&c.protect){
@@ -292,7 +340,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
         if(video && c.count/len>.12)b.append(player.poster(a,c));
         if(!video){
           const wave=el('canvas');wave.width=Math.max(8,c.count*3);wave.height=40;
-          b.append(wave);player.waveform(wave,a,c);
+          b.append(wave);player.waveform(wave,a,c,s);
           if(!c.locked)dragSound(b,c,len);
           else b.style.cursor='pointer';
         }
@@ -303,7 +351,7 @@ export function setupSequence({button,get,modify,edit,select,seek,load,player,ap
     };
     layers(t,len,selected);
     track('画面',clips);
-    lanes.forEach((l,i)=>track('原声 '+(i+1),l));
+    lanes.forEach((l,i)=>track((l.every(c=>c.duckDb)?'配乐 ':l.every(c=>c.independent)?'独立 ':'声音 ')+(i+1),l));
   }
   return {append,refresh,clock};
 }

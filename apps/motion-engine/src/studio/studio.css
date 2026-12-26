@@ -170,6 +170,13 @@ body.editing{--left:clamp(115px,12vw,168px);grid-template-rows:58px minmax(312px
 #cut h3,#matches button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #cut small{display:block;color:#adc6e5;margin:10px 0 16px}
 #cut p{line-height:1.55;margin:11px 0 16px}
+#soundMix{margin:15px 0 10px;padding-top:14px;border-top:1px solid var(--line)}
+#soundMix canvas{width:100%;height:50px;aspect-ratio:auto;box-shadow:none;cursor:default;border-radius:6px;background:#13171c}
+#soundMix button{font-size:12px;padding:6px 4px}
+#soundMix .tools{margin:8px 0 12px}
+#cut #duckToggle{width:100%;background:#41364f;color:#f1d8ff;margin-top:6px;padding:8px}
+#cut #duckToggle[aria-pressed=true]{background:#264843;color:#a8efd8}
+#cut #independent{color:#b0eadc;background:#2c3d3c;width:100%}
 #cut input:disabled{color:#999fae}
 #trace{background:#353444;color:#ded7ff;padding:5px 10px}
 #sourceTime{color:#b2c5d6;font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

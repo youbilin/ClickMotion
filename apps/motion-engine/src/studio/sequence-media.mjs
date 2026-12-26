@@ -8,6 +8,7 @@ import {probeMedia,sha256File} from '../media/inspect-media.mjs';
 import {locate,streamChoice} from '../media/inventory.mjs';
 import {dimensions,duration,limit,framing,assetFor,sourcesAt,includesFrame} from './sequence.js';
 
+import {soundCurve,gainAt} from './audio-mix.js';
 import {clipAt,cameraPath} from './regions.js';
 import {definition,sampleMotion} from './motion.js';
 
@@ -96,11 +97,32 @@ export async function traceFrame(dir,t,frame){
     const {start,timeScale}=proxySourceRange(ref,offset);
     const sourceMs=start/timeScale;
     const base={id,kind,name,sourceMs,version:ref.assetDigest.slice(0,12)};
-    if(kind==='audio')return {...base,stream:ref.audioStream,gain:t.sequence.sounds.find(s=>s.id===id).gain};
+    if(kind==='audio'){
+      const c=t.sequence.sounds.find(s=>s.id===id);
+      const gain=Math.round(gainAt(soundCurve(t.sequence,c),frame-c.at+.5)*1000)/10;
+      return {...base,stream:ref.audioStream,gain};
+    }
     const hit=locate(meta(asset),start,'ffprobe',timeScale);
     if(!hit)throw new Error('此处没有可确认的原画');
     return {...base,stream:ref.videoStream,pts:hit.pts,startMs:hit.startMs,endMs:hit.endMs};
   });
+}
+
+// Match Web Audio's piecewise linear ramps, even when a timeline frame
+// falls inside an audio packet. A balanced expression limits parser depth.
+function volumeFilter(seq,c){
+  const points=soundCurve(seq,c);
+  if(points.length===2&&points[0][1]===points[1][1])return 'volume='+points[0][1];
+  function expression(l,r){
+    if(r-l===1){
+      const [a,x]=points[l],[b,y]=points[r];
+      if(x===y)return x.toFixed(10);
+      return x.toFixed(10)+'+(n-'+a*1600+')*('+((y-x)/((b-a)*1600)).toFixed(15)+')';
+    }
+    const m=(l+r)>>1;
+    return 'if(lt(n,'+points[m][0]*1600+'),'+expression(l,m)+','+expression(m,r)+')';
+  }
+  return "aeval=exprs='val(ch)*("+expression(0,points.length-1)+")':c=same";
 }
 
 // Retain only transparent overlays, in this process. A replacement with
@@ -212,7 +234,7 @@ export async function renderSequence(dir,t,tmp,movie,page,meta,stats={}){
     const a=assetFor(seq,c),r=a.ref;
     args.push('-i',meta(a).filePath);
     filters.push(`[${i}:${r.audioStream}]`+audioCut(r.startFrame+c.from,c.count)+
-      `,volume=${c.gain/100},adelay=${c.at*1600}S:all=1[a${i}]`);
+      `,${volumeFilter(seq,c)},adelay=${c.at*1600}S:all=1[a${i}]`);
     sound.push(`[a${i++}]`);
   }
   // Concat rounds each clip boundary to microseconds. Rebuild the exact

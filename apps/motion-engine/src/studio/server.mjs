@@ -1,3 +1,4 @@
+import {makeBlock} from './blocks.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -24,7 +25,8 @@ const mapHash=createHash('sha256').update(map).digest('base64');
 const assets = ['index.html','studio.css','studio.js','media-ui.js','scene.js','studio-controller.mjs','components.js','city.js','series-ui.js','proposals.js','sequence.js','sequence-ui.js','sequence-player.js'];
 assets.push('tracking.js','track-marks.js','camera-ui.js','camera.js','regions.js','region-ui.js','region-tracker.js','typography.js','layout.js','layout-check.js','layout-ui.js','motion-author.js','author-ui.js','motion.js','motion-ui.js','motion-presets.js','cut-ui.js','model.js','model-stage.js','model-ui.js');
 assets.push('selects.js','rough-cut.js','rough-ui.js','dialogue.js','dialogue-ui.js');
-assets.push('timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
+assets.push('blocks.js','blocks-ui.js','timed-lines.mjs','recording.js','reel-ui.js','focus-ui.js','focus.js','creator.js','audio-mix.js','captions.js','caption-layout.js','caption-ui.js','caption-audio.js');
+const blockFile=/^[a-f0-9-]{36}\.block\.json$/;
 const projectFile = /^[a-f0-9-]{36}\.motion\.json$/;
 const outputFile = /^[a-f0-9-]{36}\.mp4$/;
 
@@ -55,6 +57,22 @@ export async function startStudio(dir) {
         if(glbName.test(name))return sendFile(req,res,file(name),false);
         if(assets.includes(name)) return sendFile(req,res,fileURLToPath(new URL(name,import.meta.url)),false);
         if(projectFile.test(name)||outputFile.test(name)) return sendFile(req,res,file(name),false);
+        if(name==='blocks'){
+          const rows=[];
+          for(const f of fs.readdirSync(root).filter(f=>blockFile.test(f))){
+            try{
+              const entry=JSON.parse(fs.readFileSync(file(f),'utf8'));
+              const {name,count,layers}=entry;
+              rows.push({file:f,name,count,size:layers.length,models:layers.filter(o=>o.kind==='model').length,at:fs.statSync(file(f)).mtimeMs});
+            }catch{/* A damaged local template does not affect other entries. */}
+          }
+          return json(rows.sort((a,b)=>b.at-a.at));
+        }
+        if(blockFile.test(name)){
+          const block=JSON.parse(fs.readFileSync(file(name),'utf8'));
+          verifyModels(root,{shots:[{objects:block.layers}]});
+          return json(block);
+        }
         if(name==='list'){
           const entries=[];
           for(const f of fs.readdirSync(root).filter(f=>projectFile.test(f))){
@@ -101,6 +119,12 @@ export async function startStudio(dir) {
       const doc=studio.serialize();
       const t=doc.timeline;
       verifyModels(root,t);
+      if(name==='block'){
+        const block=makeBlock(t,proposal.ids,proposal.name);
+        const key=randomUUID()+'.block.json';
+        fs.writeFileSync(file(key),JSON.stringify(block),{flag:'wx'});
+        return json({key});
+      }
       if(name==='selects')return json(await scanSelects(root,t.sequence));
       if(name==='dialogue')return json(await dialogueMedia(root,t.sequence,proposal));
       if(name==='review-cut'||name==='accept-cut'){

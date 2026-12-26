@@ -1,3 +1,4 @@
+import {validateBlocks} from './blocks.js';
 import { createStudioController } from './studio-controller.mjs';
 
 import {validateSeries, visible} from './components.js';
@@ -70,7 +71,7 @@ export function validateScene(t) {
     check(o.label===undefined || (typeof o.label==='string' && o.label.length<=48),'图层名称');
     check(/^[\da-f-]{36}$/.test(o.id) && pos(o) && color(o.color) &&
       Number.isFinite(o.size) && o.size>=4 && o.size<=720,'位置或尺寸');
-    if(o.span!=null)check((t.sequence||o.kind==='component') && [o.span.at,o.span.count].every(Number.isInteger) &&
+    if(o.span!=null)check((!t.series||o.kind==='component') && [o.span.at,o.span.count].every(Number.isInteger) &&
       o.span.at>=0 && o.span.count>=1 && o.span.at+o.span.count<=frames,'图层时间超出成片');
     if(o.entrance!=null)check(Number.isInteger(o.entrance)&&o.entrance>0&&o.entrance<frames,'入场时长');
     if(o.kind==='vector'){
@@ -89,6 +90,7 @@ export function validateScene(t) {
   }
   validateSeries(t);
   validateMotions(t);
+  validateBlocks(t);
   validateLayout(t);
 }
 

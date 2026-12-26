@@ -1,3 +1,5 @@
+import {setupBlocks} from './blocks-ui.js';
+import {repositionBlock} from './blocks.js';
 import {setupFocus} from './focus-ui.js';
 import { openProject, layer, at, move, paint, project, fps } from './scene.js';
 
@@ -53,7 +55,12 @@ function picture(){
 }
 let studio,scene,instanceId,selected,boxes,frame=0,saved=null,anim,drag;
 const marked=new Set();
-const canGroup=o=>!scene.series&&!o?.locked&&['circle','text'].includes(o?.kind);
+const canGroup=o=>!scene.series&&!!o&&!o.locked&&!o.instance;
+const selection=()=>{
+  if(!canGroup(target()))return [];
+  const group=!marked.size&&target().block?.id;
+  return objects().filter(o=>o.id===selected||marked.has(o.id)||(group&&o.block?.id===group));
+};
 const groupIds=()=>canGroup(target())?objects().filter(o=>canGroup(o)&&(o.id===selected||marked.has(o.id))).map(o=>o.id):[];
 const objects=()=>visible(scene,instanceId);
 const preferred=()=>objects().find(o=>o.slot==='title'||o.kind==='model'||o.kind==='component')?.id;
@@ -123,7 +130,7 @@ function draw(){
   if(models.ready())boxes=paint(ctx,scene,frame,image,instanceId,false,scale);
   else{ctx.clearRect(0,0,canvas.width,canvas.height);boxes=[];}
   if(!anim&&canGroup(target()))for(const b of boxes){
-    if(marked.has(b.id)){
+    if(marked.has(b.id)||target()?.block&&objects().find(o=>o.id===b.id)?.block?.id===target().block.id){
       ctx.lineWidth=2;ctx.strokeStyle='#83dfd5';
       ctx.strokeRect(b.x-5,b.y-5,b.w+10,b.h+10);
     }
@@ -199,7 +206,8 @@ function refresh(){
   for(const id of marked)if(!canGroup(objects().find(o=>o.id===id)))marked.delete(id);
   const ids=groupIds();
   if(!ids.length)marked.clear();
-  $('groupTools').hidden=!ids.length;
+  $('blocksOpen').hidden=!!scene.series;
+  $('groupTools').hidden=!ids.length||objects().some(o=>ids.includes(o.id)&&!['circle','text'].includes(o.kind));
   $('groupMotion').textContent='创建组件 · '+ids.length+' 层';
   $('layers').replaceChildren();
   $('rows').replaceChildren();
@@ -208,7 +216,8 @@ function refresh(){
       select(item.id,e?.shiftKey);
       if(item.span&&!includesFrame(item.span,frame))seek(item.span.at);
     };
-    const b=button((item.locked?'▣ ':'')+title(item),pick);
+    const b=button((item.block?'◇ ':'')+(item.locked?'▣ ':'')+title(item),pick);
+    if(item.block)b.title=item.block.name+" · 拖动整体，按住 Alt 可单独移动";
     const swatch=document.createElement('i');
     if(item.kind==='component')swatch.className='motionSymbol';
     else swatch.style.background=item.color;
@@ -217,7 +226,7 @@ function refresh(){
     const row=document.createElement('div');
     const clip=document.createElement('div');
     row.className='track';
-    if(marked.has(item.id))b.className='marked';
+    if(marked.has(item.id)||item.block&&item.block.id===target()?.block?.id)b.className='marked';
     if(item.id===selected){b.className='selected';row.classList.add('active');}
     clip.className=item.kind==='model'?'clip modelTrack':item.kind==='component'?'clip motionTrack':'clip';
     const span=item.span||{at:0,count:frames};
@@ -489,22 +498,36 @@ canvas.onpointerdown=e=>{
   canvas.setPointerCapture(e.pointerId);
   const o=target(),p=positionAt(scene,o,frame);
   const [px,py]=projectPoint(scene,x,y,true);
-  drag={original:structuredClone(o),dx:p.x-px,dy:p.y-py};
+  const members=o.block&&!e.altKey?selection():[];
+  if(members.some(v=>v.locked))return notice('请先解锁组合中的图层，或按 Alt 单独移动');
+  drag={original:structuredClone(o),dx:p.x-px,dy:p.y-py,px,py,
+    members:members.length>1?structuredClone(members):null};
 };
 canvas.onpointermove=e=>{
   if(!drag)return;
   const [x,y]=projectPoint(scene,...point(e),true);
+  if(drag.members){
+    drag.offset={x:Math.round(x-drag.px),y:Math.round(y-drag.py)};
+    const layers=structuredClone(drag.members);
+    repositionBlock({...scene,shots:[{objects:layers}]},layers.map(o=>o.id),drag.offset);
+    for(const v of layers)Object.assign(scene.shots[0].objects.find(o=>o.id===v.id),v);
+    invalidateCaptionLayout(scene);draw();return;
+  }
   drag.patch=reposition(drag.original,Math.round(x+drag.dx),Math.round(y+drag.dy));
   Object.assign(target(),drag.patch);
   invalidateCaptionLayout(scene);
   draw();
 };
-canvas.onpointerup=()=>{const patch=drag?.patch;drag=null;if(patch)edit(patch);};
+canvas.onpointerup=()=>{
+  const d=drag;drag=null;
+  if(d?.offset)return modify(t=>repositionBlock(t,d.members.map(o=>o.id),d.offset));
+  if(d?.patch)edit(d.patch);
+};
 canvas.onpointercancel=()=>{drag=null;refresh();};
 window.onkeydown=e=>{
   if(document.querySelector('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
   if(e.ctrlKey||e.metaKey){
-    const action={s:'save',g:'groupMotion',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
+    const action={s:'save',g:$('groupTools').hidden?'blocksOpen':'groupMotion',z:e.shiftKey?'redo':'undo',y:'redo'}[e.key.toLowerCase()];
     if(action){e.preventDefault();$(action).click();}
   } else if(e.code==='Space'){e.preventDefault();$('play').click();}
   else if(e.key==='ArrowRight') seek(frame+1);
@@ -512,6 +535,14 @@ window.onkeydown=e=>{
   else if(e.key==='Delete'&&target()) $('delete').click();
 };
 window.onbeforeunload=e=>{if(dirty())e.preventDefault();};
+setupBlocks({get:()=>({scene,frame,items:selection()}),api,stop,button,commit:fn=>{
+  let created;
+  studio.change(t=>{created=fn(t);});
+  if(Array.isArray(created))selected=created[0];
+  marked.clear();
+  refresh();
+  if(Array.isArray(created)&&target()?.span)seek(target().span.at);
+}});
 setupAuthor({get:()=>({scene,frame,o:target(),ids:groupIds()}),stop,button,notice,
   commit:(revision,id,transform)=>{
     if(scene.revision!==revision)throw new Error('作品已变化，请重新打开编辑器');

@@ -327,9 +327,9 @@ export function setupSequence({button,reselect,get,modify,edit,select,seek,load,
     for(const id of ['landscape','portrait'])$(id).setAttribute('aria-pressed',id===aspectOf(t));
     for(const id of ['library','trace','sourceTime','stock','roughOpen','dialogueOpen'])$(id).hidden=!s;
     for(const id of ['cut','library','lanes','timing'])$(id).replaceChildren();
-    $('timing').hidden=!o||(!s&&o.kind!=='component');
-    if(!s&&o?.kind==='component'){
-      const {span}=o;
+    $('timing').hidden=!o||!!t.series;
+    if(!s&&o&&!t.series){
+      const span=o.span??{at:0,count:len};
       $('timing').append(el('hr'),el('h3','显示时间'),
         field('showAt','出现帧',span.at,at=>edit({span:{at,count:Math.min(span.count,len-at)}}),o.locked,len-1),
         field('showFor','持续帧',span.count,count=>edit({span:{...span,count}}),o.locked,len-span.at));

@@ -815,3 +815,16 @@ article section canvas[height="1280"]{width:min(100cqw,56.25cqh);aspect-ratio:9/
 #lanes .recordingStrip .recClick {background:#62eed0;width:4px;z-index:1}
 #lanes .recordingStrip .recGap {background:#ad783d}
 #lanes .recordingStrip button:hover {outline:2px solid white}
+#blocksOpen{width:100%;display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding:10px;background:#2b3439;color:#9be3d5}
+#blocksDialog{width:min(520px,92vw);padding:22px}
+#blocksDialog .bar{gap:9px;flex-wrap:wrap}
+#blocksDialog .bar label{display:flex;align-items:center;gap:7px}
+#blocksDialog input[type=number]{width:76px}
+#blockName{width:100%;margin-bottom:10px}
+#blockSelection{padding:0 0 8px;border-bottom:1px solid var(--line)}
+#blockSave{background:#625299;color:white}
+#blockList{display:grid;gap:6px;max-height:29vh;overflow:auto;color:var(--muted);line-height:1.7}
+#blockList button{display:flex;align-items:center;gap:10px;padding:13px;text-align:left;background:#282b34}
+#blockList button:hover{background:#373949}
+#blockList b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#blockMessage{font-size:12px;color:#bdb5e2}

@@ -24,6 +24,7 @@
     <div id="series" hidden><h3>片头版本 <small id="versions"></small></h3><div id="variants"></div></div>
     <hr><h3 id="addLabel">添加图层</h3>
     <div class="tools"><button id="text"><b>T</b> 文字</button><button id="circle"><b>◯</b> 圆形</button></div>
+    <button id="blocksOpen">组合库 <small>多选 · 复用</small></button>
     <button id="addMotion"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m10 1 4 4-4 4-4-4zM5 6l4 4-4 4-4-4zm10 0 4 4-4 4-4-4zm-5 5 4 4-4 4-4-4z"/></svg>动效组件<small>＋</small></button>
     <input id="picker" type="file" accept="video/mp4,.mp4" hidden>
     <input id="modelPicker" type="file" accept=".glb,model/gltf-binary" hidden>
@@ -115,6 +116,22 @@
   </div>
 </footer>
 <dialog><div class="bar">最近作品<button id="close">关闭</button></div><div id="files"></div></dialog>
+<dialog id="blocksDialog" aria-label="组合库">
+  <div class="bar"><strong>我的组合</strong><button id="blocksClose">关闭</button></div>
+  <div id="blockSelection">
+    <h3 id="blockSummary"></h3><input id="blockName" maxlength="48" aria-label="组合名称" placeholder="给组合起名">
+    <div class="tools"><button id="blockLink">编组</button><button id="blockUnlink">取消编组</button><button id="blockSave">存入组合库</button></div>
+    <div class="bar" id="blockPosition">
+      <label>水平位移<input id="blockX" type="number" value="0"></label>
+      <label>垂直位移<input id="blockY" type="number" value="0"></label>
+      <button id="blockMove">整体移动</button>
+    </div>
+  </div>
+  <h3>插入到当前作品</h3>
+  <div class="bar"><label>起始帧<input id="blockStart" type="number" min="0"></label><label>持续帧<input id="blockDuration" type="number" min="1" placeholder="原时长"></label></div>
+  <div id="blockList"></div>
+  <p id="blockMessage" role="status"></p>
+</dialog>
 <dialog id="regionLab" aria-label="标记与运镜">
   <div class="bar labTop">
     <strong>标记与运镜</strong><small id="regionSource"></small>
